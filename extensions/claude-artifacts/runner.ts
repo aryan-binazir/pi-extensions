@@ -27,7 +27,7 @@ interface ConverseOptions { signal?: AbortSignal; stopAfter?: (step: number, res
 const helperRoot = () => join(getAgentDir(), 'claude-artifacts', 'helper');
 const verifiedPaths = new Set<string>();
 
-export async function saveSource(name: string, text: string) {
+async function saveSource(name: string, text: string) {
   const dir = join(getAgentDir(), 'claude-artifacts', 'reads');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `${name.replace(/[^\w.-]+/g, '-')}.txt`);
@@ -36,7 +36,7 @@ export async function saveSource(name: string, text: string) {
 }
 
 export interface ApprovalPage { source: string; sha256: string; bytes: number; text: string }
-export interface ArtifactRead { read?: { result?: string; title?: string }; artifactRead?: { slug?: string; ver?: string }; owned?: boolean }
+interface ArtifactRead { read?: { result?: string; title?: string }; artifactRead?: { slug?: string; ver?: string }; owned?: boolean }
 interface Published { url?: string; path?: string; artifact_id?: string; title?: string; version?: string; audience?: string; warnings?: string[] }
 interface PublicationOptions {
   signal?: AbortSignal; approve(page: ApprovalPage): Promise<void>; title?: string; update?: { url: string; baseVersion: string };
@@ -69,8 +69,7 @@ export async function publishPage(path: string, { approve, signal, title, update
     }
     const [live, response] = (update ? responses : [undefined, responses[0]]) as [ArtifactRead | undefined, Published | undefined];
     if (update && !response) {
-      const version = live?.artifactRead?.ver, source = live?.read?.result;
-      if (typeof version !== 'string' || typeof source !== 'string') throw new Error(`Claude Code returned an unexpected read result: ${JSON.stringify(live)?.slice(0, 300)}`);
+      const { version, source } = liveRead(live);
       return conflict(version, source);
     }
     const problem = typeof response?.url !== 'string' || typeof response.version !== 'string' ? 'its result has no URL or version.'
@@ -114,10 +113,30 @@ async function readPage(source: string) {
 
 const hash = (content: Buffer) => createHash('sha256').update(content).digest('hex');
 
-export async function converse(plan: Plan, { signal }: { signal?: AbortSignal } = {}): Promise<unknown[]> {
+export async function listArtifacts(signal: AbortSignal) {
+  const listing = await converse({ action: 'list' }, signal) as { artifacts?: { title?: string; url?: string; updatedAt?: string }[]; total?: number } | undefined;
+  if (!Array.isArray(listing?.artifacts)) throw unexpected('list', listing);
+  const artifacts = listing.artifacts.map(({ title, url, updatedAt }) => ({ title, url, updatedAt }));
+  return { artifacts, total: listing.total ?? artifacts.length };
+}
+
+export async function readArtifact(url: string, signal: AbortSignal) {
+  const { version, source, title, slug, owned } = liveRead(await converse({ action: 'read', url }, signal) as ArtifactRead | undefined);
+  return { title, version, owned, sourceFile: await saveSource(`${slug ?? 'artifact'}-${version}`, source) };
+}
+
+function liveRead(live: ArtifactRead | undefined) {
+  const version = live?.artifactRead?.ver, source = live?.read?.result;
+  if (typeof version !== 'string' || typeof source !== 'string') throw unexpected('read', live);
+  return { version, source, title: live?.read?.title, slug: live?.artifactRead?.slug, owned: live?.owned };
+}
+
+const unexpected = (action: string, value: unknown) => new Error(`Claude Code returned an unexpected ${action} result: ${JSON.stringify(value)?.slice(0, 300)}`);
+
+async function converse(input: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
   await mkdir(helperRoot(), { recursive: true, mode: 0o700 });
   const jobDir = await mkdtemp(join(helperRoot(), 'job-'));
-  try { return await runSession(plan, jobDir, { signal }); }
+  try { return (await runSession({ steps: [{ input }] }, jobDir, { signal }))[0]; }
   finally { await rm(jobDir, { recursive: true, force: true }).catch(() => {}); }
 }
 

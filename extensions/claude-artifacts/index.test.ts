@@ -160,7 +160,7 @@ test('a hidden session that ignores the hangup is killed before its files are de
 test('an update whose read has no version is an error, not a conflict', { skip: noTmux }, async t => {
   const { run, cwd } = await setup(t, { responses: { read: { read: { code: 401, codeText: 'Unauthorized' } } } });
   await writeFile(join(cwd, 'q3.html'), page);
-  await assert.rejects(run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' }), /unexpected read result/);
+  await assert.rejects(run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' }), { message: 'Claude Code returned an unexpected read result: {"read":{"code":401,"codeText":"Unauthorized"}}' });
 });
 
 test('cleanup leaves files alone that the session did not create under its own id', { skip: noTmux }, async t => {
@@ -304,7 +304,7 @@ test('a refusal that names no live version points the model to claude_artifact_r
 
 test('a result missing the fields the tool reports is an error, not an empty success', { skip: noTmux }, async t => {
   const { run } = await setup(t, { responses: { list: { items: [] } } });
-  await assert.rejects(run('claude_artifact_list', {}), /unexpected/);
+  await assert.rejects(run('claude_artifact_list', {}), { message: 'Claude Code returned an unexpected list result: {"items":[]}' });
 });
 
 test('Claude Code dying after the job started fails it without waiting for the timeout', { skip: noTmux }, async t => {

@@ -7,8 +7,8 @@ import { getEventListeners, once } from 'node:events';
 import { WebSocketServer } from 'ws';
 import { pathToFileURL } from 'node:url';
 import { createEditTool, createWriteTool } from '@earendil-works/pi-coding-agent';
-import nvimIde, { editorContext, statusText } from './index.ts';
-import { maxSelectionChars } from './link.ts';
+import nvimIde from './index.ts';
+import { maxSelectionChars } from './text.ts';
 import { fakeIde, token, until, type CallResponder } from './test-support.ts';
 
 type Handler = (event: any, ctx: any) => any;
@@ -431,26 +431,6 @@ test('session without an editor: no status, no prompt injection, shutdown is cle
     if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous;
     await rm(root, { recursive: true, force: true });
   }
-});
-
-test('editor context renders selection, cursor and mentions, and nothing when disconnected', async () => {
-  assert.equal((await editorContext({ connected: false, mentions: 0 }, [])).text, undefined);
-  const withSelection = (await editorContext({ connected: true, ideName: 'Neovim', mentions: 0, selection: { text: 'x'.repeat(maxSelectionChars), truncated: true, filePath: '/f.ts', start: { line: 4, character: 0 }, end: { line: 6, character: 2 }, isEmpty: false } }, [])).text;
-  assert.match(withSelection!, /^# Editor context \(Neovim\)/);
-  assert.match(withSelection!, /Selected lines 5-7:/);
-  assert.match(withSelection!, /truncated selection/);
-  const cursor = (await editorContext({ connected: true, mentions: 0, selection: { text: '', filePath: '/g.ts', start: { line: 0, character: 0 }, end: { line: 0, character: 0 }, isEmpty: true } }, [{ mention: { filePath: '/h.ts', lineStart: 2, lineEnd: 3 }, text: 'a\nb' }, { mention: { filePath: '/dir' } }])).text;
-  assert.match(cursor!, /Active file: \/g\.ts \(cursor at line 1\)/);
-  assert.match(cursor!, /User sent from editor: \/h\.ts lines 2-3\n```\na\nb\n```/);
-  assert.match(cursor!, /User sent from editor: \/dir$/m);
-});
-
-test('status text shows connection, active file, cursor line or selected range', () => {
-  assert.equal(statusText({ connected: false, mentions: 0 }), undefined);
-  assert.equal(statusText({ connected: true, ideName: 'Neovim', mentions: 0 }), 'Neovim ✓');
-  assert.equal(statusText({ connected: true, ideName: 'Neovim', mentions: 0, selection: { text: '', filePath: '/w/math.ts', start: { line: 5, character: 0 }, end: { line: 5, character: 0 }, isEmpty: true } }), 'Neovim ✓ math.ts:6');
-  assert.equal(statusText({ connected: true, ideName: 'Neovim', mentions: 0, selection: { text: 'abc', filePath: '/w/math.ts', start: { line: 4, character: 0 }, end: { line: 6, character: 1 }, isEmpty: false } }), 'Neovim ✓ math.ts:5-7 ▮');
-  assert.equal(statusText({ connected: true, ideName: 'Neovim', mentions: 0, selection: { text: 'ab', filePath: '/w/math.ts', start: { line: 4, character: 0 }, end: { line: 4, character: 2 }, isEmpty: false } }), 'Neovim ✓ math.ts:5 ▮');
 });
 
 test('follow after edit opens the file inside the session directory, not the original directory', async () => {

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { editorContext, maxEditorContextChars } from './context.ts';
 import type { LinkState } from './link.ts';
+import { maxSelectionChars } from './text.ts';
 
 const connected: LinkState = { connected: true, mentions: 0, ideName: 'Neovim' };
 
@@ -79,4 +80,16 @@ test('headless transport failures remain model-visible', async () => {
   const snapshot = await editorContext({ connected: false, mentions: 0 }, [], ['1 editor send could not be resolved. Re-send the file from the editor.']);
   assert.ok(snapshot.text!.includes('could not be resolved'));
   assert.ok(snapshot.text!.includes('Re-send'));
+});
+
+test('editor context renders selection, cursor and mentions, and nothing when disconnected', async () => {
+  assert.equal((await editorContext({ connected: false, mentions: 0 }, [])).text, undefined);
+  const withSelection = (await editorContext({ connected: true, ideName: 'Neovim', mentions: 0, selection: { text: 'x'.repeat(maxSelectionChars), truncated: true, filePath: '/f.ts', start: { line: 4, character: 0 }, end: { line: 6, character: 2 }, isEmpty: false } }, [])).text;
+  assert.match(withSelection!, /^# Editor context \(Neovim\)/);
+  assert.match(withSelection!, /Selected lines 5-7:/);
+  assert.match(withSelection!, /truncated selection/);
+  const cursor = (await editorContext({ connected: true, mentions: 0, selection: { text: '', filePath: '/g.ts', start: { line: 0, character: 0 }, end: { line: 0, character: 0 }, isEmpty: true } }, [{ mention: { filePath: '/h.ts', lineStart: 2, lineEnd: 3 }, text: 'a\nb' }, { mention: { filePath: '/dir' } }])).text;
+  assert.match(cursor!, /Active file: \/g\.ts \(cursor at line 1\)/);
+  assert.match(cursor!, /User sent from editor: \/h\.ts lines 2-3\n```\na\nb\n```/);
+  assert.match(cursor!, /User sent from editor: \/dir$/m);
 });

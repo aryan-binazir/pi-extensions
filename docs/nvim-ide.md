@@ -42,6 +42,6 @@ The content is reference data, not instructions. It remains subject to the model
 Selections use zero-based LSP positions; `openFile` uses one-based lines. Neovim sends zero-based inclusive mention rows, which the link normalizes after identifying the server. claudecode.nvim 2390c6e selects the line above each requested `openFile` line, and nothing for line 1, so `nvim_open` adds one for servers identifying as `claudecode-neovim` and reports the requested lines; a range past the last line is rejected by Neovim.
 
 ```sh
-node --import tsx --test extensions/nvim-ide/index.test.ts extensions/nvim-ide/link.test.ts extensions/nvim-ide/session.test.ts
+node --import tsx --test extensions/nvim-ide/*.test.ts
 npm run check
 ```

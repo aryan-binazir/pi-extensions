@@ -14,7 +14,7 @@ bridge cache-retention rule from #77 and the captured main-turn prompt rule from
 The module first applied that cache rule to every Claude bridge model, because
 its only other caller, the tracker, never selects one. Regen then became a third
 caller with its own system prompt and a configurable model. Bridge 0.11.0 fails
-a cached request whose system prompt it did not capture, so Regen on a bridge
+a cached request whose system prompt neither matches nor embeds a capture, so Regen on a bridge
 model failed with "naming failed (provider)". The cache choice moved to BTW.
 
 ## Decision
@@ -38,7 +38,7 @@ defaults to `none` for every provider, and the module has no provider-specific
 rule. On the Claude bridge, `none` selects the standalone route: tool-free, with
 the caller's system prompt forwarded verbatim. That suits a caller with its own
 prompt, such as Regen. A caller that sends a prompt the bridge captured asks for
-`short`; only BTW does. Callers do not handle the other request options.
+`short`; only BTW does.
 Messages accept only `UserMessage[]`, matching the callers' inert snapshot/history
 projection. A generic `Message[]` would also admit system tool declarations that
 Pi preserves even with `tools: []`. Those are outside this module's interface.
@@ -89,7 +89,7 @@ cache-retention default and override. Real OpenAI, Codex and pi-messages seriali
 responses and synthetic credentials. Native wire tests and BTW's pi-messages
 transport fixture moved out of caller tests. BTW tests retain prompt projection,
 its bridge cache choice, final text/history, status and overlay checks; a Regen test
-names a session on a bridge model through the module; tracker tests retain exact prompt,
+names a session on a simulated bridge model through the module; tracker tests retain exact prompt,
 model, observations, reports, cadence and generation checks. No Pi session is
 needed for the module, so the real-session harness in ADR 023 is not involved.
 

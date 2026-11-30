@@ -170,7 +170,7 @@ test('manual replaces a name and rereads trusted config every request', async ()
   assert.equal(h.names.length, 2);
 });
 
-test('a Claude bridge model names the session through the bridge\'s standalone-prompt route', async () => {
+test('a Claude bridge model names the session through a simulated bridge\'s standalone-prompt route', async () => {
   const h = harness({
     branch: [entry(user())], complete: sideCompletion,
     config: async () => ({ model: 'claude-bridge/claude-opus-5-5', thinking: 'off' }),
@@ -179,9 +179,8 @@ test('a Claude bridge model names the session through the bridge\'s standalone-p
   h.ctx.modelRegistry = {
     find: (provider: string, id: string) => ({ provider, id }),
     getApiKeyAndHeaders: async () => ({ ok: true }),
-    // Bridge 0.11.0 serves an uncaptured system prompt only when cacheRetention is "none".
-    getProvider: () => ({ streamSimple: (_model: any, context: any, options: any) => (async function* () {
-      requests.push({ context, options });
+    getProvider: () => ({ streamSimple: (model: any, context: any, options: any) => (async function* () {
+      requests.push({ model, context, options });
       if (options.cacheRetention !== 'none') yield { type: 'error', error: { errorMessage: 'prompt-capture: no capture for this system prompt' } };
       else yield { type: 'done', reason: 'stop', message: { content: [{ type: 'text', text: 'Reliable Task Queue Design' }] } };
     })() }),
@@ -190,6 +189,8 @@ test('a Claude bridge model names the session through the bridge\'s standalone-p
   assert.deepEqual(h.notifications, []);
   assert.deepEqual(h.names, ['Reliable Task Queue Design']);
   assert.equal(requests.length, 1);
+  assert.equal(requests[0].model.provider, 'claude-bridge');
+  assert.equal(requests[0].model.id, 'claude-opus-5-5');
   assert.equal(requests[0].options.cacheRetention, 'none');
 });
 

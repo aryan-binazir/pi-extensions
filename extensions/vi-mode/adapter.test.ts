@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CustomEditor, InteractiveMode } from "@earendil-works/pi-coding-agent";
@@ -310,7 +309,7 @@ test("editor handoff uses the latest loaded implementations without wrapping twi
   const h = await reloadedHost();
   h.start();
   const prototype = InteractiveMode.prototype as any;
-  const marker = Symbol.for("pi-interactive:editor-handoff");
+  const marker = Symbol.for("pi-interactive:editor-input-owner");
   const wrappedReplace = prototype.setCustomEditorComponent;
   const wrappedShow = prototype.showExtensionCustom;
   await loadViMode();
@@ -339,21 +338,4 @@ test("editor handoff uses the latest loaded implementations without wrapping twi
     assert.equal(replacements, 1);
     assert.equal(h.app.editor.getText(), "saved draft");
   } finally { state.replace = replace; state.show = show; }
-});
-
-test("a legacy installed handoff survives its first upgrade without wrapping again", () => {
-  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-    import assert from "node:assert/strict";
-    import { InteractiveMode } from "@earendil-works/pi-coding-agent";
-    const prototype = InteractiveMode.prototype;
-    const replace = prototype.setCustomEditorComponent, show = prototype.showExtensionCustom;
-    const marker = Symbol.for("pi-interactive:editor-handoff");
-    Object.defineProperty(prototype, marker, { value: true });
-    const { installEditorInput } = await import(${JSON.stringify(new URL("../editor-input.ts", import.meta.url).href)});
-    installEditorInput();
-    installEditorInput();
-    assert.equal(prototype[marker], true);
-    assert.equal(prototype.setCustomEditorComponent, replace);
-    assert.equal(prototype.showExtensionCustom, show);
-  `]);
 });

@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { ExtensionEditorComponent, SettingsManager, getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { terminalLabel } from '../terminal-text.ts';
+import { terminalLabel, terminalText } from '../terminal-text.ts';
 import { FramedPanel } from '../framed-panel.ts';
 import { DelegationAdmission } from './scope.ts';
 import { SubagentRegistry } from './registry.ts';
@@ -12,7 +12,7 @@ import { runWorkflow } from './workflow.ts';
 import { clipJson, taskView } from './presentation.ts';
 import { abortable } from './cancellation.ts';
 import { SubagentTracker } from './tracker.ts';
-import { sanitizeTrackerReport, trackerFooter } from './tracker-footer.ts';
+import { trackerFooter } from './tracker-footer.ts';
 import { loadProfiles, profileGuidance, type ProfileConfig } from './profiles.ts';
 
 const taskSchema = Type.Object({
@@ -115,7 +115,7 @@ export default function subagents(pi: ExtensionAPI): void {
   let registry = createRegistry();
   let latestReport: string | undefined;
   const tracker = new SubagentTracker(() => context, () => registry.list(), report => {
-    latestReport = sanitizeTrackerReport(report);
+    latestReport = terminalText(report);
     if (context?.hasUI) context.ui.setStatus('subagent-tracker', trackerFooter(report, process.stdout.columns));
   });
   let snapshot: ProfileConfig | undefined;
@@ -230,16 +230,9 @@ export default function subagents(pi: ExtensionAPI): void {
             taskSignal.throwIfAborted();
             const request = workflowAdmission.request(task);
             const handle = await registry.spawn(request.task, taskSignal, 'workflow', request.bridge);
-            const cancel = () => registry.cancel(handle.id);
-            taskSignal.addEventListener('abort', cancel, { once: true });
-            if (taskSignal.aborted) cancel();
-            try {
-              const value = await handle.done;
-              if (value.status !== 'succeeded') throw Object.assign(new Error(`Subagent ${value.status}: ${value.error ?? value.stderr}`), {retryable: value.status === 'failed'});
-              return {...value, stderr: clipJson(value.stderr, 4096, true)};
-            } finally {
-              taskSignal.removeEventListener('abort', cancel);
-            }
+            const value = await handle.done;
+            if (value.status !== 'succeeded') throw Object.assign(new Error(`Subagent ${value.status}: ${value.error ?? value.stderr}`), {retryable: value.status === 'failed'});
+            return {...value, stderr: clipJson(value.stderr, 4096, true)};
           },
         });
       }, signal));

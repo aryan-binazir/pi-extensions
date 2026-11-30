@@ -70,11 +70,11 @@ export async function runWorkflow(options: WorkflowOptions): Promise<unknown> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), timeout);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
-  try { return await runApprovedWorkflow({...options, timeout, signal}); }
+  try { return await runApprovedWorkflow({...options, signal}); }
   finally { clearTimeout(timer); }
 }
 
-async function runApprovedWorkflow(options: WorkflowOptions & {timeout: number}): Promise<unknown> {
+async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
   if (typeof options.source !== 'string' || !options.source.trim() || options.source.length > 64000)
     throw new Error('Workflow source must contain 1–64000 characters');
   if (options.signal?.aborted)
@@ -143,7 +143,6 @@ async function runApprovedWorkflow(options: WorkflowOptions & {timeout: number})
         catch {}
     };
     controller.signal.addEventListener('abort', stop, { once: true });
-    const timer = setTimeout(() => controller.abort(), options.timeout);
     const activeStages = new Set<string>();
     const capabilities = async (message: Record<string, unknown>) => {
       if (controller.signal.aborted)
@@ -269,7 +268,6 @@ async function runApprovedWorkflow(options: WorkflowOptions & {timeout: number})
       });
     }
     finally {
-      clearTimeout(timer);
       controller.abort();
       stop();
       controller.signal.removeEventListener('abort', stop);

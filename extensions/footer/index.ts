@@ -1,7 +1,7 @@
 import { readlinkSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { isBashToolResult, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { GUARDIAN_ENABLED_EVENT } from '../guardian/config.ts';
+import { GUARDIAN_ENABLED_EVENT, type GuardianConfig } from '../guardian/config.ts';
 import { findConfigLoader, type ConfigLoader } from './adapter.ts';
 
 import { permissionFooter, STATUS_KEY as KEY } from './footer.ts';
@@ -11,7 +11,7 @@ export default function footer(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined, changeTimer: ReturnType<typeof setTimeout> | undefined;
   let loader: ConfigLoader | undefined;
-  let config: unknown, stamp: string | undefined;
+  let config: GuardianConfig | undefined, stamp: string | undefined;
   const watchers = new Map<string, { watcher: FSWatcher; inode: number }>();
   let unavailable = 'Auto: unavailable';
   let previous: string | undefined;

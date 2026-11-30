@@ -10,6 +10,7 @@ export interface SideCompletionRequest {
   signal: AbortSignal;
   textSource?: 'final' | 'deltas';
   reasoning?: ThinkingLevel;
+  cacheRetention?: 'none' | 'short';
   sessionId?: string;
   onStart?: () => void;
   onText?: (text: string) => void;
@@ -51,8 +52,7 @@ export async function sideCompletion(request: SideCompletionRequest): Promise<Si
       normalizeContext({systemPrompt, messages, tools: []}), {
         apiKey: auth.apiKey, headers: auth.headers, env: auth.env, signal: transportSignal,
         maxTokens: limits.tokens,
-        // The bridge routes "none" through its isolated summarizer path.
-        cacheRetention: model.provider === 'claude-bridge' ? 'short' : 'none',
+        cacheRetention: request.cacheRetention ?? 'none',
         ...(request.reasoning ? {reasoning: request.reasoning} : {}),
         ...(request.sessionId ? {sessionId: request.sessionId} : {}),
       });

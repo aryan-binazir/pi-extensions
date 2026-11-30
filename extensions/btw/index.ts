@@ -229,6 +229,9 @@ export default function btw(pi: ExtensionAPI) {
                   tokens: Number.isFinite(model.maxTokens) && model.maxTokens > 0
                     ? Math.max(1, Math.min(4096, Math.floor(model.maxTokens))) : 4096,
                 }, signal,
+                // Claude bridge projects its captured prompt only for a cached request;
+                // "none" selects its standalone route, which forwards the prompt verbatim.
+                cacheRetention: usesClaudeBridge ? "short" : "none",
                 sessionId: randomUUID(),
                 onStart: () => {
                   if (closed) return;

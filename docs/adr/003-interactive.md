@@ -34,8 +34,8 @@ to the main session. It caps snapshot and system text at 96,000 characters each,
 side history at 64,000, questions at 16,000, and answers at 32,000 / 4,096 tokens.
 Claude bridge requests retain the complete system prompt so the provider can
 recognize its captured parent prompt and project it into Claude Code's preset.
-They use short cache retention: bridge 0.9.2 interprets `none` as a summarizer
-request and forwards the system prompt verbatim instead of projecting it.
+BTW asks for short cache retention on them: the bridge interprets `none` as a
+standalone request and forwards the system prompt verbatim instead of projecting it.
 Other providers keep uncached requests and the system-text cap. For the bridge,
 BTW reuses the system prompt of the last main-agent turn in the session, which
 the bridge also captured. The idle prompt lacks per-run extension sections, and
@@ -52,9 +52,10 @@ checkpoints, while the npm SDK tagged 0.85.1 still implements legacy
 and otherwise uses exported `buildSessionContext`. Regression tests cover both
 formats. This compatibility path can disappear when the published SDK catches up.
 
-BTW owns the captured main-turn prompt choice and the bridge prompt-cap exception
-because both depend on its session projection. The provider-call module owns
-bridge cache retention. It has no main-turn or session history to choose from.
+BTW owns the captured main-turn prompt choice, the bridge prompt-cap exception
+and the bridge cache-retention choice because all three depend on its session
+projection. The provider-call module has no main-turn or session history to
+choose from and sends uncached requests unless a caller asks otherwise.
 
 Tests exercise registered tools/commands, actual dialog keyboard input and lifecycle
 shutdown. Shared module tests own native provider serialization and authentication,

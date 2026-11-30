@@ -105,6 +105,7 @@ test("cancel, abort and shutdown discard partial answers", async () => {
     if (action === "shutdown") h.hooks.session_shutdown();
     assert.equal((await result).details.cancelled, true);
     assert.deepEqual((await result).details.answers, []);
+    assert.deepEqual(h.events, [], "Cancellation publishes no events");
   }
 });
 test("UI exceptions, noninteractive mode and invalid questions cancel", async () => {
@@ -120,6 +121,7 @@ test("UI exceptions, noninteractive mode and invalid questions cancel", async ()
     (await h.run([question("a"), question("a")])).details.cancelled,
     true,
   );
+  assert.deepEqual(h.events, []);
 });
 
 test("concurrent calls cannot replace the active questionnaire and cancellation settles once", async () => {
@@ -159,7 +161,7 @@ test("free-only questions retain rejected long input for editing", async () => {
     h.key("\u001b[200~" + "x".repeat(16001) + "\u001b[201~");
     h.key("\r");
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(result, undefined, "An oversized answer must not submit");
+    assert.ok(!result, "An oversized answer must not submit");
     h.key("\u007f");
     h.key("\r");
     await new Promise((resolve) => setImmediate(resolve));

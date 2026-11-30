@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, type TestContext } from 'node:test';
@@ -32,6 +32,11 @@ export function canonicalTempDir(t: TestContext, prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+export function writeGuardianConfig(agentDir: string, config: Record<string, unknown>): void {
+  mkdirSync(join(agentDir, 'guardian'), { recursive: true });
+  writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify(config));
 }
 
 export async function holdRegistryLock(t: TestContext, registry: string) {

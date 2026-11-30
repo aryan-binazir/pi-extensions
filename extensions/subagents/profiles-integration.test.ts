@@ -3,6 +3,7 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import subagents from './index.ts';
+import { withPi } from '../../tests/pi-session.ts';
 import { until, withHost } from './test-support.ts';
 
 const pi = `if(process.argv.at(-1)==='hold')setInterval(()=>{},1000);else console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:JSON.stringify(process.argv.slice(2))}]}}));`;
@@ -117,24 +118,13 @@ test('workflow captures inherited parent selection and aborts new stages after w
   ctx.ui.confirm = originalConfirm;
 }));
 
-test('real Pi runtime refreshes profile tool descriptions without enabling disabled tools', async () => fixture(async ({cwd, global, put}) => {
-  const {createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager} = await import('@earendil-works/pi-coding-agent');
-  const agentDir = join(cwd, 'agent');
-  const settingsManager = SettingsManager.inMemory({});
-  const loader = new DefaultResourceLoader({cwd, agentDir, settingsManager, extensionFactories: [subagents], noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true});
-  await loader.reload();
-  const modelRuntime = await ModelRuntime.create({authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false});
-  const {session} = await createAgentSession({cwd, agentDir, settingsManager, resourceLoader: loader, modelRuntime, sessionManager: SessionManager.inMemory(cwd)});
-  try {
-    await session.bindExtensions({});
-    session.setActiveToolsByName(['read']);
-    const runner = session.extensionRunner!;
-    await put(global, {profiles: {fresh: {model: 'inherit', thinking: 'medium'}}});
-    await runner.emit({type: 'session_start', reason: 'reload'});
-    assert.match(session.getToolDefinition('subagent')!.description, /fresh/);
-    assert.deepEqual(session.getActiveToolNames(), ['read']);
-    await runner.emit({type: 'session_shutdown', reason: 'quit'});
-  } finally { session.dispose(); }
+test('real Pi runtime refreshes profile tool descriptions without enabling disabled tools', async () => withPi({extensions: [subagents]}, async ({session, runner, agentDir}) => {
+  session.setActiveToolsByName(['read']);
+  await mkdir(agentDir, {recursive: true});
+  await writeFile(join(agentDir, 'subagents.json'), JSON.stringify({profiles: {fresh: {model: 'inherit', thinking: 'medium'}}}));
+  await runner!.emit({type: 'session_start', reason: 'reload'});
+  assert.match(session.getToolDefinition('subagent')!.description, /fresh/);
+  assert.deepEqual(session.getActiveToolNames(), ['read']);
 }));
 
 

@@ -11,13 +11,19 @@ tests duplicated request serialization checks. BTW also carried the Claude
 bridge cache-retention rule from #77 and the captured main-turn prompt rule from
 #79.
 
+The module first applied that cache rule to every Claude bridge model, because
+its only other caller, the tracker, never selects one. Regen then became a third
+caller with its own system prompt and a configurable model. Bridge 0.11.0 fails
+a cached request whose system prompt neither matches nor embeds a capture, so Regen on a bridge
+model failed with "naming failed (provider)". The cache choice moved to BTW.
+
 ## Decision
 
 `extensions/side-completion.ts` exports one async `sideCompletion(request)`
 function. The request contains the selected model, a registry for authentication
 and provider lookup, system prompt, user messages, character/token limits and an abort
-signal. Optional reasoning, session ID, start/text callbacks and a final-versus-
-delta text choice preserve the two existing callers' request and display policies.
+signal. Optional reasoning, cache retention, session ID, start/text callbacks and a
+final-versus-delta text choice preserve the callers' request and display policies.
 It returns bounded text or a discriminated failure carrying bounded text and,
 for thrown errors and aborts, the original error value. Auth failures and
 provider error events carry an `Error` built from their message; an unavailable
@@ -27,10 +33,13 @@ outside the module.
 The module resolves auth, applies its `baseUrl`, forwards headers/environment,
 normalizes `tools: []` and calls the provider's public simple stream. It forwards
 the caller's token budget unchanged. BTW bounds that budget against a usable
-model maximum; the tracker retains its fixed 1,024-token request. Claude bridge
-uses short cache retention because bridge 0.9.2 treats `none` as its verbatim summarizer path.
-Other providers use `none`. Callers do not handle these request options.
-Messages accept only `UserMessage[]`, matching both callers' inert snapshot/history
+model maximum; the tracker retains its fixed 1,024-token request. Cache retention
+defaults to `none` for every provider, and the module has no provider-specific
+rule. On the Claude bridge, `none` selects the standalone route: tool-free, with
+the caller's system prompt forwarded verbatim. That suits a caller with its own
+prompt, such as Regen. A caller that sends a prompt the bridge captured asks for
+`short`; only BTW does.
+Messages accept only `UserMessage[]`, matching the callers' inert snapshot/history
 projection. A generic `Message[]` would also admit system tool declarations that
 Pi preserves even with `tools: []`. Those are outside this module's interface.
 
@@ -56,13 +65,15 @@ minute cadence, deadline and prompt remain in `tracker.ts`.
 BTW owns snapshot projection, retained-tail compaction compatibility, overlay UI
 and history. Its projection chooses the last main-agent turn's prompt for the
 bridge and preserves that complete prompt for matching the provider's capture.
-That choice requires session history, which this module does not receive. The
-tracker still selects only `openai-codex/gpt-6-luna`; the shared bridge rule is
-therefore dormant for it. No tracker bridge bug is fixed on an active path.
+That choice requires session history, which this module does not receive. BTW
+therefore also asks for short cache retention on the bridge, so the provider
+projects the captured prompt rather than forwarding it verbatim. The tracker
+still selects only `openai-codex/gpt-6-luna`. Regen sends its own naming prompt
+to its configured model and keeps the default.
 
 ## Relationship to independent extensions
 
-Like the root leaf modules in [ADR 018](018-terminal-text.md), this module has two
+Like the root leaf modules in [ADR 018](018-terminal-text.md), this module has three
 production consumers and one small interface. It imports Pi provider types and
 normalization, but has no extension registration, lifecycle, events, configuration,
 session state or UI. Each extension still owns its Pi adapter. It is a provider
@@ -73,11 +84,12 @@ call module, consistent with the independent entrypoints in
 ## Verification
 
 `tests/side-completion.test.ts` owns synthetic event tests for bounds, failures,
-cancellation, incomplete streams, caller token budgets, endpoint overrides and bridge
-cache policy. Real OpenAI, Codex and pi-messages serializers use injected fetch
+cancellation, incomplete streams, caller token budgets, endpoint overrides and the
+cache-retention default and override. Real OpenAI, Codex and pi-messages serializers use injected fetch
 responses and synthetic credentials. Native wire tests and BTW's pi-messages
 transport fixture moved out of caller tests. BTW tests retain prompt projection,
-final text/history, status and overlay checks; tracker tests retain exact prompt,
+its bridge cache choice, final text/history, status and overlay checks; a Regen test
+names a session on a simulated bridge model through the module; tracker tests retain exact prompt,
 model, observations, reports, cadence and generation checks. No Pi session is
 needed for the module, so the real-session harness in ADR 023 is not involved.
 

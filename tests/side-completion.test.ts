@@ -131,7 +131,7 @@ test('delta consumers keep their report rather than replacing it from final bloc
 });
 
 for (const provider of ['fixture', 'claude-bridge']) {
-  test(`${provider} hides auth, endpoint and cache policy while preserving the supplied system prompt`, async () => {
+  test(`${provider} hides auth and endpoint, sends no cache retention by default and preserves the supplied system prompt`, async () => {
     const f = fixture([{type: 'done', reason: 'stop', message: {content: [{type: 'text', text: 'answer'}]}}]);
     f.request.model = {...f.request.model, provider};
     f.request.systemPrompt = 'Full prompt\n' + 'x'.repeat(96000) + '\nCaptured tail';
@@ -143,9 +143,16 @@ for (const provider of ['fixture', 'claude-bridge']) {
     assert.equal(context.messages[0].content, f.request.systemPrompt);
     assert.equal(options.apiKey, 'key'); assert.deepEqual(options.headers, {'x-test': 'yes'});
     assert.deepEqual(options.env, {FIXTURE: 'value'}); assert.equal(options.sessionId, 'side-session');
-    assert.equal(options.cacheRetention, provider === 'claude-bridge' ? 'short' : 'none');
+    assert.equal(options.cacheRetention, 'none');
   });
 }
+
+test('forwards the cache retention a caller chooses', async () => {
+  const f = fixture([{type: 'done', reason: 'stop', message: {content: [{type: 'text', text: 'answer'}]}}]);
+  f.request.cacheRetention = 'short';
+  await sideCompletion(f.request);
+  assert.equal(f.calls[0][2].cacheRetention, 'short');
+});
 
 test('auth and missing provider failures are typed without fallback', async () => {
   const f = fixture([]);

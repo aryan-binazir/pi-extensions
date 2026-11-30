@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { installRegen } from './index.ts';
 import { DEFAULT_CONFIG, MAX_CONFIG_BYTES, parseConfig, readConfig } from './config.ts';
 import { conversationText, MAX_CONTEXT, MAX_MESSAGE, MAX_MESSAGES, normalizeTitle } from './text.ts';
+import { sideCompletion } from '../side-completion.ts';
 import type { SideCompletionRequest, SideCompletionResult } from '../side-completion.ts';
 
 const user = (content: unknown = 'Build a reliable task queue') => ({ role: 'user', content, timestamp: 1 });
@@ -167,6 +168,30 @@ test('manual replaces a name and rereads trusted config every request', async ()
   assert.deepEqual(h.lookups, ['custom/model1', 'custom/model2']);
   assert.equal(h.calls[0].reasoning, 'high'); assert.equal(h.calls[1].reasoning, undefined);
   assert.equal(h.names.length, 2);
+});
+
+test('a Claude bridge model names the session through a simulated bridge\'s standalone-prompt route', async () => {
+  const h = harness({
+    branch: [entry(user())], complete: sideCompletion,
+    config: async () => ({ model: 'claude-bridge/claude-opus-5-5', thinking: 'off' }),
+  });
+  const requests: any[] = [];
+  h.ctx.modelRegistry = {
+    find: (provider: string, id: string) => ({ provider, id }),
+    getApiKeyAndHeaders: async () => ({ ok: true }),
+    getProvider: () => ({ streamSimple: (model: any, context: any, options: any) => (async function* () {
+      requests.push({ model, context, options });
+      if (options.cacheRetention !== 'none') yield { type: 'error', error: { errorMessage: 'prompt-capture: no capture for this system prompt' } };
+      else yield { type: 'done', reason: 'stop', message: { content: [{ type: 'text', text: 'Reliable Task Queue Design' }] } };
+    })() }),
+  };
+  await h.manual();
+  assert.deepEqual(h.notifications, []);
+  assert.deepEqual(h.names, ['Reliable Task Queue Design']);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model.provider, 'claude-bridge');
+  assert.equal(requests[0].model.id, 'claude-opus-5-5');
+  assert.equal(requests[0].options.cacheRetention, 'none');
 });
 
 test('newer manual supersedes auto and older manual even if provider ignores abort', async () => {

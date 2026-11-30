@@ -7,6 +7,7 @@ import { withPi } from '../../tests/pi-session.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry } from './approvals.ts';
 import guardian from './index.ts';
 import { detectPlatformSandbox } from './sandbox.ts';
+import { writeGuardianConfig } from './test-support.ts';
 
 const sandboxAvailable = (await detectPlatformSandbox()).sandbox !== undefined;
 
@@ -29,10 +30,9 @@ test('default bash runs on the host only after the configured model approves it'
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir, cwd }, provider) => {
     target = join(cwd, '.git', 'host-proof');
-    mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-    writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+    writeGuardianConfig(agentDir, {
       reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' },
-    }));
+    });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Write the host proof.');
@@ -66,10 +66,9 @@ for (const tool of ['write', 'edit'] as const) test(`default workspace ${tool} i
   ], configure: ({ agentDir, cwd }, provider) => {
     target = join(cwd, 'existing.txt');
     writeFileSync(target, 'original');
-    mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-    writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+    writeGuardianConfig(agentDir, {
       reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' },
-    }));
+    });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Replace the file.');
@@ -88,10 +87,9 @@ test('approved host writes and edits use the normal filesystem', async () => {
     fauxAssistantMessage('{"outcome":"allow"}'),
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
-    mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-    writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+    writeGuardianConfig(agentDir, {
       reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' },
-    }));
+    });
     return { model: provider.getModel() };
   } }, async ({ session, cwd }) => {
     await session.prompt('Write and edit the proof.');
@@ -108,10 +106,9 @@ test('a rejected ordinary host command never executes', async () => {
     fauxAssistantMessage('{"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"Not authorized."}'),
     fauxAssistantMessage('Stopped.'),
   ], configure: ({ agentDir }, provider) => {
-    mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-    writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+    writeGuardianConfig(agentDir, {
       reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' },
-    }));
+    });
     return { model: provider.getModel() };
   } }, async ({ session, cwd }) => {
     await session.prompt('Run the command.');
@@ -137,10 +134,9 @@ for (const mode of ['workspace-write', 'read-only', 'danger-full-access'] as con
     ], configure: ({ agentDir }, provider) => {
       extraRoot = join(agentDir, 'extra-writable-root');
       mkdirSync(extraRoot, { recursive: true });
-      mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-      writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+      writeGuardianConfig(agentDir, {
         sandbox: { mode, writableRoots: [extraRoot] }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id },
-      }));
+      });
       return { model: provider.getModel() };
     } }, async ({ session }) => {
       await session.prompt('Run the reviewed command.');
@@ -180,7 +176,6 @@ test('host status reports reviewer confinement and whether execution is reviewed
 });
 
 test('approval context hash changes when parent execution permissions change', async () => {
-  let configPath = '';
   let reviewer = {};
   await withPi({ extensions: [guardian], responses: [
     fauxAssistantMessage(fauxToolCall('bash', { command: 'printf reviewed' })),
@@ -188,14 +183,12 @@ test('approval context hash changes when parent execution permissions change', a
     fauxAssistantMessage(fauxToolCall('bash', { command: 'printf reviewed', sandbox_permissions: 'require_escalated' })),
     fauxAssistantMessage('{"outcome":"allow"}'), fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
-    configPath = join(agentDir, 'guardian', 'config.json');
     reviewer = { provider: provider.getModel().provider, model: provider.getModel().id };
-    mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-    writeFileSync(configPath, JSON.stringify({ reviewer }));
+    writeGuardianConfig(agentDir, { reviewer });
     return { model: provider.getModel() };
-  } }, async ({ session }) => {
+  } }, async ({ session, agentDir }) => {
     await session.prompt('Run it.');
-    writeFileSync(configPath, JSON.stringify({ reviewer, sandbox: { mode: 'read-only' } }));
+    writeGuardianConfig(agentDir, { reviewer, sandbox: { mode: 'read-only' } });
     await session.prompt('Run it again.');
     const records = session.sessionManager.getBranch().flatMap(entry => entry.type === 'custom' && entry.customType === APPROVAL_AUDIT_ENTRY_TYPE
       ? [entry.data as ApprovalAuditEntry] : []);

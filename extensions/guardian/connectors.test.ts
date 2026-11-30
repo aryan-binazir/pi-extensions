@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Type } from 'typebox';
@@ -8,6 +8,7 @@ import { createCodemodeExtension, createMcpExtension, type ExtensionAPI, type Ex
 import { withPi } from '../../tests/pi-session.ts';
 import guardian, { registerFailClosed } from './index.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE } from './approvals.ts';
+import { writeGuardianConfig } from './test-support.ts';
 import { until } from '../subagents/test-support.ts';
 
 const mutation = 'mcp__guardian_fixture__update';
@@ -33,10 +34,9 @@ test('Guardian rejects a connector leaf before it executes and reviews the exact
     },
     fauxAssistantMessage('Stopped.'),
   ], bind: () => ({ uiContext: { notify: (message: string) => { notices.push(message); }, setStatus() {} } as any }), configure: ({ agentDir }, provider) => {
-    mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-    writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+    writeGuardianConfig(agentDir, {
       reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' },
-    }));
+    });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await until(() => api.getAllTools().some(t => t.name === mutation), 'synthetic MCP registration', 5000);
@@ -93,11 +93,10 @@ for (const scenario of cases) test(`connector gate: ${scenario.label}`, async ()
       fauxAssistantMessage('Done.')],
     bind: scenario.human ? () => ({ uiContext: { select: async (title: string, choices: string[]) => { humanPrompts++; assert.match(title, /\"value\": 7/); return choices[0]; }, notify() {}, setStatus() {} } as any }) : undefined,
     configure: ({ agentDir }, provider) => {
-      mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-      writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({
+      writeGuardianConfig(agentDir, {
         reviewer: { provider: provider.getModel().provider, model: provider.getModel().id },
         ...(scenario.connectors ? { connectors: scenario.connectors } : {}), ...scenario.config,
-      }));
+      });
       return { model: provider.getModel() };
     },
   }, async ({ session }) => {
@@ -127,8 +126,7 @@ test('real codemode reviews each mutation once, preserves arguments, and keeps p
       ...[1, 2, 3].map(value => () => { reviews++; return fauxAssistantMessage(JSON.stringify({ outcome: value === 3 ? 'deny' : 'allow', rationale: 'Synthetic batch decision' })); }),
       fauxAssistantMessage('Done.')],
     configure: ({ agentDir }, provider) => {
-      mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-      writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({ reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } }));
+      writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } });
       return { model: provider.getModel() };
     },
   }, async ({ session }) => {
@@ -169,8 +167,7 @@ test('cancelling a nested connector during review never executes it even when th
       async execute() { effects++; return { content: [{ type: 'text', text: 'executed' }], details: {} }; },
     }) }], responses: [fauxAssistantMessage(fauxToolCall('fixture_delegate', {})), () => { reviews++; cancelled.abort(); return fauxAssistantMessage('{"outcome":"allow"}'); }, fauxAssistantMessage('Stopped.')],
     configure: ({ agentDir }, provider) => {
-      mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-      writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({ reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } }));
+      writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } });
       return { model: provider.getModel() };
     },
   }, async ({ session }) => {
@@ -193,8 +190,7 @@ for (const failure of ['audit', 'oversize', 'metadata'] as const) test(`connecto
     responses: [fauxAssistantMessage(fauxToolCall(mutation, { payload: failure === 'oversize' ? '界'.repeat(90_000) : secret })),
       ...(failure === 'audit' ? [() => { reviews++; return fauxAssistantMessage('{"outcome":"allow"}'); }] : []), fauxAssistantMessage('Stopped.')],
     configure: ({ agentDir }, provider) => {
-      mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-      writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({ reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } }));
+      writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } });
       return { model: provider.getModel() };
     },
   }, async ({ session }) => {
@@ -215,8 +211,7 @@ test('parallel tool batches review serially before executing the approved subset
     }) }], responses: [fauxAssistantMessage([fauxToolCall(mutation, {value: 1}), fauxToolCall(mutation, {value: 2})]),
       ...['allow', 'deny'].map(outcome => () => { reviews++; assert.deepEqual(effects, []); return fauxAssistantMessage(JSON.stringify({outcome})); }), fauxAssistantMessage('Done.')],
     configure: ({ agentDir }, provider) => {
-      mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-      writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify({ reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } }));
+      writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id } });
       return { model: provider.getModel() };
     },
   }, async ({ session }) => {

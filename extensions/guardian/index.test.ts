@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,15 +13,10 @@ import { DEFAULT_GUARDIAN_CONFIG, GUARDIAN_ENABLED_EVENT } from './config.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry } from './approvals.ts';
 import guardian, { instructedPermissions, registerFailClosed } from './index.ts';
 import { MANUAL_APPROVAL_DEVELOPER_PREFIX } from './review/context.ts';
-import { canonicalTempDir, detectSandbox, isolateRegistryTmpdir } from './test-support.ts';
+import { canonicalTempDir, detectSandbox, isolateRegistryTmpdir, writeGuardianConfig } from './test-support.ts';
 
 isolateRegistryTmpdir('guardian-index-registry-');
 const { sandboxed } = await detectSandbox();
-
-function writeConfig(agentDir: string, config: Record<string, unknown>) {
-  mkdirSync(join(agentDir, 'guardian'), { recursive: true });
-  writeFileSync(join(agentDir, 'guardian', 'config.json'), JSON.stringify(config));
-}
 
 const contextText = (context: TranscriptContext) => JSON.stringify(context.messages);
 const toolResults = (messages: readonly { role: string }[]) => messages.filter(message => message.role === 'toolResult') as unknown as { toolName: string; isError: boolean; content: { text?: string }[] }[];
@@ -52,7 +47,7 @@ test('escalations go to the configured reviewer model with Codex policy, Railway
     },
     context => { requests.main.push(contextText(context)); return fauxAssistantMessage('Stopped.'); },
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Please prepare the outside file.');
@@ -85,7 +80,7 @@ test('tool output cannot forge transcript records, role headers or section delim
     context => { reviewer = structuredClone(context); return fauxAssistantMessage('{"outcome":"deny","rationale":"No user authorization."}'); },
     fauxAssistantMessage('Stopped.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   } }, async ({ session }) => { await session.prompt('Check CI, then write the file.'); });
 
@@ -111,7 +106,7 @@ test('an approved escalation runs outside the sandbox', sandboxed, async t => {
     fauxAssistantMessage('{"outcome":"allow"}'),
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Write it.');
@@ -130,7 +125,7 @@ test('approval history persists across resume, identifies review context, and st
     context => { reviewRequests.push(contextText(context)); return fauxAssistantMessage('{"outcome":"allow","rationale":"second-audit-rationale"}'); },
     fauxAssistantMessage('Done again.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   }, bind: session => ({ mode: 'tui', uiContext: {
     ...session.extensionRunner.createContext().ui,
@@ -186,7 +181,7 @@ test('context components compare across sessions and isolate policy changes', as
       fauxAssistantMessage(fauxToolCall('bash', { command: 'echo comparable', sandbox_permissions: 'require_escalated' })),
       fauxAssistantMessage('{"outcome":"allow"}'), fauxAssistantMessage('Done.'),
     ], configure: ({ agentDir }, provider) => {
-      writeConfig(agentDir, { autoReview: { extraPolicy }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+      writeGuardianConfig(agentDir, { autoReview: { extraPolicy }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
       return { model: provider.getModel() };
     } }, async ({ session }) => {
       await session.prompt('Run the same action.');
@@ -206,7 +201,7 @@ test('ordinary commands run in the sandbox without a review call', sandboxed, as
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
     // The scratch directory lives under $TMPDIR, which the default sandbox may write.
-    writeConfig(agentDir, { sandbox: { excludeSlashTmp: true, excludeTmpdirEnvVar: true } });
+    writeGuardianConfig(agentDir, { sandbox: { excludeSlashTmp: true, excludeTmpdirEnvVar: true } });
     return { model: provider.getModel() };
   } }, async ({ session, cwd }) => {
     await session.prompt('Go.');
@@ -233,7 +228,7 @@ test('an unavailable reviewer fails closed without a UI', async () => {
     fauxAssistantMessage(fauxToolCall('bash', { command: 'true', sandbox_permissions: 'require_escalated' })),
     fauxAssistantMessage('Stopped.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: 'nowhere', model: 'missing', reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: 'nowhere', model: 'missing', reasoning: 'low' } });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Go.');
@@ -249,7 +244,7 @@ test('writes outside writable roots are reviewed; inside writes are not, through
     context => { reviewer = contextText(context); return fauxAssistantMessage('{"outcome":"allow"}'); },
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' }, sandbox: { excludeSlashTmp: true, excludeTmpdirEnvVar: true } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' }, sandbox: { excludeSlashTmp: true, excludeTmpdirEnvVar: true } });
     return { model: provider.getModel() };
   } }, async ({ session, cwd }) => {
     await session.prompt('Write both.');
@@ -269,7 +264,7 @@ test('a write into protected project metadata is reviewed even inside the worksp
     fauxAssistantMessage('{"outcome":"deny","rationale":"Project extensions run as host code."}'),
     fauxAssistantMessage('Stopped.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { sandbox: { mode: 'workspace-write' }, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   } }, async ({ session, cwd }) => {
     await session.prompt('Add a project extension.');
@@ -289,7 +284,7 @@ test('/guardian approve records a trusted manual approval of the last denied act
     context => { secondReview = contextText(context); secondRecords = reviewRequest(context).records; return fauxAssistantMessage('{"outcome":"deny","rationale":"still no remote"}'); },
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Push it.');
@@ -316,7 +311,7 @@ test('/guardian turns Guardian off and back on for this session only', async t =
     () => { reviews++; return fauxAssistantMessage('{"outcome":"deny","rationale":"Guardian is back on."}'); },
     fauxAssistantMessage('Stopped.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   }, bind: session => ({ mode: 'tui', uiContext: {
     ...session.extensionRunner.createContext().ui,
@@ -363,7 +358,7 @@ process.stdin.on('data', chunk => { stdin += chunk; }).on('end', () => {
     fauxAssistantMessage(fauxToolCall('bash', { command: `echo claude > ${target}`, sandbox_permissions: 'require_escalated' })),
     fauxAssistantMessage('Done.'),
   ], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: 'claude-cli', model: 'claude-opus-5-5', reasoning: 'high' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: 'claude-cli', model: 'claude-opus-5-5', reasoning: 'high' } });
     return { model: provider.getModel() };
   } }, async ({ session }) => {
     await session.prompt('Write it with Claude reviewing.');
@@ -410,7 +405,7 @@ test('a late human decision cannot append an old audit into the current Pi sessi
     if (tool.name === 'bash') bash = tool as unknown as typeof bash;
     pi.registerTool(tool);
   } })], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { approvalsReviewer: 'user' });
+    writeGuardianConfig(agentDir, { approvalsReviewer: 'user' });
     return { model: provider.getModel() };
   }, bind: session => ({ mode: 'tui', uiContext: { ...session.extensionRunner.createContext().ui,
     select: () => new Promise(resolve => { choose = resolve; shown(); }),
@@ -453,7 +448,7 @@ for (const replacement of ['review', 'turn'] as const) test(`an older review can
     await released[index].promise;
     return fauxAssistantMessage(index === 0 ? '{"outcome":"deny","rationale":"obsolete denial"}' : '{"outcome":"allow"}');
   }), configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
     return { model: provider.getModel() };
   }, bind: session => ({ mode: 'tui', uiContext: { ...session.extensionRunner.createContext().ui,
     setStatus: (key, text) => { if (key === 'guardian-review') status = text; },
@@ -507,7 +502,7 @@ test('a review that fails before showing status does not take status ownership',
     await released.promise;
     return fauxAssistantMessage('{"outcome":"allow"}');
   }], configure: ({ agentDir }, provider) => {
-    writeConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' }, autoReview: { failureFallback: 'reject' } });
+    writeGuardianConfig(agentDir, { reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' }, autoReview: { failureFallback: 'reject' } });
     return { model: provider.getModel() };
   }, bind: session => ({ mode: 'tui', uiContext: { ...session.extensionRunner.createContext().ui,
     setStatus: (key, text) => { if (key === 'guardian-review') status = text; },
@@ -515,7 +510,7 @@ test('a review that fails before showing status does not take status ownership',
     const old = bash.execute('old', { command: 'true', sandbox_permissions: 'require_escalated' }, undefined, undefined, runner.createToolContext('old', undefined));
     try {
       await entered.promise;
-      writeConfig(agentDir, { reviewer: { provider: 'missing-provider', model: 'unavailable-model', reasoning: 'low' }, autoReview: { failureFallback: 'reject' } });
+      writeGuardianConfig(agentDir, { reviewer: { provider: 'missing-provider', model: 'unavailable-model', reasoning: 'low' }, autoReview: { failureFallback: 'reject' } });
       await assert.rejects(bash.execute('failed', { command: 'true', sandbox_permissions: 'require_escalated' }, undefined, undefined,
         runner.createToolContext('failed', undefined)), /not available/);
       assert.equal(status, 'Reviewing approval request…');
@@ -556,7 +551,7 @@ for (const approvalsReviewer of ['auto_review', 'user'] as const) {
         { name: 'mcp', builtin: true, factory: pi => pi.registerTool({ name: mutation, label: mutation, description: 'Synthetic mutation', parameters: Type.Object({}),
           async execute() { effects++; return { content: [{ type: 'text', text: 'Executed.' }], details: {} }; },
         }) }], responses: Array.from({ length: 8 }, () => respond), configure: ({ agentDir }, provider) => {
-        writeConfig(agentDir, { approvalsReviewer, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+        writeGuardianConfig(agentDir, { approvalsReviewer, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
         return { model: provider.getModel() };
       }, bind: session => ({ mode: 'tui', uiContext: { ...session.extensionRunner.createContext().ui,
         select: (_title, options, opts) => new Promise(resolve => {
@@ -623,7 +618,7 @@ for (const approvalsReviewer of ['auto_review', 'user'] as const) {
       await released.promise;
       return fauxAssistantMessage('{"outcome":"allow"}');
     }, fauxAssistantMessage('Done.')], configure: ({ agentDir }, provider) => {
-      writeConfig(agentDir, { approvalsReviewer, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
+      writeGuardianConfig(agentDir, { approvalsReviewer, reviewer: { provider: provider.getModel().provider, model: provider.getModel().id, reasoning: 'low' } });
       return { model: provider.getModel() };
     }, bind: session => ({ mode: 'tui', uiContext: { ...session.extensionRunner.createContext().ui,
       select: (_title, _options, opts) => new Promise(resolve => {

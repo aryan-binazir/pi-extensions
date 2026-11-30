@@ -187,6 +187,9 @@ class ViMode {
     this.resetPending();
     this.register = '"';
   }
+  private checkpointInsertionIfChanged(): void {
+    if (this.insertion && this.insertion.text !== this.text()) this.checkpoint(this.insertion);
+  }
   private text(): string {
     return (this.draft ??= this.base.getText());
   }
@@ -299,8 +302,7 @@ class ViMode {
         this.visualLayout = undefined;
         this.checkpoint(before);
         this.discardArgument = false;
-        this.resetPending();
-        this.register = '"';
+        this.cancel();
       }
     } finally {
       this.draft = undefined;
@@ -314,8 +316,7 @@ class ViMode {
   insertTextAtCursor(text: string): void {
     text = safeDraft(text);
     if (!text) return;
-    if (this.insertion && this.insertion.text !== this.text())
-      this.checkpoint(this.insertion);
+    this.checkpointInsertionIfChanged();
     this.checkpoint();
     const p = this.pos(),
       draft = this.text();
@@ -327,7 +328,7 @@ class ViMode {
   setText(text: string): void {
     if (this.handlingBaseInput) {
       if (this.mode === "insert") {
-        if (this.insertion && this.insertion.text !== this.text()) this.checkpoint(this.insertion);
+        this.checkpointInsertionIfChanged();
         this.checkpoint();
       }
       this.insertion = undefined;
@@ -692,10 +693,10 @@ class ViMode {
     const segments = segmenter().segment(data)[Symbol.iterator]();
     return !segments.next().done && segments.next().done === true;
   }
-  private range(): [number, number] {
+  private range(linewise = this.mode === "line"): [number, number] {
     const a = Math.min(this.anchor, this.pos()),
       b = Math.max(this.anchor, this.pos());
-    return this.mode === "line"
+    return linewise
       ? [
           this.lineStart(a),
           Math.min(this.text().length, this.lineEnd(b) + 1),
@@ -722,8 +723,7 @@ class ViMode {
         this.mode = "normal";
         this.cursorShape();
       }
-      this.resetPending();
-      this.register = '"';
+      this.cancel();
       return;
     }
     if (op[0] === "g") {
@@ -893,8 +893,7 @@ class ViMode {
       return cp >= 97 && cp <= 122 ? String.fromCharCode(cp - 96)
         : cp >= 65 && cp <= 90 ? String.fromCharCode(cp - 64) : sequence;
     }));
-    if (this.insertion && this.insertion.text !== this.text())
-      this.checkpoint(this.insertion);
+    this.checkpointInsertionIfChanged();
     this.checkpoint();
     const [p, selectionEnd] =
       this.mode === "visual" || this.mode === "line"
@@ -920,14 +919,10 @@ class ViMode {
         return;
       }
       cancelAutocomplete(this.editor);
-      if (
-        this.mode === "insert" &&
-        this.insertion &&
-        this.insertion.text !== this.text()
-      )
-        this.checkpoint(this.insertion);
-      if (this.mode === "insert")
+      if (this.mode === "insert") {
+        this.checkpointInsertionIfChanged();
         this.move(Math.max(this.lineStart(), this.previous(this.pos())));
+      }
       this.insertion = undefined;
       this.mode = "normal";
       this.resetPending();
@@ -969,10 +964,7 @@ class ViMode {
     if (this.registerPending) {
       this.registerPending = false;
       if (/^[a-z"]$/.test(data)) this.register = data;
-      else {
-        this.resetPending();
-        this.register = '"';
-      }
+      else this.cancel();
       return;
     }
     if (data === "/" || data === "?") {
@@ -1016,14 +1008,12 @@ class ViMode {
       this.anchor = 0;
       this.visualScroll = 0;
       this.preferredColumn = undefined;
-      this.resetPending();
-      this.register = '"';
+      this.cancel();
       this.cursorShape();
       return;
     }
     if (!/^[\x20-\x7e]$/.test(data)) {
-      this.resetPending();
-      this.register = '"';
+      this.cancel();
       return;
     }
     if (this.prefix === "i" || this.prefix === "a") {
@@ -1036,8 +1026,7 @@ class ViMode {
           this.move(Math.max(r[0], r[1] - 1));
         }
       }
-      this.resetPending();
-      this.register = '"';
+      this.cancel();
       return;
     }
     if (this.prefix === "g" && data !== "g" && data !== "e" && data !== "E") {
@@ -1051,8 +1040,7 @@ class ViMode {
       return;
     }
     if ("rmq".includes(data)) {
-      this.resetPending();
-      this.register = '"';
+      this.cancel();
       this.discardArgument = true;
       return;
     }
@@ -1067,14 +1055,11 @@ class ViMode {
     const hasCount = this.count !== "";
     const n = Number(this.count || 1);
     this.count = "";
-    if (
-      (this.op || this.mode === "visual" || this.mode === "line") &&
-      (data === "i" || data === "a")
-    ) {
+    if ((this.op || visual) && (data === "i" || data === "a")) {
       this.prefix = data;
       return;
     }
-    if ("dcyx".includes(data) && (this.mode === "visual" || this.mode === "line")) {
+    if ("dcyx".includes(data) && visual) {
       this.apply(
         data === "x" ? "d" : data,
         ...this.range(),
@@ -1092,10 +1077,8 @@ class ViMode {
     if (visual && "sXDYCS".includes(data)) {
       if (data === "s") this.apply("c", ...this.range(), this.mode === "line", true);
       else {
-        const a = Math.min(this.anchor, this.pos()),
-          b = Math.max(this.anchor, this.pos()),
-          op = data === "Y" ? "y" : data === "C" || data === "S" ? "c" : "d";
-        this.apply(op, this.lineStart(a), Math.min(this.text().length, this.lineEnd(b) + 1), true, op === "c");
+        const op = data === "Y" ? "y" : data === "C" || data === "S" ? "c" : "d";
+        this.apply(op, ...this.range(true), true, op === "c");
       }
       this.cursorShape();
       return;

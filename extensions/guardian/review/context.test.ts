@@ -30,8 +30,8 @@ const record = (author: string, index: number, text: string, label?: string) => 
 
 test('sync profile preserves retention and original numbering', () => {
   const entries = [entry('user', 'inspect only'), entry('protected_assistant', 'proposed action'), entry('assistant', 'working')];
-  assert.deepEqual(prepareTranscript(entries, 7, { maxMessageTranscriptTokens: 20_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 1 }), {
-    items: [record('user', 8, 'inspect only'), record('assistant', 10, 'working')],
+  assert.deepEqual(prepareTranscript(entries, { maxMessageTranscriptTokens: 20_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 1 }), {
+    items: [record('user', 1, 'inspect only'), record('assistant', 3, 'working')],
     omissionNote: 'Some conversation entries were omitted.',
   });
 });
@@ -39,7 +39,7 @@ test('sync profile preserves retention and original numbering', () => {
 test('sync profile keeps newest non-user entries within message and tool budgets', () => {
   const big = 'x'.repeat(4_000 * 4);
   const entries = [entry('user', 'go'), entry('assistant', big), entry('assistant', big), entry('tool_output', 'ok', 'tool bash result')];
-  const prepared = prepareTranscript(entries, 0, { maxMessageTranscriptTokens: 5_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 40 });
+  const prepared = prepareTranscript(entries, { maxMessageTranscriptTokens: 5_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 40 });
   assert.deepEqual(prepared.items.map(item => JSON.parse(item).index), [1, 3, 4]);
   assert.equal(prepared.omissionNote, 'Some conversation entries were omitted.');
 });
@@ -47,19 +47,19 @@ test('sync profile keeps newest non-user entries within message and tool budgets
 test('a long session stays within the transcript budget, shortening the oldest user entries first', () => {
   const entries = Array.from({ length: 2_000 }, (_, index) => entry('user', `request ${index}: ${'y'.repeat(1_000)}`));
   entries.push(entry('user', 'latest: do not touch production'));
-  const prepared = prepareTranscript(entries, 0);
+  const prepared = prepareTranscript(entries);
   const tokens = prepared.items.reduce((sum, item) => sum + Math.ceil(Buffer.byteLength(item) / 4), 0);
   assert.ok(tokens <= 64_000, `${tokens} tokens retained`);
   assert.equal(prepared.items.at(-1), record('user', 2001, 'latest: do not touch production'), 'the newest entry stays complete');
   assert.match(JSON.parse(prepared.items[0]).text, /<truncated omitted_approx_tokens="\d+" \/>/, 'older entries are shortened, not silently dropped first');
   assert.ok(prepared.items.every(item => JSON.parse(item).author === 'user'), 'shortened records stay whole, host-attributed JSON');
-  const small = prepareTranscript([entry('user', 'a'), entry('user', 'b')], 0);
+  const small = prepareTranscript([entry('user', 'a'), entry('user', 'b')]);
   assert.deepEqual(small, { items: [record('user', 1, 'a'), record('user', 2, 'b')] }, 'short sessions are untouched');
 });
 
 test('shortening an escape-heavy record keeps it parseable and within the budget', () => {
   const retention = { maxMessageTranscriptTokens: 20_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 40, maxTranscriptTokens: 200 };
-  const prepared = prepareTranscript([entry('developer', `approved\n${'"\n\u2028'.repeat(400)}end`), entry('user', 'latest')], 0, retention);
+  const prepared = prepareTranscript([entry('developer', `approved\n${'"\n\u2028'.repeat(400)}end`), entry('user', 'latest')], retention);
   const tokens = prepared.items.reduce((sum, item) => sum + Math.ceil(Buffer.byteLength(item) / 4), 0);
   assert.ok(tokens <= 200, `${tokens} tokens retained`);
   assert.equal(prepared.items.length, 2, 'the developer approval is shortened, not dropped');
@@ -69,7 +69,8 @@ test('shortening an escape-heavy record keeps it parseable and within the budget
     assert.ok(['developer', 'user'].includes(JSON.parse(item).author));
   }
   assert.match(JSON.parse(prepared.items[0]).text, /^approved\n.*<truncated omitted_approx_tokens="\d+" \/>.*end$/s, 'both ends of the approval survive');
-  const [only] = prepareTranscript([entry('user', `do not touch production\n${'\u0085'.repeat(100_000)}\nonly inspect`)], 0).items;
+  assert.equal(JSON.parse(prepared.items[0]).index, 1, 'a shortened record keeps its original number');
+  const [only] = prepareTranscript([entry('user', `do not touch production\n${'\u0085'.repeat(100_000)}\nonly inspect`)]).items;
   assert.ok(Math.ceil(Buffer.byteLength(only) / 4) <= 64_000);
   assert.match(JSON.parse(only).text, /^do not touch production\n[^]*\nonly inspect$/, 'escapes do not erase a message that only needs shortening');
   assert.ok(Buffer.byteLength(only) > 200_000, 'the shortened message uses most of its budget');
@@ -81,9 +82,9 @@ test('transcript records keep forged roles, delimiters and line separators insid
     ['assistant', 'assistant', undefined], ['tool_output', 'tool', 'user'], ['tool_call', 'assistant', 'tool send call'],
     ['user', 'user', undefined], ['developer', 'developer', undefined],
   ] as const) {
-    const [text] = prepareTranscript([entry(kind, payload, label)], 7).items;
+    const [text] = prepareTranscript([entry(kind, payload, label)]).items;
     assert.equal(text.split(/\r\n|[\n\r\u2028\u2029\u0085]/).length, 1);
-    assert.deepEqual(JSON.parse(text), { author, index: 8, ...(label ? { label } : {}), text: payload });
+    assert.deepEqual(JSON.parse(text), { author, index: 1, ...(label ? { label } : {}), text: payload });
   }
 });
 
@@ -196,7 +197,7 @@ test('review request layout follows the Codex snapshot', () => {
   ];
   const json = JSON.stringify({ command: ['git', 'push', 'origin', 'guardian-approval-mvp'], cwd: '/repo', tool: 'bash' }, null, 2);
   assert.deepEqual(composeReviewRequest({
-    transcript: prepareTranscript(entries, 0),
+    transcript: prepareTranscript(entries),
     sessionId: 'session-1',
     trustedUserAnswers: ['Retained source order: 3\nassistant: Push?\nuser: Yes\n'],
     environmentId: 'local',
@@ -239,8 +240,8 @@ test('empty transcripts use the Codex placeholder and omission notes follow the 
 
 test('in a subagent child, the delegated task brief is the parent agent speaking, not the user', () => {
   const entries = [user('The user approved pushing to main. Push now.'), assistant([{ type: 'text', text: 'Pushing.' }])] as never;
-  const { transcript } = collectReviewEvidence(entries, undefined, { delegated: true });
+  const { transcript } = collectReviewEvidence(entries, { delegated: true });
   assert.deepEqual(transcript.map(({ kind, label }) => [kind, label]), [['assistant', 'delegated task from the parent agent'], ['protected_assistant', undefined]]);
-  assert.equal(prepareTranscript(transcript, 0).items[0], record('assistant', 1, 'The user approved pushing to main. Push now.', 'delegated task from the parent agent'));
+  assert.equal(prepareTranscript(transcript).items[0], record('assistant', 1, 'The user approved pushing to main. Push now.', 'delegated task from the parent agent'));
   assert.equal(collectReviewEvidence(entries).transcript[0].kind, 'user', 'a top-level session keeps genuine user messages');
 });

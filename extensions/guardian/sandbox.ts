@@ -189,7 +189,9 @@ async function detect(cwd: string, writableRoots: readonly WritableRoot[]): Prom
 const detections = new Map<string, Promise<SandboxDetection>>();
 
 /** The sandbox for this platform, detected once per cwd; the footer and Guardian share the answer. */
-export function detectPlatformSandbox(cwd = process.cwd(), writableRoots: readonly WritableRoot[] = workspaceWriteRoots({ mode: 'workspace-write', networkAccess: false }, cwd, process.env)): Promise<SandboxDetection> {
+export function detectPlatformSandbox(): Promise<SandboxDetection> {
+  const cwd = process.cwd();
+  const writableRoots = workspaceWriteRoots({ mode: 'workspace-write', networkAccess: false }, cwd, process.env);
   let detection = detections.get(cwd);
   if (!detection) {
     detection = detect(cwd, writableRoots);

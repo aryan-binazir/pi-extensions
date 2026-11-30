@@ -114,8 +114,8 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     const claudeCli = settings.reviewer.provider === CLAUDE_CLI_PROVIDER;
     const reviewer = claudeCli ? undefined : resolveReviewer(ctx.modelRegistry, settings.reviewer, `guardian-${sessionId}`);
     if (reviewer && !reviewer.ok) return { type: 'error', error: { type: 'prompt_build', message: reviewer.message } };
-    const evidence = collectReviewEvidence(ctx.sessionManager.getBranch(), undefined, { delegated: process.env.PI_SUBAGENT_TIMEOUT_MS !== undefined });
-    const transcript = prepareTranscript(evidence.transcript, 0);
+    const evidence = collectReviewEvidence(ctx.sessionManager.getBranch(), { delegated: process.env.PI_SUBAGENT_TIMEOUT_MS !== undefined });
+    const transcript = prepareTranscript(evidence.transcript);
     const plannedAction = { json: input.actionJson, ...(input.reason === undefined ? {} : { reason: input.reason }) };
     const { sandboxed, writableRoots } = sandboxing(settings, ctx.cwd);
     const permissionContext = [

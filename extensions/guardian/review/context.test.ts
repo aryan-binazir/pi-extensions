@@ -69,6 +69,7 @@ test('shortening an escape-heavy record keeps it parseable and within the budget
     assert.ok(['developer', 'user'].includes(JSON.parse(item).author));
   }
   assert.match(JSON.parse(prepared.items[0]).text, /^approved\n.*<truncated omitted_approx_tokens="\d+" \/>.*end$/s, 'both ends of the approval survive');
+  assert.equal(JSON.parse(prepared.items[0]).index, 1, 'a shortened record keeps its original number');
   const [only] = prepareTranscript([entry('user', `do not touch production\n${'\u0085'.repeat(100_000)}\nonly inspect`)]).items;
   assert.ok(Math.ceil(Buffer.byteLength(only) / 4) <= 64_000);
   assert.match(JSON.parse(only).text, /^do not touch production\n[^]*\nonly inspect$/, 'escapes do not erase a message that only needs shortening');

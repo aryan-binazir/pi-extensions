@@ -306,8 +306,9 @@ test('cancellation escalation does not signal the process group again at exit or
       setInterval(()=>{},1000);
     `]}),
     activity: event => {
-      const output = registry.list(0, 1)[0]?.output;
-      if (event.tasks === 'changed' && !event.tracker && output) ready(Number(output));
+      if (event.tasks !== 'changed' || event.tracker) return;
+      const output = registry.list(0, 1)[0].output;
+      if (output) ready(Number(output));
     },
   });
   try {

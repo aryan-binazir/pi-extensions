@@ -279,14 +279,12 @@ export class Shell {
 
 /** The command behind `doas`, or the script `eval` runs: its arguments joined by spaces, as bash re-reads them. */
 function carriedCommand(command: readonly string[]): string[] | undefined {
-  switch (command[0]?.split('/').pop()) {
-    case 'doas': return command.slice(1);
-    case 'eval': {
-      const words = command.slice(command[1] === '--' ? 2 : 1);
-      return words.length ? ['sh', '-c', words.join(' ')] : undefined;
-    }
-    default: return undefined;
+  // `eval` is a builtin, so only the bare word is it; `doas` may be named by path.
+  if (command[0] === 'eval') {
+    const words = command.slice(command[1] === '--' ? 2 : 1);
+    return words.length ? ['sh', '-c', words.join(' ')] : undefined;
   }
+  return command[0]?.split('/').pop() === 'doas' ? command.slice(1) : undefined;
 }
 
 let loading: Promise<Shell> | undefined;

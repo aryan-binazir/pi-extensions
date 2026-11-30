@@ -75,7 +75,7 @@ test('Railway commands that can reach data are reviewed, and unrelated ones are 
     'eval "railway connect postgres"', "eval -- 'railway run psql'"]) {
     assert.equal(decide(script), 'prompt', script);
   }
-  for (const script of ['railway status', 'railway whoami', 'railway logs', 'railway --help', 'railway login',
+  for (const script of ['railway status', 'railway whoami', 'railway logs', 'railway --help', 'railway login', './eval railway connect',
     'git status', 'npm test', 'echo done']) {
     assert.equal(decide(script), undefined, script);
   }
@@ -121,14 +121,14 @@ test('a Railway command behind eval or doas is reviewed through the bash tool ev
   const reasons: unknown[] = [];
   const tool = createGuardianBashTool({
     config: () => ({ ...DEFAULT_GUARDIAN_CONFIG, sandbox: { ...DEFAULT_GUARDIAN_CONFIG.sandbox, mode: 'workspace-write' as const } }),
-    policy: () => policy, shell, shellSettings: () => ({}),
+    // The allow rules bypass the sandbox, so a missed review must fail on a shell that does not exist.
+    policy: () => policy, shell, shellSettings: () => ({ shellPath: join(cwd, 'no-such-shell') }),
     sandbox: { kind: 'seatbelt', summary: 'unused', spawn: async () => { throw new Error('nothing reaches the sandbox'); } },
     approvals: { request: async request => { reasons.push(request.reason); return { type: 'rejected', message: 'denied by test' }; } },
     persistAmendment: async () => {},
   }, cwd);
   const ctx = { cwd, hasUI: true, abort: () => {}, sessionManager: { getSessionId: () => 's', getLeafId: () => 'l', getSessionFile: () => undefined },
     ui: { notify: () => {}, select: async () => undefined } };
-  // A missed review would reach the sandbox, whose spawn throws, so nothing ever runs.
   for (const command of ['eval "railway connect postgres"', 'doas railway variables']) {
     await assert.rejects((tool.execute as (...args: unknown[]) => Promise<unknown>)('c', { command }, undefined, undefined, ctx), /denied by test/, command);
   }

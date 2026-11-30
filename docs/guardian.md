@@ -247,14 +247,14 @@ including volumes, buckets, databases, environments, services and projects.
 
 Any script that names Railway next to a destructive word is also refused, even when the mention is only
 text, such as `rm -f railway.json` or a commit message that says "remove railway config". That catches
-forms static parsing cannot follow (`eval`, `find -exec`, `python -c`) and Railway's API mutations such
+forms static parsing cannot follow (`eval` of an expansion, `find -exec`, `python -c`) and Railway's API mutations such
 as `volumeDelete`; for a boundary this absolute, a false refusal beats a miss. Reword the command, or
 use the write tool, when it trips on harmless text. Package specs with versions (`@railway/cli@4.0.0`)
 and Railway's data hosts (`backboard.railway.com`, `*.rlwy.net`, `*.railway.internal`) count as naming
 Railway. Other Railway commands that can reach data (`connect`, `run`, `variables`, `ssh`, the volume,
 database, environment, service and project subcommands, and any command calling a Railway data host) are
-always reviewed, through the same wrappers; `sudo` or `doas` options before the command (`sudo -u deploy
-railway connect`) are not yet followed for review. `railway status`, `logs` and `whoami` are untouched.
+always reviewed, including behind the wrappers above and a literal `eval` script. Review does not yet
+follow `sudo` or `doas` options before the command (`sudo -u deploy railway connect`). `railway status`, `logs` and `whoami` are untouched.
 
 A database command (`psql`, `mysql`, `mongosh`, `redis-cli`, `pg_restore` and other clients, and the
 wipe tools `dropdb`, `prisma migrate reset` and `rails db:drop`) whose target Guardian cannot prove local

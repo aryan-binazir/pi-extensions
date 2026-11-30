@@ -214,8 +214,6 @@ export function connectionTargets(value: string): Targets {
 class Unreadable extends Error {}
 
 type Lookup = (name: string) => string | undefined;
-/** `$0`, `$1`… of the script being evaluated: none for `bash -lc`, the trailing arguments for `sh -c SCRIPT ARG0 ARG1`. */
-type Positional = readonly string[];
 
 interface Evaluated {
   argv: string[];
@@ -232,41 +230,38 @@ function unquotedWord(text: string): string {
   return text.replace(/\\(.)/gs, '$1');
 }
 
-function expansionValue(node: Node, lookup: Lookup, positional: Positional): string {
+function expansionValue(node: Node, lookup: Lookup): string {
   const named = node.namedChildren.filter((child): child is Node => !!child);
   if (node.type === 'expansion' && (named.length !== 1 || named[0].type !== 'variable_name' || node.text !== `\${${named[0].text}}`)) throw new Unreadable();
   const name = named[0];
   if (!name) throw new Unreadable();
-  if (/^\d+$/.test(name.text)) return positional[Number(name.text)] ?? '';
-  if (name.type === 'special_variable_name') {
-    // `$@` and `$*` would become several arguments; joined they could misplace a target.
-    if (name.text === '@' || name.text === '*') { if (positional.length > 1) throw new Unreadable(); return ''; }
-    return name.text === '#' ? String(Math.max(0, positional.length - 1)) : name.text === '$' ? '1' : name.text === '?' ? '0' : '';
-  }
+  // The script is evaluated without positional parameters: `$1`, `$@` and `$*` are empty and `$#` is 0.
+  if (/^\d+$/.test(name.text)) return '';
+  if (name.type === 'special_variable_name') return name.text === '#' ? '0' : name.text === '$' ? '1' : name.text === '?' ? '0' : '';
   const value = lookup(name.text);
   if (value === undefined) throw new Unreadable();
   return value;
 }
 
-function stringValue(node: Node, lookup: Lookup, positional: Positional): string {
+function stringValue(node: Node, lookup: Lookup): string {
   let value = '';
   for (const part of node.children) {
     if (!part || part.type === '"') continue;
     if (part.type === 'string_content') value += part.text.replace(/\\\n/g, '').replace(/\\([$`"\\])/g, '$1');
-    else if (part.type === 'simple_expansion' || part.type === 'expansion') value += expansionValue(part, lookup, positional);
+    else if (part.type === 'simple_expansion' || part.type === 'expansion') value += expansionValue(part, lookup);
     else throw new Unreadable();
   }
   return value;
 }
 
 /** The arguments one syntax node becomes: unquoted expansions split on whitespace, quoted text kept whole. */
-function argumentValues(node: Node, lookup: Lookup, positional: Positional): string[] {
+function argumentValues(node: Node, lookup: Lookup): string[] {
   switch (node.type) {
     case 'word': case 'number': return [unquotedWord(node.text)];
     case 'raw_string': return [node.text.slice(1, -1)];
-    case 'string': return [stringValue(node, lookup, positional)];
+    case 'string': return [stringValue(node, lookup)];
     case 'simple_expansion': case 'expansion': {
-      const value = expansionValue(node, lookup, positional);
+      const value = expansionValue(node, lookup);
       if (/[*?[]/.test(value)) throw new Unreadable();
       return value.split(/[ \t\n]+/).filter(Boolean);
     }
@@ -274,7 +269,7 @@ function argumentValues(node: Node, lookup: Lookup, positional: Positional): str
       let value = '';
       for (const part of node.namedChildren) {
         if (!part) continue;
-        const values = part.type === 'simple_expansion' || part.type === 'expansion' ? [expansionValue(part, lookup, positional)] : argumentValues(part, lookup, positional);
+        const values = part.type === 'simple_expansion' || part.type === 'expansion' ? [expansionValue(part, lookup)] : argumentValues(part, lookup);
         if (values.length !== 1 || ((part.type === 'simple_expansion' || part.type === 'expansion') && /[\s*?[]/.test(values[0]))) throw new Unreadable();
         value += values[0];
       }
@@ -285,14 +280,14 @@ function argumentValues(node: Node, lookup: Lookup, positional: Positional): str
 }
 
 /** Every command of a script with its arguments as bash passes them, or undefined when the script cannot be evaluated exactly. */
-function evaluateScript(shell: Shell, script: string, lookup: Lookup, positional: Positional): Evaluated[] | undefined {
+function evaluateScript(shell: Shell, script: string, lookup: Lookup): Evaluated[] | undefined {
   return shell.parseTree(script, root => {
     const commands: Evaluated[] = [];
     // A redirection target is evaluated like an argument, so a substitution there is as unreadable as anywhere.
     const feeds = (redirect: Node): boolean => {
       switch (redirect.type) {
         case 'file_redirect': {
-          for (const target of redirect.namedChildren) if (target && target.type !== 'file_descriptor') argumentValues(target, lookup, positional);
+          for (const target of redirect.namedChildren) if (target && target.type !== 'file_descriptor') argumentValues(target, lookup);
           return redirect.children.some(token => !!token && !token.isNamed && token.type.startsWith('<'));
         }
         case 'heredoc_redirect':
@@ -301,7 +296,7 @@ function evaluateScript(shell: Shell, script: string, lookup: Lookup, positional
           }
           return true;
         case 'herestring_redirect':
-          for (const target of redirect.namedChildren) if (target) argumentValues(target, lookup, positional);
+          for (const target of redirect.namedChildren) if (target) argumentValues(target, lookup);
           return true;
         default: throw new Unreadable();
       }
@@ -331,14 +326,14 @@ function evaluateScript(shell: Shell, script: string, lookup: Lookup, positional
             if (child.type === 'variable_assignment') {
               const [name, value] = child.namedChildren;
               if (!name) throw new Unreadable();
-              const values = value ? argumentValues(value, lookup, positional) : [''];
+              const values = value ? argumentValues(value, lookup) : [''];
               env.set(name.text, values.join(' '));
             } else if (child.type === 'command_name') {
               const name = child.namedChildren[0];
               if (!name) throw new Unreadable();
-              argv.push(...argumentValues(name, lookup, positional));
+              argv.push(...argumentValues(name, lookup));
             } else {
-              argv.push(...argumentValues(child, lookup, positional));
+              argv.push(...argumentValues(child, lookup));
             }
           }
           commands.push({ argv, env, fed: input, asWritten: node.text });
@@ -717,7 +712,7 @@ function refusal(commands: readonly Evaluated[], root: Lookup, script: string): 
 export function databaseRefusal(shell: Shell, command: readonly string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
   const script = shell.extractBashCommand(command)?.[1] ?? command.join(' ');
   const root: Lookup = name => env[name];
-  const commands = evaluateScript(shell, script, root, []);
+  const commands = evaluateScript(shell, script, root);
   if (!commands) return mentionsClient(script) ? DATABASE_FORBIDDEN_REASON : undefined;
   if (!involvesClient(commands)) return undefined;
   return refusal(commands, root, script);

@@ -256,6 +256,16 @@ test('positional parameters cannot carry a target in through a nested shell', ()
   assert.equal(decide(`bash -c 'psql "$@" -c "DROP TABLE t"' bash -h db.example.com`), 'forbidden', '$@ spread over several arguments is unreadable');
 });
 
+test("the script's own positional parameters expand to nothing, and it has none to count", () => {
+  for (const parameter of ['$1', '${1}', '$@', '$*']) {
+    assert.equal(refusal(`psql -h localhost${parameter} -c 'DROP TABLE t'`), undefined, parameter);
+  }
+  assert.equal(refusal("psql -h localhost${@} -c 'DROP TABLE t'"), DATABASE_FORBIDDEN_REASON, 'a braced special parameter is unreadable');
+  // `head -0` is not a line count Guardian allows, while `head -1` and `head -` are, so only a count of 0 refuses.
+  assert.match(refusal("psql -X -h localhost -c 'select 1' | head -$#") ?? '', /^`head -\$#` cannot share a script with a database client/);
+  for (const count of ['1', '']) assert.equal(refusal(`psql -X -h localhost -c 'select 1' | head -${count}`), undefined, `head -${count}`);
+});
+
 test('statements that move the session elsewhere make the target unproven', () => {
   for (const script of [
     `psql -h localhost -c '\\c postgres://db.example.com/app' -c 'DROP TABLE x'`,

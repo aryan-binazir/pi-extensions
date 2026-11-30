@@ -8,10 +8,7 @@ custom UI components, model APIs and lifecycle hooks.
 
 Questionnaire uses one stateful dialog with typed answers keyed by unique question
 IDs. A single question submits on selection; multiple questions require a final
-submit tab. Cancelling discards partial answers. The event
-`pi-interactive:questionnaire-waiting` carries `{toolCallId, waiting}` and is cleared
-in `finally`, including abort and UI failures. No persistence is implied by this
-transient event.
+submit tab. Cancelling discards partial answers. It publishes no events.
 
 Effort obtains levels from Pi's `getSupportedThinkingLevels`, including holes and
 provider-specific extended levels. `setThinkingLevel` and `setModel` change session

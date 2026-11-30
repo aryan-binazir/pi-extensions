@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import questionnaire from "./index.ts";
 
-function host(onEmit?: (value: any) => void, fg = (_: string, s: string) => s) {
+function host(fg = (_: string, s: string) => s) {
   let tool: any;
   let component: any;
   let uiOptions: any;
@@ -22,7 +22,6 @@ function host(onEmit?: (value: any) => void, fg = (_: string, s: string) => s) {
       on: () => () => {},
       emit: (_: string, value: any) => {
         events.push(value);
-        onEmit?.(value);
       },
     },
   } as any);
@@ -88,7 +87,14 @@ test("multiple questions require final submit and keep free text", async () => {
     },
   ]);
 });
-test("cancel discards partial answers, abort and shutdown release waiting state", async () => {
+test("questionnaire publishes no events", async () => {
+  const h = host();
+  const result = h.run([question("a")]);
+  h.key("\r");
+  await result;
+  assert.deepEqual(h.events, []);
+});
+test("cancel, abort and shutdown discard partial answers", async () => {
   for (const action of ["escape", "abort", "shutdown"]) {
     const h = host();
     const controller = new AbortController();
@@ -99,58 +105,23 @@ test("cancel discards partial answers, abort and shutdown release waiting state"
     if (action === "shutdown") h.hooks.session_shutdown();
     assert.equal((await result).details.cancelled, true);
     assert.deepEqual((await result).details.answers, []);
-    assert.deepEqual(
-      h.events.map((e) => e.waiting),
-      [true, false],
-    );
+    assert.deepEqual(h.events, [], "Cancellation publishes no events");
   }
 });
-test("UI exception releases waiting; noninteractive and invalid questions never wait", async () => {
+test("UI exceptions, noninteractive mode and invalid questions cancel", async () => {
   const h = host();
   h.ctx.ui.custom = () => {
     throw new Error("UI unavailable");
   };
   assert.match((await h.run([question("a")])).details.reason, /UI unavailable/);
-  assert.deepEqual(
-    h.events.map((e) => e.waiting),
-    [true, false],
-  );
   h.ctx.mode = "rpc";
   assert.equal((await h.run([question("a")])).details.cancelled, true);
-  assert.deepEqual(
-    h.events.map((e) => e.waiting),
-    [true, false],
-  );
   h.ctx.mode = "tui";
   assert.equal(
     (await h.run([question("a"), question("a")])).details.cancelled,
     true,
   );
-  assert.deepEqual(
-    h.events.map((e) => e.waiting),
-    [true, false],
-  );
-});
-
-test("shutdown during the waiting notification never opens UI through a retired context", async () => {
-  let live = true;
-  const h = host((value) => {
-    assert.ok(live, "A retired runtime cannot emit events");
-    if (value.waiting) {
-      h.hooks.session_shutdown();
-      live = false;
-    }
-  });
-  const ui = h.ctx.ui;
-  Object.defineProperty(h.ctx, "ui", {
-    get() {
-      assert.ok(live, "A retired context cannot access UI");
-      return ui;
-    },
-  });
-  assert.equal((await h.run([question("a")])).details.cancelled, true);
-  assert.equal(h.options(), undefined);
-  assert.deepEqual(h.events.map((event) => event.waiting), [true, false]);
+  assert.deepEqual(h.events, []);
 });
 
 test("concurrent calls cannot replace the active questionnaire and cancellation settles once", async () => {
@@ -170,36 +141,12 @@ test("concurrent calls cannot replace the active questionnaire and cancellation 
     h.key("\u001b");
     h.key("\u001b");
     assert.equal((await first).details.cancelled, true);
-    assert.deepEqual(
-      h.events.map((e) => e.waiting),
-      [true, false],
-    );
     const next = h.run([question("c")]);
     h.key("\r");
     assert.equal((await next).details.answers[0].id, "c");
   } finally {
     h.hooks.session_shutdown();
   }
-});
-
-test("a failed waiting notification does not wedge later questionnaires", async () => {
-  let fail = true;
-  const h = host((value) => {
-    if (value.waiting && fail) {
-      fail = false;
-      throw new Error("Synthetic emit failure");
-    }
-  });
-  const rejected = await h.run([question("a")]);
-  assert.equal(rejected.details.cancelled, true);
-  assert.match(rejected.details.reason, /Synthetic emit failure/);
-  const next = h.run([question("b")]);
-  h.key("\r");
-  assert.equal((await next).details.answers[0].id, "b");
-  assert.deepEqual(
-    h.events.map((e) => e.waiting),
-    [true, false, true, false],
-  );
 });
 
 test("free-only questions retain rejected long input for editing", async () => {
@@ -213,7 +160,8 @@ test("free-only questions retain rejected long input for editing", async () => {
     h.key("\r");
     h.key("\u001b[200~" + "x".repeat(16001) + "\u001b[201~");
     h.key("\r");
-    assert.equal(h.events.length, 1, "An oversized answer must not submit");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(!result, "An oversized answer must not submit");
     h.key("\u007f");
     h.key("\r");
     await new Promise((resolve) => setImmediate(resolve));
@@ -276,10 +224,6 @@ test("Pi's real custom UI bridge tolerates abort before the factory returns", as
     added,
     [editor],
     "The cancelled questionnaire must never be attached",
-  );
-  assert.deepEqual(
-    h.events.map((e) => e.waiting),
-    [true, false],
   );
 });
 test("long option lists keep the selected answer inside a bounded viewport", async () => {
@@ -665,13 +609,13 @@ test("custom answers preserve literal paste markers inside earlier payloads", as
 
 test("styled questionnaire frames stay identical when warmed, resized and revisited", async () => {
   const fg = (_: string, s: string) => `\x1b[38;2;95;135;255m${s}\x1b[39m`;
-  const h = host(undefined, fg);
+  const h = host(fg);
   const questions = [{ ...question("日本語"), prompt: "Choose 日本語 👩‍💻 ".repeat(20),
     options: [{ value: "yes", label: "日本語 👩‍💻 ".repeat(10), description: "Details ".repeat(30) }] }, question("next")];
   const pending = h.run(questions);
   try {
     for (const width of [80, 12, 1, 37, 80]) {
-      const fresh = host(undefined, fg);
+      const fresh = host(fg);
       const reference = fresh.run(structuredClone(questions));
       try {
         const expected = fresh.render(width);

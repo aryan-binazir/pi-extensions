@@ -37,11 +37,9 @@ type State = {
   replace: (this: Host, original: Replace, factory: unknown) => void;
   show: (this: Host, original: Show, factory: unknown, options?: { overlay?: boolean }) => Promise<unknown>;
 };
-const handoffInstalled = Symbol.for("pi-interactive:editor-handoff");
 const inputInstalled = Symbol.for("pi-interactive:editor-input-owner");
 const editorInput = Symbol.for("pi-interactive:editor-input");
 type Prototype = {
-  [handoffInstalled]?: State | true;
   [inputInstalled]?: State;
   setCustomEditorComponent: Replace;
   showExtensionCustom: Show;
@@ -124,11 +122,7 @@ export function attachEditorInput(editor: Editor, backend?: Backend): Editor["ha
   const state = sharedState();
   let input = (editor as WiredEditor)[editorInput];
   if (!input) {
-    const legacy = (editor.handleInput as Editor["handleInput"] & {
-      [key: symbol]: { original: Editor["handleInput"]; reset(): void } | undefined;
-    })[Symbol.for("pi-interactive:escape-continue-input")];
-    legacy?.reset();
-    input = { editor, original: legacy?.original ?? editor.handleInput, framer: new PasteFramer(), bindings: new Map(), forwarding: 0, depth: 0, retired: false, discardPaste: false };
+    input = { editor, original: editor.handleInput, framer: new PasteFramer(), bindings: new Map(), forwarding: 0, depth: 0, retired: false, discardPaste: false };
     const shared = input;
     Object.defineProperty(editor, editorInput, { value: shared });
     editor.handleInput = data => state.dispatch(shared, data);
@@ -229,19 +223,12 @@ export function installEditorInput(): State {
   const prototype = InteractiveMode.prototype as unknown as Prototype;
   let state = prototype[inputInstalled];
   if (!state) {
-    const previous = prototype[handoffInstalled];
-    state = previous && previous !== true ? previous : { hosts: new WeakMap(), registrations: new WeakMap(), dispatch, replace, show, attach: attachHost };
-    state.hosts ??= new WeakMap();
-    state.registrations ??= new WeakMap();
-    const shared = state;
+    const shared: State = state = { hosts: new WeakMap(), registrations: new WeakMap(), dispatch, replace, show, attach: attachHost };
     Object.defineProperty(prototype, inputInstalled, { value: shared });
-    if (!previous) {
-      const original = prototype.setCustomEditorComponent;
-      const showCustom = prototype.showExtensionCustom;
-      prototype.setCustomEditorComponent = function (factory) { return shared.replace.call(this, original, factory); };
-      prototype.showExtensionCustom = function (factory, options) { return shared.show.call(this, showCustom, factory, options); };
-      Object.defineProperty(prototype, handoffInstalled, { value: shared });
-    }
+    const original = prototype.setCustomEditorComponent;
+    const showCustom = prototype.showExtensionCustom;
+    prototype.setCustomEditorComponent = function (factory) { return shared.replace.call(this, original, factory); };
+    prototype.showExtensionCustom = function (factory, options) { return shared.show.call(this, showCustom, factory, options); };
     const bind = prototype.bindCurrentSessionExtensions;
     prototype.bindCurrentSessionExtensions = async function () {
       shared.attach(this, shared);

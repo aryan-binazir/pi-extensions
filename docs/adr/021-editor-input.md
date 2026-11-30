@@ -47,12 +47,9 @@ cancellation. Replacement re-creates binding instances.
 The module shares state on `InteractiveMode.prototype` through `Symbol.for`.
 The first extension installs the wrappers; later loads replace implementation
 functions in that state. Live editor wrappers call the shared dispatch function.
-The existing editor-handoff state is reused when upgrading a running process.
-The legacy immutable boolean handoff marker retains its original replacement
-wrapper until restart; that legacy installation requires a restart before
-new binding reattachment is supported. Legacy Escape Continue own-input decorators are detached
-when the pipeline first attaches. `/reload` neither stacks wrappers nor keeps
-old binding registrations active.
+A process running editor code from before this module must restart rather than
+`/reload` into it. `/reload` neither stacks wrappers nor keeps old binding
+registrations active.
 
 Pi reapplies stock cursor settings after reload and through `/settings`, without
 replacing an editor. The render-time cursor repair from c5a384b therefore remains

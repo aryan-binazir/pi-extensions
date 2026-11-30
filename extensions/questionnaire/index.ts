@@ -65,7 +65,7 @@ export default function questionnaire(pi: ExtensionAPI) {
       "Ask the user questions with options or free text. Interactive terminal only. Multiple questions require final submission. Cancellation is explicit.",
     parameters,
     executionMode: "sequential",
-    async execute(toolCallId, params, signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const finish = (result: Result) => ({
         content: [{ type: "text" as const, text: JSON.stringify(result) }],
         details: result,
@@ -106,20 +106,10 @@ export default function questionnaire(pi: ExtensionAPI) {
         cancel();
         restoreDraft();
         retired = true;
-        pi.events.emit("pi-interactive:questionnaire-waiting", {
-          toolCallId,
-          waiting: false,
-        });
       };
       try {
         inFlight = true;
         active.add(shutdown);
-        pi.events.emit("pi-interactive:questionnaire-waiting", {
-          toolCallId,
-          waiting: true,
-        });
-        if (retired)
-          return finish({ cancelled: true, answers: [], reason: "Session ended" });
         const ui = ctx.ui;
         const savedDraft = ui.getEditorText();
         let restored = false;
@@ -431,11 +421,6 @@ export default function questionnaire(pi: ExtensionAPI) {
         signal?.removeEventListener("abort", cancel);
         active.delete(shutdown);
         inFlight = false;
-        if (!retired)
-          pi.events.emit("pi-interactive:questionnaire-waiting", {
-            toolCallId,
-            waiting: false,
-          });
       }
     },
   });

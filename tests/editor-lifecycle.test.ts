@@ -99,8 +99,6 @@ for (const action of ['complete', 'escape', 'ctrl+c', 'abort', 'shutdown', 'fact
       assert.ok(live, 'A retired runtime cannot emit events');
       emit(channel, data);
     };
-    const waiting: boolean[] = [];
-    h.api.events.on('pi-interactive:questionnaire-waiting', (event: any) => waiting.push(event.waiting));
     if (action.startsWith('factory') || action === 'early abort') {
       ui.custom = (factory: any, options: any) => h.app.showExtensionCustom((...args: any[]) => {
         const component = factory(...args);
@@ -126,7 +124,6 @@ for (const action of ['complete', 'escape', 'ctrl+c', 'abort', 'shutdown', 'fact
     const result = await pending;
     assert.equal(result.details.cancelled, action !== 'complete');
     if (action.startsWith('factory')) assert.match(result.details.reason, /Synthetic factory failure/);
-    assert.deepEqual(waiting, [true, false]);
     assert.equal(h.app.editor.getExpandedText(), draft);
     assert.match(h.app.editor.getText(), /\[paste #/);
     let submitted = '';

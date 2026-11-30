@@ -21,7 +21,7 @@ const PACKAGE_RUNNERS = new Set(['npx', 'bunx', 'pnpx', 'dlx', 'pnpm', 'yarn', '
 const RAILWAY_PACKAGES = new Set(['@railway/cli', 'railway']);
 /** A package spec without its version or tag: `@railway/cli@4.0.0` is `@railway/cli`. */
 const packageName = (word: string) => word.replace(/(?<=.)@[^/]*$/, '');
-/** Wrappers that run another command, beyond the `sudo`, `env` and shell forms the shell walk already unwraps. */
+/** Wrappers that run another command, beyond the `sudo`, `doas`, `env`, `eval` and shell forms the shell walk already unwraps. */
 const WRAPPERS = new Set(['command', 'exec', 'nohup', 'time', 'timeout', 'nice', 'ionice', 'stdbuf', 'setsid', 'xargs', 'watch', 'script', 'caffeinate']);
 const DESTRUCTIVE = new Set(['delete', 'down', 'destroy', 'teardown', 'remove', 'rm', 'detach', 'reset', 'wipe', 'prune', 'restore', 'drop', 'truncate']);
 /** Railway subcommands that read or reach data, or run commands with its credentials. */

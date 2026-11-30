@@ -240,7 +240,7 @@ review, and it still applies when Guardian is disabled or the sandbox is off.
 A destructive Railway operation is refused outright. That covers the CLI by any name or path
 (`railway`, `/opt/homebrew/bin/railway`, `./railway`, `~/.railway/bin/railway`), flags before the
 subcommand (`railway --json delete`), package runners (`npx @railway/cli delete`, `bunx railway down`),
-wrappers (`command`, `exec`, `nohup`, `timeout`, `nice`, `xargs`, `sudo`, `env`, `eval`), and literal
+wrappers (`command`, `exec`, `nohup`, `timeout`, `nice`, `xargs`, `sudo`, `doas`, `env`, `eval`), and literal
 commands hidden in control flow, substitutions or nested shells. Destructive verbs include `delete`,
 `down`, `destroy`, `remove`, `rm`, `reset`, `wipe`, `prune`, `restore` and `drop`, against any target
 including volumes, buckets, databases, environments, services and projects.
@@ -253,7 +253,8 @@ use the write tool, when it trips on harmless text. Package specs with versions 
 and Railway's data hosts (`backboard.railway.com`, `*.rlwy.net`, `*.railway.internal`) count as naming
 Railway. Other Railway commands that can reach data (`connect`, `run`, `variables`, `ssh`, the volume,
 database, environment, service and project subcommands, and any command calling a Railway data host) are
-always reviewed. `railway status`, `logs` and `whoami` are untouched.
+always reviewed, through the same wrappers; `sudo` or `doas` options before the command (`sudo -u deploy
+railway connect`) are not yet followed for review. `railway status`, `logs` and `whoami` are untouched.
 
 A database command (`psql`, `mysql`, `mongosh`, `redis-cli`, `pg_restore` and other clients, and the
 wipe tools `dropdb`, `prisma migrate reset` and `rails db:drop`) whose target Guardian cannot prove local

@@ -70,7 +70,9 @@ test('Railway commands that can reach data are reviewed, and unrelated ones are 
   for (const script of ['railway connect postgres', 'railway run psql', 'railway variables', 'railway volume list',
     'railway environment', 'railway service', 'railway link', 'railway ssh', 'railway redeploy',
     "curl -s https://backboard.railway.app/graphql/v2 -d '{\"query\":\"{ me { id } }\"}'",
-    "psql postgresql://u:p@roundhouse.proxy.rlwy.net:5432/railway -c 'select 1'", 'redis-cli -h redis.railway.internal ping']) {
+    "psql postgresql://u:p@roundhouse.proxy.rlwy.net:5432/railway -c 'select 1'", 'redis-cli -h redis.railway.internal ping',
+    'sudo railway connect', 'doas railway connect', 'doas bash -c "railway variables"', 'eval railway connect',
+    'eval "railway connect postgres"', "eval -- 'railway run psql'"]) {
     assert.equal(decide(script), 'prompt', script);
   }
   for (const script of ['railway status', 'railway whoami', 'railway logs', 'railway --help', 'railway login',
@@ -107,6 +109,32 @@ test('the boundary holds through the bash tool in every mode, before any review'
   void Policy;
 });
 
+test('a Railway command behind eval or doas is reviewed through the bash tool even when a rule allows the wrapper', async t => {
+  const { createGuardianBashTool } = await import('./bash.ts');
+  const { DEFAULT_GUARDIAN_CONFIG } = await import('./config.ts');
+  const { PolicyParser } = await import('./rules.ts');
+  const cwd = mkdtempSync(join(tmpdir(), 'guardian-railway-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const parser = new PolicyParser();
+  parser.parse('user.rules', 'prefix_rule(pattern=["eval"], decision="allow")\nprefix_rule(pattern=["doas"], decision="allow")');
+  const policy = parser.build();
+  const reasons: unknown[] = [];
+  const tool = createGuardianBashTool({
+    config: () => ({ ...DEFAULT_GUARDIAN_CONFIG, sandbox: { ...DEFAULT_GUARDIAN_CONFIG.sandbox, mode: 'workspace-write' as const } }),
+    policy: () => policy, shell, shellSettings: () => ({}),
+    sandbox: { kind: 'seatbelt', summary: 'unused', spawn: async () => { throw new Error('nothing reaches the sandbox'); } },
+    approvals: { request: async request => { reasons.push(request.reason); return { type: 'rejected', message: 'denied by test' }; } },
+    persistAmendment: async () => {},
+  }, cwd);
+  const ctx = { cwd, hasUI: true, abort: () => {}, sessionManager: { getSessionId: () => 's', getLeafId: () => 'l', getSessionFile: () => undefined },
+    ui: { notify: () => {}, select: async () => undefined } };
+  // A missed review would reach the sandbox, whose spawn throws, so nothing ever runs.
+  for (const command of ['eval "railway connect postgres"', 'doas railway variables']) {
+    await assert.rejects((tool.execute as (...args: unknown[]) => Promise<unknown>)('c', { command }, undefined, undefined, ctx), /denied by test/, command);
+  }
+  assert.deepEqual(reasons, [RAILWAY_REVIEW_REASON, RAILWAY_REVIEW_REASON]);
+});
+
 test('an approved prefix rule is never persisted when it would widen Railway access', async t => {
   const { persistableAmendment } = await import('./policies.ts');
   assert.equal(persistableAmendment(shell, ['railway']), undefined);
@@ -115,6 +143,8 @@ test('an approved prefix rule is never persisted when it would widen Railway acc
   assert.equal(persistableAmendment(shell, ['pnpm', 'dlx', '@railway/cli@4.0.0']), undefined);
   assert.equal(persistableAmendment(shell, ['xargs']), undefined);
   assert.equal(persistableAmendment(shell, ['env']), undefined);
+  assert.equal(persistableAmendment(shell, ['caffeinate']), undefined);
+  assert.equal(persistableAmendment(shell, ['caffeinate', '-i']), undefined);
   assert.deepEqual(persistableAmendment(shell, ['cargo', 'test']), ['cargo', 'test']);
   void t;
 });

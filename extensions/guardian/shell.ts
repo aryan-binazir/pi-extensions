@@ -218,14 +218,15 @@ export class Shell {
 
   /**
    * Every command this one may run, as far as static parsing can tell: itself, the commands behind `sudo`,
-   * `env` and `trap`, and the literal commands of any shell script it carries, recursively. The Railway
+   * `doas`, `env`, `trap` and `eval`, and the literal commands of any shell script it carries, recursively. The Railway
    * boundary uses this to find a Railway invocation wherever a literal command hides. Codex walks the same tree in
    * `dangerous_command_match_with_depth`; here the walk collects commands instead of matching `rm`.
    */
   expandLiteralCommands(command: readonly string[], wrapperDepth = 0): string[][] {
     if (wrapperDepth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH) return [];
     const expanded = [[...command]];
-    const unwrapped = this.unwrapCommand(command);
+    // `doas` and `eval` are followed here but not by Codex's dangerous-command heuristic below.
+    const unwrapped = this.unwrapCommand(command) ?? carriedCommand(command);
     const nested = [...(unwrapped ? [unwrapped] : []), ...this.parseShellLcLiteralCommands(command) ?? []];
     for (const inner of nested) {
       if (!inner.length || inner.join('\0') === command.join('\0')) continue;
@@ -274,6 +275,16 @@ export class Shell {
     const unwrapped = this.unwrapCommand(command);
     return unwrapped && this.dangerousCommandMatch(unwrapped, wrapperDepth + 1);
   }
+}
+
+/** The command behind `doas`, or the script `eval` runs: its arguments joined by spaces, as bash re-reads them. */
+function carriedCommand(command: readonly string[]): string[] | undefined {
+  // `eval` is a builtin, so only the bare word is it; `doas` may be named by path.
+  if (command[0] === 'eval') {
+    const words = command.slice(command[1] === '--' ? 2 : 1);
+    return words.length ? ['sh', '-c', words.join(' ')] : undefined;
+  }
+  return command[0]?.split('/').pop() === 'doas' ? command.slice(1) : undefined;
 }
 
 let loading: Promise<Shell> | undefined;

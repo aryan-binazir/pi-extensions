@@ -94,4 +94,4 @@ export function persistableAmendment(shell: Shell, prefix: readonly string[]): s
   return [...prefix];
 }
 
-const WRAPPER_PREFIXES = new Set(['command', 'exec', 'nohup', 'time', 'timeout', 'nice', 'ionice', 'stdbuf', 'setsid', 'xargs', 'watch', 'find', 'env', 'sudo', 'doas', 'eval', 'script', 'ssh', 'make', 'just', 'task']);
+const WRAPPER_PREFIXES = new Set(['command', 'exec', 'nohup', 'time', 'timeout', 'nice', 'ionice', 'stdbuf', 'setsid', 'xargs', 'watch', 'find', 'env', 'sudo', 'doas', 'eval', 'script', 'caffeinate', 'ssh', 'make', 'just', 'task']);

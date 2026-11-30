@@ -261,7 +261,7 @@ test("the script's own positional parameters expand to nothing, and it has none 
     assert.equal(refusal(`psql -h localhost${parameter} -c 'DROP TABLE t'`), undefined, parameter);
   }
   assert.equal(refusal("psql -h localhost${@} -c 'DROP TABLE t'"), DATABASE_FORBIDDEN_REASON, 'a braced special parameter is unreadable');
-  // `head -0` is not a line count Guardian allows, while `head -1` and `head -` are, so only a count of 0 refuses.
+  // `head -0` is not a line count Guardian allows, while `head -1` and `head -` are, so this tells a count of 0 from 1 or nothing.
   assert.match(refusal("psql -X -h localhost -c 'select 1' | head -$#") ?? '', /^`head -\$#` cannot share a script with a database client/);
   for (const count of ['1', '']) assert.equal(refusal(`psql -X -h localhost -c 'select 1' | head -${count}`), undefined, `head -${count}`);
 });

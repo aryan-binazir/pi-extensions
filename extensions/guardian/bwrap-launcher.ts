@@ -115,7 +115,6 @@ export function findExecutableInSearchPaths(program: string, searchPaths: readon
 }
 
 export interface BwrapCapabilities {
-  supportsArgv0: boolean;
   supportsPerms: boolean;
 }
 
@@ -137,7 +136,7 @@ export async function bwrapCapabilities(path: string, signal?: AbortSignal): Pro
     const result = runBounded(path, ['--help'], { cwd: '/', signal: controller.signal, timeoutMs: 5_000, maxBytes: 256 * 1024 }).then(result => {
       const help = `${result.stdout}\n${result.stderr}`;
       const capabilities = result.spawnError || result.timedOut || result.aborted || !help.includes('--as-pid-1')
-        ? undefined : { supportsArgv0: help.includes('--argv0'), supportsPerms: help.includes('--perms') };
+        ? undefined : { supportsPerms: help.includes('--perms') };
       if (!controller.signal.aborted) capabilityCache.set(key, capabilities);
       return capabilities;
     }).finally(() => { if (capabilityProbes.get(key)?.controller === controller) capabilityProbes.delete(key); });

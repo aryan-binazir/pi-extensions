@@ -196,7 +196,7 @@ async function acquireFileLock(lockPath: string, signal?: AbortSignal): Promise<
   }
 }
 
-export async function registerSyntheticMountTargets(targets: readonly SyntheticMountTarget[], registryRoot = syntheticMountRegistryRoot(), options: { signal?: AbortSignal } = {}): Promise<SyntheticMountRegistration[]> {
+export async function registerSyntheticMountTargets(targets: readonly SyntheticMountTarget[], registryRoot: string, options: { signal?: AbortSignal } = {}): Promise<SyntheticMountRegistration[]> {
   options.signal?.throwIfAborted();
   if (!targets.length) return [];
   const cap = AbortSignal.timeout(REGISTRATION_TIMEOUT_MS);
@@ -230,7 +230,7 @@ export async function registerSyntheticMountTargets(targets: readonly SyntheticM
   }
 }
 
-export function cleanupSyntheticMountTargets(registrations: readonly SyntheticMountRegistration[], registryRoot = syntheticMountRegistryRoot()): Promise<void> {
+export function cleanupSyntheticMountTargets(registrations: readonly SyntheticMountRegistration[], registryRoot: string): Promise<void> {
   if (!registrations.length) return Promise.resolve();
   return withRegistryLock(registryRoot, () => cleanupRegistrations(registrations));
 }

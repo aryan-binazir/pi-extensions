@@ -172,9 +172,9 @@ test('system bwrap needs --as-pid-1 and --perms', async t => {
   const noPerms = writeFakeBwrap(join(dir, 'no-perms'), "#!/bin/sh\nprintf '%s\\n' '--as-pid-1'\n");
   const noArgv0 = writeFakeBwrap(join(dir, 'no-argv0'), "#!/bin/sh\nprintf '%s\\n' '--as-pid-1' '--perms' >&2\nexit 1\n");
 
-  assert.deepEqual(await bwrapCapabilities(modern), { supportsArgv0: true, supportsPerms: true });
+  assert.deepEqual(await bwrapCapabilities(modern), { supportsPerms: true });
   assert.equal(await bwrapCapabilities(noPidOne), undefined);
-  assert.deepEqual(await bwrapCapabilities(noArgv0), { supportsArgv0: false, supportsPerms: true }, 'stderr help counts, and --argv0 is optional');
+  assert.deepEqual(await bwrapCapabilities(noArgv0), { supportsPerms: true }, 'stderr help counts, and --argv0 is optional');
   assert.equal(await findSystemBwrap([join(dir, 'no-perms'), join(dir, 'no-pid-one'), join(dir, 'modern')], '/', []), undefined,
     'only the first bwrap on PATH is considered, as in Codex');
   assert.equal(await findSystemBwrap([join(dir, 'no-perms')], '/', []), undefined);

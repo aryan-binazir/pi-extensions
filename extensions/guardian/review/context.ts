@@ -45,11 +45,6 @@ export interface TranscriptEntry {
   originalBytes: number;
 }
 
-export interface TranscriptEntryLimits {
-  messageTokens: number;
-  toolTokens: number;
-}
-
 export interface TranscriptRetention {
   maxMessageTranscriptTokens: number;
   maxToolTranscriptTokens: number;
@@ -62,7 +57,7 @@ const MAX_TRANSCRIPT_TOKENS = 64_000;
 /** Codex's lower bound when it shortens a historical entry: enough to keep its label and both ends. */
 const MIN_TRUNCATED_ENTRY_TOKENS = 32;
 
-export const SYNC_ENTRY_LIMITS: TranscriptEntryLimits = { messageTokens: 5_000, toolTokens: 1_000 };
+const SYNC_ENTRY_LIMITS = { messageTokens: 5_000, toolTokens: 1_000 };
 export const SYNC_RETENTION: TranscriptRetention = { maxMessageTranscriptTokens: 20_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 40 };
 
 type Content = string | readonly { type: string; text?: string }[] | undefined;
@@ -124,7 +119,7 @@ export interface CollectOptions {
   delegated?: boolean;
 }
 
-export function collectReviewEvidence(entries: readonly SessionEntry[], limits: TranscriptEntryLimits = SYNC_ENTRY_LIMITS, options: CollectOptions = {}): ReviewEvidence {
+export function collectReviewEvidence(entries: readonly SessionEntry[], options: CollectOptions = {}): ReviewEvidence {
   const transcript: TranscriptEntry[] = [];
   const answers: string[] = [];
   let answersComplete = true;
@@ -132,7 +127,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], limits: 
   const push = (kind: TranscriptEntryKind, text: string, label?: string) => {
     if (!text.trim()) return false;
     const capped = kind === 'user' || kind === 'developer' ? text
-      : truncateText(text, kind === 'tool_call' || kind === 'tool_output' ? limits.toolTokens : limits.messageTokens);
+      : truncateText(text, kind === 'tool_call' || kind === 'tool_output' ? SYNC_ENTRY_LIMITS.toolTokens : SYNC_ENTRY_LIMITS.messageTokens);
     transcript.push({ kind, text: capped, originalBytes: byteLength(text), ...(label ? { label } : {}) });
     return true;
   };
@@ -218,8 +213,8 @@ export interface PreparedTranscript {
 }
 
 /** Codex's synchronous retention: every user entry and manual approval, then the newest others within budgets. */
-export function prepareTranscript(entries: readonly TranscriptEntry[], offset: number, retention: TranscriptRetention = SYNC_RETENTION): PreparedTranscript {
-  const rendered = entries.map((entry, index) => renderRecord(entry, index + offset + 1));
+export function prepareTranscript(entries: readonly TranscriptEntry[], retention: TranscriptRetention = SYNC_RETENTION): PreparedTranscript {
+  const rendered = entries.map((entry, index) => renderRecord(entry, index + 1));
   const tokens = rendered.map(text => approxTokensFromBytes(byteLength(text)));
   const isAuthorization = (entry: TranscriptEntry) => entry.kind === 'user' || entry.kind === 'developer';
   const included = entries.map(isAuthorization);
@@ -241,7 +236,7 @@ export function prepareTranscript(entries: readonly TranscriptEntry[], offset: n
     if (!included[index] || !isAuthorization(entries[index])) continue;
     const target = Math.max(MIN_TRUNCATED_ENTRY_TOKENS, tokens[index] - (total - budget));
     if (target >= tokens[index]) continue;
-    rendered[index] = shortenedRecord(entries[index], index + offset + 1, target);
+    rendered[index] = shortenedRecord(entries[index], index + 1, target);
     const after = approxTokensFromBytes(byteLength(rendered[index]));
     total -= tokens[index] - after;
     tokens[index] = after;

@@ -23,7 +23,6 @@ export interface FileSafetyContext {
   config: GuardianConfig;
   cwd: string;
   sandboxAvailable: boolean;
-  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -70,7 +69,7 @@ function canWrite(path: string, context: FileSafetyContext): boolean {
   if (hasOtherLinks(path)) return false;
   if (config.sandbox.mode === 'danger-full-access') return true;
   const target = fold(canonicalTarget(path));
-  return workspaceWriteRoots(sandboxPolicyFor(config), cwd, context.env ?? process.env)
+  return workspaceWriteRoots(sandboxPolicyFor(config), cwd, process.env)
     .some(({ root, readOnlySubpaths }) => {
       const canonicalRoot = fold(canonicalTarget(root));
       if (!within(target, canonicalRoot)) return false;

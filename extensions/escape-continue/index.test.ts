@@ -82,20 +82,15 @@ async function fixture(t: TestContext, extra: ((pi: ExtensionAPI) => void)[] = [
   app.keybindings = new KeybindingsManager();
   app.ui = { requestRender() {}, terminal: { write() {}, rows: 30, columns: 80 }, onDebug: undefined, setFocus() {}, getFocusedComponent: () => app.editor, getShowHardwareCursor: () => false, setShowHardwareCursor() {} };
   const notices: string[] = [];
-  let ui: object | undefined;
+  const ui = Object.assign(app.createExtensionUIContext(), {
+    notify: (message: string) => { notices.push(message); },
+    setStatus: (_key: string, text: string | undefined) => { if (text) notices.push(text); },
+  });
   app.createExtensionUIContext = () => ui;
   app.setupAutocompleteProvider = app.setupExtensionShortcuts = app.showLoadedResources = app.showStartupNoticesIfNeeded = () => {};
   app.showExtensionError = (_path: string, error: string) => { notices.push(error); };
   app.setupKeyHandlers();
   const host = async (session: AgentSession) => {
-    ui ??= { ...session.extensionRunner!.createContext().ui,
-      notify: (message: string) => { notices.push(message); },
-      setStatus: (_key: string, text: string | undefined) => { if (text) notices.push(text); },
-      getEditorText: () => app.editor.getExpandedText(),
-      setEditorText: (text: string) => app.editor.setText(text),
-      getEditorComponent: () => app.editorComponentFactory,
-      setEditorComponent: (factory: unknown) => app.setCustomEditorComponent(factory),
-    };
     app.session = session;
     await app.bindCurrentSessionExtensions();
   };

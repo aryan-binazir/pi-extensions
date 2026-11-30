@@ -57,22 +57,11 @@ function host(stashFirst: boolean | "stock" = false, useVi = true) {
     sessionManager: app.session.sessionManager,
     hasUI: true,
     model: {id: 'synthetic', provider: 'openai', reasoning: false},
-    ui: {
-      getEditorText: () => app.editor.getExpandedText(),
-      setEditorText: (s: string) => app.editor.setText(s),
-      pasteToEditor: (s: string) => app.editor.handleInput('\x1b[200~' + s + '\x1b[201~'),
-      getEditorComponent: () => app.editorComponentFactory,
-      setEditorComponent: (f: any) => app.setCustomEditorComponent(f),
-      setStatus() {},
-      notify() {},
-      custom: (f: any, options: any) => app.showExtensionCustom(f, options),
-    },
+    ui: app.createExtensionUIContext(),
   };
   const emit = (n: string) => {for (const fn of hooks.get(n) ?? []) fn({}, ctx);};
-  if (!useVi) {
-    ctx.ui = app.createExtensionUIContext();
-    stash(api);
-  } else if (stashFirst !== "stock") {
+  if (!useVi) stash(api);
+  else if (stashFirst !== "stock") {
     if (stashFirst) { stash(api); viMode(api); } else { viMode(api); stash(api); }
   }
   emit('session_start'); emit('resources_discover');

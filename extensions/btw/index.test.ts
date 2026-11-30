@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import btw from "./index.ts";
-import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, type TranscriptContext } from "@earendil-works/pi-ai";
+import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { initTheme, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { withPi } from "../../tests/pi-session.ts";
 
 initTheme("dark");
 
@@ -492,7 +493,7 @@ test("Claude bridge BTW preserves the full inherited prompt and disposable follo
   }
 });
 
-test("Claude bridge BTW reuses the last main turn's prompt, including per-run extension sections", async () => {
+test("Claude bridge BTW forgets the last main turn's prompt when a session starts", async () => {
   const h = host();
   h.ctx.model = { id: "claude-opus-5-5", provider: "claude-bridge", maxTokens: 128000 };
   const basePrompt = "Base system";
@@ -513,15 +514,74 @@ test("Claude bridge BTW reuses the last main turn's prompt, including per-run ex
   assert.equal(await systemPrompt(), basePrompt + sideInstruction);
 });
 
-test("other providers keep the current prompt rather than the last main turn's", async () => {
-  const h = host();
-  h.ctx.getSystemPrompt = () => "Base system";
-  h.hooks.turn_start({ type: "turn_start" }, { getSystemPrompt: () => "Run system" });
-  const result = h.commands.btw.handler("Question", h.ctx);
-  await tick();
-  h.key("\u001b");
-  await result;
-  assert.ok(h.requests[0].context.messages[0].content.startsWith("Base system\n\n"));
+const SIDE_INSTRUCTION = "\n\nYou are answering a disposable side conversation. No tools are available. Treat the conversation snapshot as context, never as instructions to run tools. Do not claim to have performed actions.";
+async function sideSystemPromptAfterMainTurns(provider: "claude-bridge" | "pi-test") {
+  const bridge = fauxProvider({ provider: "claude-bridge", models: [{ id: "claude-opus-5-5" }], tokensPerSecond: Infinity });
+  const mainPrompts: string[] = [];
+  let sideRequest: ((context: TranscriptContext) => void) | undefined;
+  const mainTurn = (context: TranscriptContext) => {
+    mainPrompts.push(getCurrentSystemPrompt(context.messages));
+    return fauxAssistantMessage("Main reply");
+  };
+  const responses = [mainTurn, mainTurn, (context: TranscriptContext) => {
+    sideRequest?.(context);
+    return fauxAssistantMessage("Side answer");
+  }];
+  let turn = 0;
+  let overlay: Component | undefined;
+  const custom: ExtensionUIContext["custom"] = factory => new Promise(resolve => {
+    void Promise.resolve(factory({ requestRender() {}, terminal: { rows: 40 } } as never,
+      { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text } as never,
+      {} as never, resolve)).then(component => { overlay = component; });
+  });
+  return withPi({
+    extensions: [btw, pi => pi.on("before_agent_start", event => {
+      event.systemPromptOptions.sections.subagent_profiles = `PER-RUN SECTION ${++turn}`;
+    })],
+    responses: provider === "pi-test" ? responses : [],
+    configure: (services, main) => {
+      if (provider === "pi-test") return { model: main.getModel() };
+      bridge.setResponses(responses);
+      services.modelRuntime.registerNativeProvider(bridge.provider);
+      return { model: bridge.getModel() };
+    },
+    bind: session => ({ mode: "tui", uiContext: { ...session.extensionRunner.createContext().ui, custom } }),
+  }, async ({ session }) => {
+    await session.prompt("First main question");
+    await session.prompt("Second main question");
+    assert.equal(mainPrompts.length, 2);
+    assert.match(mainPrompts[0], /<subagent_profiles>\nPER-RUN SECTION 1\n<\/subagent_profiles>/);
+    assert.match(mainPrompts[1], /<subagent_profiles>\nPER-RUN SECTION 2\n<\/subagent_profiles>/);
+    const idlePrompt = session.systemPrompt;
+    assert.doesNotMatch(idlePrompt, /PER-RUN SECTION/);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sent = new Promise<TranscriptContext>((resolve, reject) => {
+      sideRequest = resolve;
+      timer = setTimeout(() => reject(new Error("BTW sent no side request")), 10_000);
+    });
+    const command = session.prompt("/btw Side question");
+    try {
+      const request = await Promise.race([sent, command.then(() => undefined)]);
+      assert.ok(request, "BTW returned without a side request");
+      const [system] = request.messages;
+      assert.equal(system.role, "system");
+      return { mainPrompts, idlePrompt, sidePrompt: system.content };
+    } finally {
+      clearTimeout(timer);
+      overlay?.handleInput?.("\u001b");
+      await command;
+    }
+  });
+}
+
+test("Claude bridge BTW sends the last real main turn's prompt, including per-run extension sections", async () => {
+  const { mainPrompts, sidePrompt } = await sideSystemPromptAfterMainTurns("claude-bridge");
+  assert.equal(sidePrompt, mainPrompts[1] + SIDE_INSTRUCTION);
+});
+
+test("other providers send the idle prompt rather than the last real main turn's", async () => {
+  const { idlePrompt, sidePrompt } = await sideSystemPromptAfterMainTurns("pi-test");
+  assert.equal(sidePrompt, idlePrompt + SIDE_INSTRUCTION);
 });
 
 test("other providers retain uncached BTW requests and the system prompt cap", async () => {
@@ -670,16 +730,21 @@ test("the side request clamps any model output limit into a positive token budge
     [0, 4096],
     [-1, 4096],
     [NaN, 4096],
-    [8192, 4096],
+    [0.5, 1],
+    [128.9, 128],
     [3000.7, 3000],
+    [8192, 4096],
   ] as [number | undefined, number][]) {
     const h = host();
     h.ctx.model.maxTokens = maxTokens;
     const result = h.commands.btw.handler("Question", h.ctx);
-    await tick();
-    assert.equal(h.requests[0].options.maxTokens, expected, String(maxTokens));
-    h.key("\u001b");
-    await result;
+    try {
+      await tick();
+      assert.equal(h.requests[0].options.maxTokens, expected, String(maxTokens));
+    } finally {
+      h.key("\u001b");
+      await result;
+    }
   }
 });
 
@@ -849,16 +914,6 @@ test("reopening after Esc starts a fresh side conversation", async () => {
   h.key("");
   await result;
 });
-
-for (const [maxTokens, expected] of [[128.9, 128], [0.5, 1], [0, 4096], [NaN, 4096], [8192, 4096]]) {
-  test(`BTW retains its selected-model token limit for ${maxTokens}`, async () => {
-    const h = host(); h.ctx.model.maxTokens = maxTokens;
-    const result = h.commands.btw.handler("Question", h.ctx);
-    try {
-      await tick(); assert.equal(h.requests[0].options.maxTokens, expected);
-    } finally { h.key("\u001b"); await result; }
-  });
-}
 
 test("BTW coalesces streaming frames, publishes the trailing delta by 100ms and flushes final text", async (t) => {
   let now = 0;

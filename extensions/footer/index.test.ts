@@ -137,7 +137,7 @@ test('unavailable settles without any timer or watcher; headless mode never disc
   assert.equal(watcher.mock.callCount(), 0);
 });
 
-test('real Pi loader discovers Guardian by command provenance and dynamically loads its config', async () => {
+test('real Pi loader discovers Guardian by command provenance and renders its config status', async () => {
   const footer = fileURLToPath(new URL('./index.ts', import.meta.url));
   const statuses: (string | undefined)[] = [];
   const on = 'Auto: on · Luna low · host';

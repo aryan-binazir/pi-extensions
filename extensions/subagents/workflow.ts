@@ -143,7 +143,6 @@ async function runApprovedWorkflow(options: WorkflowOptions & {timeout: number})
         catch {}
     };
     controller.signal.addEventListener('abort', stop, { once: true });
-    const timer = setTimeout(() => controller.abort(), options.timeout);
     const activeStages = new Set<string>();
     const capabilities = async (message: Record<string, unknown>) => {
       if (controller.signal.aborted)
@@ -269,7 +268,6 @@ async function runApprovedWorkflow(options: WorkflowOptions & {timeout: number})
       });
     }
     finally {
-      clearTimeout(timer);
       controller.abort();
       stop();
       controller.signal.removeEventListener('abort', stop);

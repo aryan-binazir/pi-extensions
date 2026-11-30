@@ -1,8 +1,6 @@
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { terminalText } from '../terminal-text.ts';
 
-export { terminalText as sanitizeTrackerReport };
-
 export function trackerFooter(report: string, columns = 100): string | undefined {
   const width = Number.isFinite(columns) ? Math.max(0, Math.min(100, Math.floor(columns))) : 100;
   const text = terminalText(report)

@@ -4,8 +4,8 @@ import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import regen from '../extensions/regen/index.ts';
-import { withPi } from './pi-session.ts';
+import regen from './index.ts';
+import { withPi } from '../../tests/pi-session.ts';
 
 async function eventually(check: () => boolean) {
   const deadline = Date.now() + 3000;

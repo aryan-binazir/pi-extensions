@@ -68,8 +68,6 @@ interface RegistryOptions {
   concurrency?: number;
   admission: Pick<DelegationAdmission, 'queue' | 'launch'>;
   invocation?: (spec: ValidTask) => { command: string; args: string[]; env?: NodeJS.ProcessEnv; supervised?: boolean } | ChildProcess;
-  onUpdate?: (task: TaskResult) => void;
-  onComplete?: (task: TaskResult) => void;
   activity?: (event: Activity) => void;
   notify?: (content: string, options: {triggerTurn: boolean; deliverAs: 'followUp' | 'nextTurn'}) => void;
 }
@@ -420,9 +418,8 @@ export class SubagentRegistry {
           assistantError = message.stopReason === 'error' || message.stopReason === 'aborted'
             ? String(message.errorMessage ?? message.stopReason).slice(0, CAP) : undefined;
         }
-        if ((this.options.onUpdate || this.options.activity) && ['message_update', 'message_end'].includes(event.type) && Date.now() - lastUpdateAt >= 100) {
+        if (this.options.activity && ['message_update', 'message_end'].includes(event.type) && Date.now() - lastUpdateAt >= 100) {
           lastUpdateAt = Date.now();
-          this.options.onUpdate?.(cloneResult(entry.result));
           this.emitActivity({tasks: 'changed'});
         }
       } catch {}
@@ -511,7 +508,7 @@ export class SubagentRegistry {
     entry.result.stderr = structuredClone(entry.result.stderr.slice(-8192));
     entry.process = undefined;
     const snapshot = cloneResult(entry.result);
-    try { this.options.onComplete?.(snapshot); this.emitActivity({tasks: 'completed'}); this.queueNotice(snapshot); } catch (error) { entry.result.notificationError = `Completion notification failed: ${String(error).slice(0,1000)}`; }
+    try { this.emitActivity({tasks: 'completed'}); this.queueNotice(snapshot); } catch (error) { entry.result.notificationError = `Completion notification failed: ${String(error).slice(0,1000)}`; }
     finally {
       entry.resolve(cloneResult(entry.result));
       let finished = 0;

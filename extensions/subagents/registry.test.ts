@@ -94,7 +94,7 @@ test('unused stream records avoid JSON decoding without changing accounting, upd
     return parse(text, reviver);
   });
   const updates: string[] = [];
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, onUpdate: task => updates.push(task.output)});
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'changed' && !event.tracker) updates.push(registry.list(0, 1)[0].output); }});
   try {
     const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
     const terminal = {type: 'message_end', message: {role: 'assistant', stopReason: 'stop', usage: {input: 3, output: 2}, content: [{type: 'text', text: 'Complete'}]}};
@@ -120,7 +120,10 @@ test('isolated processes stream text and usage and push completion without polli
   const notifications: string[] = [];
   const registry = new SubagentRegistry({admission: supervisorAdmission,
     invocation: () => ({command: process.execPath, args: ['-e', `console.log(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'hello'}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',usage:{input:2,output:3},content:[{type:'text',text:'hello'}]}}))`]}),
-    onUpdate: task => updates.push(task.output), onComplete: task => notifications.push(task.status),
+    activity: event => {
+      if (event.tasks === 'changed' && !event.tracker) updates.push(registry.list(0, 1)[0].output);
+      if (event.tasks === 'completed') notifications.push(registry.list(0, 1)[0].status);
+    },
   });
   try {
     const task = await registry.spawn({task:'Say hello', cwd, preset:'reader'});
@@ -174,22 +177,6 @@ test('writers using a directory symlink serialize while unrelated readers can ru
     await Promise.all([first.done,second.done,reader.done]);
     assert.ok(registry.list().every(t=>t.status === 'succeeded'));
   } finally {await registry.shutdown();await rm(cwd,{recursive:true,force:true});}
-});
-
-test('notification failures settle tasks, keep the child error and do not strand queued writers', async () => {
- const registry=new SubagentRegistry({admission: supervisorAdmission, concurrency:1,onComplete:()=>{throw new Error('UI gone');},invocation:spec=>({command:process.execPath,args:['-e',spec.task==='fail'
-  ? `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'provider refused request'}}))`
-  : `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[]}}))`]})});
- try {
-  const first=await registry.spawn({task:'one',cwd:tmpdir()});
-  const second=await registry.spawn({task:'two',cwd:tmpdir()});
-  const results=await Promise.all([first.done,second.done]);
-  assert.ok(results.every(r=>r.status==='succeeded' && r.notificationError?.includes('UI gone')));
-  const failed=await (await registry.spawn({task:'fail',cwd:tmpdir()})).done;
-  assert.equal(failed.status,'failed');
-  assert.equal(failed.error,'provider refused request');
-  assert.match(failed.notificationError!,/UI gone/);
- } finally {await registry.shutdown();}
 });
 
 test('timeout reaps a child and its ordinary process-group descendants', async()=>{
@@ -247,7 +234,7 @@ test('finished entries keep 64 KiB of output and an 8 KiB diagnostic tail', asyn
   `;
   const expected = Array.from({length: 4000}, (_, i) => String(i % 10).repeat(40)).join('');
   const updates: string[] = [];
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', script]}), onUpdate: task => updates.push(task.output)});
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', script]}), activity: event => { if (event.tasks === 'changed' && !event.tracker) updates.push(registry.list(0, 1)[0].output); }});
   try {
     const result = await (await registry.spawn({task: 'stream', cwd: tmpdir()})).done;
     assert.equal(result.status, 'succeeded');
@@ -318,7 +305,10 @@ test('cancellation escalation does not signal the process group again at exit or
       console.log(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:String(process.pid)}}));
       setInterval(()=>{},1000);
     `]}),
-    onUpdate: task => { if (task.output) ready(Number(task.output)); },
+    activity: event => {
+      const output = registry.list(0, 1)[0]?.output;
+      if (event.tasks === 'changed' && !event.tracker && output) ready(Number(output));
+    },
   });
   try {
     const task = await registry.spawn({task: 'ignore graceful cancellation', cwd: tmpdir(), timeout: 5000});

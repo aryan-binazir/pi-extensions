@@ -7,8 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { SubagentRegistry } from './registry.ts';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { execFile, type ChildProcess } from 'node:child_process';
-import { promisify } from 'node:util';
+import type { ChildProcess } from 'node:child_process';
 
 test('a long-running task remains retained when it finishes after many shorter tasks', async () => {
   const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: spec => {
@@ -66,7 +65,7 @@ test('queued work cannot launch with tools revoked by its owner while it waited'
 test('a burst of streamed events does not repaint observers for every record', async () => {
   let updates = 0;
   const script = `for(let i=0;i<1000;i++)console.log(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'x'}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'done'}]}}));`;
-  const registry = new SubagentRegistry({admission: supervisorAdmission, onUpdate: () => { updates++; }, invocation: () => ({command: process.execPath, args: ['-e', script]})});
+  const registry = new SubagentRegistry({admission: supervisorAdmission, activity: event => { if (event.tasks === 'changed' && !event.tracker) updates++; }, invocation: () => ({command: process.execPath, args: ['-e', script]})});
   try {
     const result = await (await registry.spawn({task: 'burst', cwd: tmpdir()})).done;
     assert.equal(result.output, 'done');
@@ -367,13 +366,14 @@ test('registry delivers a parent completion after the 250 ms window', async t =>
   assert.deepEqual(notices[0].options, {triggerTurn: true, deliverAs: 'followUp'});
 });
 
-function lifecycleFixture(t: TestContext, concurrency = 8, observe: () => void = () => {}) {
+type ObservedActivity = {tracker?: string; background?: {id: string; active: boolean}};
+function lifecycleFixture(t: TestContext, concurrency = 8, observe: (event: ObservedActivity) => void = () => {}) {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const children = new Map<string, {complete: (output?: string) => void; close: () => void}>();
   const notices: {value: any; options: {triggerTurn: boolean; deliverAs: string}}[] = [];
-  const activity: {tracker?: string; background?: {id: string; active: boolean}}[] = [];
+  const activity: ObservedActivity[] = [];
   const registry = new SubagentRegistry({admission: supervisorAdmission, concurrency,
-    activity: event => { activity.push(event); observe(); },
+    activity: event => { activity.push(event); observe(event); },
     invocation: spec => {
       const stdout = new PassThrough(), stderr = new PassThrough();
       const child = Object.assign(new EventEmitter(), {stdout, stderr, stdio: []}) as unknown as ChildProcess;
@@ -563,6 +563,7 @@ test('notification sink failures are recorded on retained completed tasks', asyn
   const child = await registry.spawn({task: 'failed notice', cwd: tmpdir()}); await child.done;
   t.mock.timers.tick(250);
   assert.equal(registry.get(child.id)?.notificationError, 'Completion notification failed: Error: UI gone');
+  assert.equal(registry.get(child.id)?.error, 'Error: Synthetic launch failure');
 });
 
 test('running and queued timeouts record their cause and trigger a turn', async t => {
@@ -641,31 +642,18 @@ test('batch re-clipping marks output that fit the original single-notice view', 
 });
 
 
-test('a throwing tracker adapter does not prevent closing background activity', async () => {
-  const script = `
-    import {SubagentRegistry} from ${JSON.stringify(new URL('./registry.ts', import.meta.url).href)};
-    import {supervisorAdmission} from ${JSON.stringify(new URL('./test-support.ts', import.meta.url).href)};
-    import {tmpdir} from 'node:os';
-    import {EventEmitter} from 'node:events';
-    import {PassThrough} from 'node:stream';
-    process.on('unhandledRejection', () => {});
-    const activity = [];
-    let fail = false;
-    const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []});
-    const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child,
-      activity: event => {
-        if (fail && event.tracker === 'update') throw new Error('UI gone');
-        if (event.background) activity.push(event.background.active);
-      },
-    });
-    const handle = await registry.spawn({task: 'adapter failure', cwd: tmpdir()});
-    fail = true; child.emit('close', 0, null); await handle.done;
-    await new Promise(resolve => setImmediate(resolve));
-    console.log(JSON.stringify(activity));
-    await registry.shutdown();
-  `;
-  const {stdout} = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script]);
-  assert.deepEqual(JSON.parse(stdout), [true, false]);
+test('a throwing tracker adapter does not prevent closing background activity', async t => {
+  let fail = false, threw = false;
+  const background: boolean[] = [];
+  const {children, spawn} = lifecycleFixture(t, 8, event => {
+    if (fail && event.tracker === 'update') { threw = true; throw new Error('UI gone'); }
+    if (event.background) background.push(event.background.active);
+  });
+  const handle = await spawn('adapter failure');
+  fail = true; children.get('adapter failure')!.close(); await handle.done;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(threw, true);
+  assert.deepEqual(background, [true, false]);
 });
 
 

@@ -4,7 +4,6 @@ import { appendFileSync, watch, type FSWatcher } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type WebSocket from 'ws';
 import { maxSelectionChars, prefix } from './text.ts';
-export { maxSelectionChars } from './text.ts';
 
 let wsModule: Promise<typeof WebSocket> | undefined;
 const loadWs = () => (wsModule ??= import('ws').then(m => m.default));

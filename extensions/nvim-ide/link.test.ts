@@ -8,7 +8,8 @@ import { getEventListeners, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
-import { IdeLink, chooseLock, maxSelectionChars, readLocks, type Lock, type LinkState } from './link.ts';
+import { IdeLink, chooseLock, readLocks, type Lock, type LinkState } from './link.ts';
+import { maxSelectionChars } from './text.ts';
 import { fakeIde, token, until } from './test-support.ts';
 
 async function submittedMentions(link: IdeLink) {

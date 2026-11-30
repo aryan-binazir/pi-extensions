@@ -7,14 +7,12 @@ import { IdeLink, type LinkState } from './link.ts';
 import { resolveToolPath } from '../tool-path.ts';
 import { FollowQueue } from './follow.ts';
 
-export { editorContext, maxEditorContextChars } from './context.ts';
-
 const statusKey = 'nvim-ide';
 // Session replacement re-runs the factory and /reload re-evaluates this module, so the preference lives for the process.
 const followKey = Symbol.for('pi-interactive:nvim-ide.follow.v1');
 const prefs = globalThis as unknown as Record<symbol, boolean | undefined>;
 const following = () => prefs[followKey] !== false;
-export function statusText(state: LinkState): string | undefined {
+function statusText(state: LinkState): string | undefined {
   if (!state.connected) return undefined;
   const name = state.ideName ?? 'IDE';
   const sel = state.selection;

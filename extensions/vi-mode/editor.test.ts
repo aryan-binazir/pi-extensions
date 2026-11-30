@@ -2223,9 +2223,33 @@ test("visual X, D, Y, C and S act on whole selected lines and visual s changes t
     ["ab\ncd\nef", "lvjSZ\x1b", "Z\nef"],
     ["ab\ncd\nef", "lvjsZ\x1b", "aZ\nef"],
     ["ab\ncd\nef", "jVD", "ab\nef"],
+    ["ab\ncd", "jvX", "ab"],
+    ["ab\ncd", "jlvD", "ab"],
+    ["ab\ncd", "jVX", "ab"],
+    ["ab\ncd", "jvYP", "ab\ncd\ncd"],
+    ["ab\ncd", "jvCZ\x1b", "ab\nZ"],
+    ["ab\ncd", "jvSZ\x1b", "ab\nZ"],
+    ["ab\n", "GvD", "ab"],
+    ["ab\n", "GvCZ\x1b", "ab\nZ"],
+    ["ab", "vX", ""],
+    ["ab", "vYp", "ab\nab"],
+    ["ab", "vD", ""],
+    ["ab", "vCZ\x1b", "Z"],
+    ["ab", "vSZ\x1b", "Z"],
+    ["", "vX", ""],
+    ["", "vD", ""],
+    ["", "vYp", ""],
+    ["", "vCZ\x1b", "Z"],
+    ["", "VSZ\x1b", "Z"],
   ]) {
     const e = editor(); e.setText(draft); keys(e, "\x1bgg" + input);
     assert.equal(e.getText(), expected, `${JSON.stringify(draft)} ${JSON.stringify(input)}`);
+    e.dispose();
+  }
+  for (const input of ["vX", "VD", "vY"]) {
+    const e = editor(); e.setText("A\nU"); keys(e, '\x1bgg"ayyjyy'); e.setText("");
+    keys(e, '\x1b"a' + input + "p");
+    assert.equal(e.getText(), "U", input + " on an empty draft resets the named register");
     e.dispose();
   }
 });

@@ -1,8 +1,9 @@
 // Guardian's user preferences, named after the Codex settings they mirror (`approval_policy`, `approvals_reviewer`,
 // `[auto_review]`, `sandbox_mode`, `[sandbox_workspace_write]`; openai/codex @ ce0323f, Apache-2.0). Codex picks its
 // reviewer from a model catalog; here a GPT or other model in Pi's registry reviews, or Claude through `claude -p`.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { ThinkingLevel } from '@earendil-works/pi-ai';
 import type { SandboxPolicy } from './seatbelt.ts';
 
@@ -16,6 +17,13 @@ export const CLAUDE_CLI_PROVIDER = 'claude-cli';
 
 /** Emitted on Pi's event bus as `{ enabled }` when `/guardian on|off|toggle` overrides `enabled` for this session. */
 export const GUARDIAN_ENABLED_EVENT = 'guardian:enabled';
+
+const guardianEntry = fileURLToPath(new URL('./index.ts', import.meta.url));
+/**
+ * Emitted as `{ text }` when the footer indicator changes. The channel names this checkout's Guardian, so a
+ * footer only shows the Guardian it ships with.
+ */
+export const GUARDIAN_STATUS_EVENT = `guardian:status:${(() => { try { return realpathSync(guardianEntry); } catch { return guardianEntry; } })()}`;
 
 export interface ReviewerModel {
   /** A provider in Pi's model registry, or `claude-cli` for Claude Code's print mode. */

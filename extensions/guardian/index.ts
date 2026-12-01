@@ -6,7 +6,8 @@ import { createBashToolDefinition, createEditToolDefinition, createWriteToolDefi
 import { appendAllowPrefixRule } from './amend.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry, type ApprovalContext, Approvals, manualApprovalMessage } from './approvals.ts';
 import { createGuardianBashTool } from './bash.ts';
-import { CLAUDE_CLI_PROVIDER, FAIL_CLOSED_CONFIG, GUARDIAN_ENABLED_EVENT, type GuardianConfig, guardianStatusText, loadGuardianConfig, sandboxPolicyFor } from './config.ts';
+import { watchConfig } from './config-watch.ts';
+import { CLAUDE_CLI_PROVIDER, FAIL_CLOSED_CONFIG, GUARDIAN_ENABLED_EVENT, GUARDIAN_STATUS_EVENT, type GuardianConfig, guardianStatusText, loadGuardianConfig, sandboxPolicyFor } from './config.ts';
 import { createGuardianFileTools } from './files.ts';
 import { createConnectorGate } from './connectors.ts';
 import { permissionsInstructions, sandboxText } from './permissions.ts';
@@ -64,36 +65,49 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   let reviewStatusOwner: object | undefined;
   let auditSession: ExtensionContext['sessionManager'] | undefined;
   const sessionCancellation = new AbortController();
-  let cached: { stamp: string; config: GuardianConfig; error?: string } | undefined;
+  /** config.json as last read. Reading it for the footer does not change {@link lastValid}; only enforcement does. */
+  let read: { stamp: string; config: GuardianConfig; error?: undefined } | { stamp: string; config?: undefined; error: string } | undefined;
   let lastValid: GuardianConfig | undefined;
+  let published: string | undefined, publishing = false, stopWatching: (() => void) | undefined;
   let reportedError: string | undefined;
   /** Set by `/guardian on|off|toggle`. Pi builds a new Guardian for each session, so it never outlives this one. */
   let sessionEnabled: boolean | undefined;
 
-  const fileConfig = (): GuardianConfig => {
+  const readFile = () => {
     const path = guardianConfigPath();
     let stamp = 'missing';
     try { const info = statSync(path); stamp = `${info.ino}:${info.mtimeMs}:${info.size}`; } catch { /* missing means defaults */ }
-    if (cached?.stamp !== stamp) {
-      try {
-        lastValid = loadGuardianConfig(path);
-        cached = { stamp, config: lastValid };
-      } catch (error) {
-        const message = `Guardian config error: ${(error as Error).message}`;
-        cached = lastValid
-          ? { stamp, config: lastValid, error: `${message}; keeping the last valid settings` }
-          : { stamp, config: FAIL_CLOSED_CONFIG, error: `${message}; built-in protections remain; custom connector declarations are unavailable until it is fixed` };
-      }
+    if (read?.stamp !== stamp) {
+      try { read = { stamp, config: loadGuardianConfig(path) }; }
+      catch (error) { read = { stamp, error: `Guardian config error: ${(error as Error).message}` }; }
     }
-    return cached.config;
+    return read;
   };
-  const config = (): GuardianConfig => {
-    const settings = fileConfig();
-    return sessionEnabled === undefined ? settings : { ...settings, enabled: sessionEnabled };
+  const fileConfig = (): GuardianConfig => {
+    const current = readFile();
+    if (current.config) lastValid = current.config;
+    return lastValid ?? FAIL_CLOSED_CONFIG;
+  };
+  const configError = () => {
+    const { error } = readFile();
+    if (!error) return undefined;
+    return lastValid ? `${error}; keeping the last valid settings`
+      : `${error}; built-in protections remain; custom connector declarations are unavailable until it is fixed`;
+  };
+  const withSession = (settings: GuardianConfig) => sessionEnabled === undefined ? settings : { ...settings, enabled: sessionEnabled };
+  const config = (): GuardianConfig => withSession(fileConfig());
+  /** The footer shows config.json as saved, or that it is invalid, even before Guardian next enforces it. */
+  const publishStatus = () => {
+    if (!publishing) return;
+    const current = readFile();
+    const text = current.config ? guardianStatusText(withSession(current.config), sandboxAvailable) : 'Auto: config error';
+    if (text === published) return;
+    published = text;
+    pi.events.emit(GUARDIAN_STATUS_EVENT, { text });
   };
   const reportProblems = (ctx: ExtensionContext) => {
-    config();
-    const problem = cached?.error ?? policies.warning;
+    fileConfig();
+    const problem = configError() ?? policies.warning;
     if (problem && problem !== reportedError && ctx.hasUI) ctx.ui.notify(problem, 'warning');
     reportedError = problem;
   };
@@ -185,6 +199,10 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
 
   pi.on('session_start', async (_event, ctx) => {
     auditSession = ctx.sessionManager;
+    stopWatching?.();
+    publishing = ctx.hasUI; published = undefined;
+    publishStatus();
+    stopWatching = ctx.hasUI ? watchConfig(guardianConfigPath(), publishStatus) : undefined;
     approvals.clearDenied();
     await reloadPolicies();
     reportedError = undefined;
@@ -196,6 +214,8 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     }
   });
   pi.on('session_shutdown', (_event, ctx) => {
+    stopWatching?.();
+    stopWatching = undefined; publishing = false;
     sessionCancellation.abort();
     reviewStatusOwner = undefined;
     if (ctx.hasUI) ctx.ui.setStatus(REVIEW_STATUS_KEY, undefined);
@@ -216,6 +236,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   pi.on('before_agent_start', (event, ctx) => {
     contextFiles = event.systemPromptOptions.contextFiles;
     reportProblems(ctx);
+    publishStatus();
     const settings = config();
     if (!settings.enabled) return;
     const { sandboxed, writableRoots } = sandboxing(settings, ctx.cwd);
@@ -236,6 +257,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       if (action === 'on' || action === 'off' || action === 'toggle') {
         sessionEnabled = action === 'toggle' ? !config().enabled : action === 'on';
         pi.events.emit(GUARDIAN_ENABLED_EVENT, { enabled: sessionEnabled });
+        publishStatus();
         return sessionEnabled
           ? ctx.ui.notify('Guardian is on for this session.', 'info')
           : ctx.ui.notify('Guardian is off for this session: commands and file changes run without the sandbox or review; connector calls run without review. The Railway and database boundaries still apply. /guardian on turns it back on.', 'warning');
@@ -268,10 +290,10 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       }
       if (action === 'reload') {
         await reloadPolicies();
-        cached = undefined;
+        read = undefined;
         reportedError = undefined;
-        config();
         reportProblems(ctx);
+        publishStatus();
       } else if (action !== 'status') {
         return ctx.ui.notify('Usage: /guardian [on|off|toggle|status|audit|approve|reload]', 'warning');
       }
@@ -279,7 +301,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       ctx.ui.notify([
         guardianStatusText(settings, sandboxAvailable),
         ...(sessionEnabled === undefined ? [] : [`Turned ${sessionEnabled ? 'on' : 'off'} for this session with /guardian; config.json is unchanged`]),
-        `Config: ${guardianConfigPath()}${cached?.error ? ` (${cached.error})` : ''}`,
+        `Config: ${guardianConfigPath()}${configError() ? ` (${configError()})` : ''}`,
         `Approvals: ${settings.approvalPolicy}, reviewed by ${settings.approvalsReviewer === 'user' ? 'you' : `${settings.reviewer.provider}/${settings.reviewer.model} (${settings.reviewer.reasoning})`}`,
         settings.sandbox.mode === 'host' ? `Execution: host ${settings.enabled ? 'with' : 'without'} approval checks; network and credentials inherited from Pi`
           : `Sandbox: ${sandbox ? `${settings.sandbox.mode} via ${sandbox.summary}` : `unavailable${sandboxWarning ? ` (${sandboxWarning})` : ' on this platform'}`}, network ${settings.sandbox.networkAccess ? 'on' : 'off'}`,

@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Type } from 'typebox';
 import type { ExtensionFactory, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import type { createGuardianBashTool } from './bash.ts';
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { withPi } from '../../tests/pi-session.ts';
-import { DEFAULT_GUARDIAN_CONFIG, GUARDIAN_ENABLED_EVENT } from './config.ts';
+import { DEFAULT_GUARDIAN_CONFIG, GUARDIAN_ENABLED_EVENT, GUARDIAN_STATUS_EVENT } from './config.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry } from './approvals.ts';
 import guardian, { instructedPermissions, registerFailClosed } from './index.ts';
 import { MANUAL_APPROVAL_DEVELOPER_PREFIX } from './review/context.ts';
@@ -335,6 +336,41 @@ test('/guardian turns Guardian off and back on for this session only', async t =
     assert.doesNotMatch(notices.at(-1)!, /for this session/, 'a new session follows config.json again');
   });
   assert.deepEqual(emitted, [{ enabled: false }, { enabled: true }]);
+});
+
+test('Guardian publishes its footer status as settings change, without idle edits changing what it enforces', async () => {
+  const statuses: unknown[] = [], notices: string[] = [];
+  const on = 'Auto: on · Luna low · host';
+  const latest = async (text: string) => {
+    const deadline = Date.now() + 2000;
+    while ((statuses.at(-1) as { text?: string } | undefined)?.text !== text) {
+      assert.ok(Date.now() < deadline, `expected ${text}, saw ${JSON.stringify(statuses.at(-1))}`);
+      await delay(5);
+    }
+  };
+  await withPi({ extensions: [guardian, pi => { pi.events.on(GUARDIAN_STATUS_EVENT, data => { statuses.push(data); }); }],
+    configure: ({ agentDir }, provider) => { writeGuardianConfig(agentDir, {}); return { model: provider.getModel() }; },
+    bind: session => ({ mode: 'tui', uiContext: { ...session.extensionRunner.createContext().ui, notify: message => { notices.push(message); } } }),
+  }, async ({ session, agentDir }) => {
+    const file = join(agentDir, 'guardian', 'config.json');
+    await latest(on);
+    writeFileSync(file, JSON.stringify({ enabled: false }));
+    await latest('Auto: off');
+    writeFileSync(file, '{');
+    await latest('Auto: config error');
+    await session.prompt('/guardian status');
+    assert.equal(notices.at(-1)!.split('\n')[0], on, 'an idle save Guardian never enforced is not its last valid config');
+    await session.prompt('/guardian off');
+    assert.deepEqual(statuses.at(-1), { text: 'Auto: config error' }, 'a config error outranks the session switch');
+    writeFileSync(file, '{}');
+    await latest('Auto: off');
+    await session.prompt('/guardian on');
+    await latest(on);
+    const count = statuses.length;
+    await session.prompt('/guardian reload');
+    await delay(100);
+    assert.equal(statuses.length, count, 'unchanged status is not republished');
+  });
 });
 
 test('a claude-cli reviewer runs claude -p and its verdict decides the escalation', sandboxed, async t => {

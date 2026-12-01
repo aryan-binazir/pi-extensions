@@ -322,6 +322,8 @@ still sits after Fast mode in `package.json` so the alias resolves when both are
 The footer's top-right indicator shows `Auto: on · Luna low`, `Auto: on · Opus high`,
 `Auto: on · you review` or `Auto: off` (also while `/guardian off` is in effect), and adds
 `· host` for reviewed host execution, or `· network` / `· no sandbox` for explicit sandbox or unrestricted modes when they apply.
+Guardian publishes this text to the footer from its own checkout and updates it when `config.json` is saved, even
+while idle. An invalid file shows `Auto: config error` while Guardian keeps enforcing the settings it last loaded.
 While a review runs, the status line shows "Reviewing approval request…".
 
 Guardian replaces Auto Permissions. If both are loaded, commands are reviewed twice and Guardian

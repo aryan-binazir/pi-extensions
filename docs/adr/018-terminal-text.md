@@ -47,7 +47,7 @@ extension still owns its Pi adapter and lifecycle, consistent with
 
 ## Boundaries and verification
 
-Questionnaire's draft/paste guard, todo input validation and the footer adapter's
+Questionnaire's draft/paste guard, todo input validation and Guardian's footer-label
 identifier allowlist keep their separate purposes. PR URLs must already satisfy
 `terminalLabel` before URL parsing; changed input is rejected rather than painted
 or silently normalized. Generated ANSI stripping for hyperlink clipping measures

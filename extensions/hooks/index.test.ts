@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { fauxAssistantMessage, type FauxResponseStep, type TranscriptContext } from '@earendil-works/pi-ai';
+import type { InlineExtension, PromptOptions } from '@earendil-works/pi-coding-agent';
+import { withPi, type PiFixture } from '../../tests/pi-session.ts';
 import { catalog } from './catalog/index.ts';
 import { parseSwitches, unknownIds } from './config.ts';
-import hooks, { createHooks } from './index.ts';
+import hooks from './index.ts';
 import { withHooks } from './test-support.ts';
 import type { Hook } from './types.ts';
 
@@ -14,10 +17,8 @@ test('the tracked switches parse, name only real hooks, and are the live file th
   const path = fileURLToPath(new URL('../../personal-settings/hooks.yaml', import.meta.url));
   const text = await readFile(path, 'utf8');
   assert.deepEqual(unknownIds(parseSwitches(text), new Set(ids)), []);
-  const handlers: Record<string, any> = {};
-  hooks({ on: (name: string, handler: any) => { handlers[name] = handler; } } as any);
-  const ctx = { cwd: process.cwd() };
-  const result = await handlers.tool_call({ type: 'tool_call', toolName: 'write', toolCallId: 'w', input: { path, content: `${text}  not-a-hook: true\n` } }, ctx);
+  const result = await withPi({ extensions: [hooks] }, ({ runner }) =>
+    runner.emitToolCall({ type: 'tool_call', toolName: 'write', toolCallId: 'w', input: { path, content: `${text}  not-a-hook: true\n` } }));
   assert.match(result?.reason ?? '', /no hooks named: not-a-hook/, 'only the live file rejects unknown hooks');
 });
 
@@ -34,29 +35,35 @@ test('an enabled block hook stops matching calls with its id, and a disabled one
   });
 });
 
-test('block hooks run in catalog order and a throwing block hook fails closed', async () => {
+test('block hooks run in catalog order, a throwing block hook fails closed, and a block stops later extensions seeing the call', async () => {
   const first: Hook = { id: 'first', type: 'block', check: () => 'First.' };
   const broken: Hook = { id: 'broken', type: 'block', check: () => { throw new Error('boom'); } };
+  const later: string[] = [];
+  const laterExtension: InlineExtension = pi => { pi.on('tool_call', event => { later.push(event.toolName); }); };
   await withHooks([first, blockEcho, broken], 'hooks:\n  first: true\n  block-echo: true\n', async ({ call, configure }) => {
     assert.equal((await call('bash', { command: 'echo' })).reason, '[hooks: first] First.');
     await configure('hooks:\n  broken: true\n');
     assert.deepEqual(await call('read', { path: 'x' }), { block: true, reason: '[hooks: broken] The hook failed, so the call was blocked: boom' });
-  });
+    assert.deepEqual(later, []);
+    await configure('hooks: {}\n');
+    assert.equal(await call('read', { path: 'x' }), undefined);
+    assert.deepEqual(later, ['read'], 'the later extension is loaded and sees allowed calls');
+  }, { after: [laterExtension] });
 });
 
 const adviseLs: Hook = { id: 'advise-ls', type: 'advise', check: call => String(call.input.command).startsWith('ls') ? 'Prefer fd.' : undefined };
 
 test('an enabled advise hook appends its note after the result and keeps structured content', async () => {
   const broken: Hook = { id: 'broken', type: 'advise', check: () => { throw new Error('boom'); } };
-  await withHooks([broken, adviseLs], 'hooks:\n  broken: true\n  advise-ls: true\n', async ({ emit, configure }) => {
-    const image = { type: 'image', data: 'AAAA', mimeType: 'image/png' };
-    const result = (command: string) => emit('tool_result', {
-      toolName: 'bash', toolCallId: 'call', input: { command }, content: [{ type: 'text', text: 'a.txt' }, image],
+  await withHooks([broken, adviseLs], 'hooks:\n  broken: true\n  advise-ls: true\n', async ({ result: emitResult, configure }) => {
+    const image = { type: 'image' as const, data: 'AAAA', mimeType: 'image/png' };
+    const result = (command: string) => emitResult({
+      toolName: 'bash', input: { command }, content: [{ type: 'text', text: 'a.txt' }, image],
       structuredContent: { files: ['a.txt'] }, details: { exitCode: 0 }, isError: false,
     });
     assert.deepEqual(await result('ls -la'), {
       content: [{ type: 'text', text: 'a.txt' }, image, { type: 'text', text: '[hooks: advise-ls] Prefer fd.' }],
-      structuredContent: { files: ['a.txt'] },
+      structuredContent: { files: ['a.txt'] }, details: { exitCode: 0 }, isError: false, usage: undefined,
     });
     assert.equal(await result('pwd'), undefined);
     await configure('hooks:\n  advise-ls: false\n');
@@ -66,45 +73,59 @@ test('an enabled advise hook appends its note after the result and keeps structu
   });
 });
 
+async function promptEntries(pi: PiFixture, text: string, options?: PromptOptions, reply: FauxResponseStep = fauxAssistantMessage('done')) {
+  const before = pi.session.sessionManager.getBranch().length;
+  pi.provider.setResponses(Array.from({ length: 5 }, () => reply));
+  await pi.session.prompt(text, options);
+  return pi.session.sessionManager.getBranch().slice(before).flatMap(entry => {
+    if (entry.type === 'custom') return [entry.customType];
+    if (entry.type === 'custom_message') return [entry.customType === 'hooks' && entry.display ? entry.content : entry];
+    return entry.type === 'message' && entry.message.role === 'assistant' ? ['reply'] : [];
+  });
+}
+
 test('a failing gate sends a completed run back to work after earlier boundary entries, up to three times per prompt', async () => {
   let failing = true;
-  const seen: unknown[] = [];
+  const seen: string[] = [];
   const gate: Hook = { id: 'tests-pass', type: 'gate', check: context => { seen.push(context.cwd); return failing ? 'Tests fail.' : undefined; } };
-  await withHooks([gate], 'hooks:\n  tests-pass: true\n', async ({ dir, emit }) => {
-    const prior = { type: 'custom', customType: 'other' };
-    const settle = (outcome = 'completed') => emit('agent_before_settle', { entries: [prior], continue: false, outcome, context: { canContinue: false } });
-    const feedback = { type: 'custom_message', customType: 'hooks', content: '[hooks: tests-pass] Tests fail.', display: true };
-    for (let attempt = 0; attempt < 3; attempt++) assert.deepEqual(await settle(), { entries: [prior, feedback], continue: true });
-    await emit('input', { text: 'nudge', source: 'extension' });
-    assert.deepEqual(await settle(), { entries: [prior, {
-      type: 'custom_message', customType: 'hooks', display: true,
-      content: '[hooks: tests-pass] Still not done after 3 continuations, so the agent stopped: Tests fail.',
-    }] });
-    await emit('input', { text: 'try again', source: 'interactive' });
-    assert.deepEqual(await settle(), { entries: [prior, feedback], continue: true });
-    await emit('session_start', { reason: 'new' });
-    for (let attempt = 0; attempt < 3; attempt++) assert.equal((await settle()).continue, true);
-    assert.equal(await settle('aborted'), undefined);
-    assert.equal(await settle('error'), undefined);
+  const earlier: InlineExtension = pi => { pi.on('agent_before_settle', event => ({ entries: [...event.entries, { type: 'custom', customType: 'earlier' }] })); };
+  await withHooks([gate], 'hooks:\n  tests-pass: true\n', async ({ dir, pi }) => {
+    const feedback = '[hooks: tests-pass] Tests fail.';
+    const stopped = '[hooks: tests-pass] Still not done after 3 continuations, so the agent stopped: Tests fail.';
+    const sent: unknown[] = [];
+    const reply = (context: TranscriptContext) => { const { role, content } = context.messages.at(-1)!; sent.push({ role, content }); return fauxAssistantMessage('done'); };
+    const budget = ['reply', 'earlier', feedback, 'reply', 'earlier', feedback, 'reply', 'earlier', feedback, 'reply', 'earlier', stopped];
+    assert.deepEqual(await promptEntries(pi, 'go', undefined, reply), budget);
+    assert.deepEqual(sent.slice(1), Array(3).fill({ role: 'user', content: [{ type: 'text', text: feedback }] }), 'each continuation shows the model the gate feedback');
+    assert.deepEqual(await promptEntries(pi, 'nudge', { source: 'extension' }), ['reply', 'earlier', stopped], 'extension input keeps the spent budget');
+    assert.deepEqual(await promptEntries(pi, 'try again'), budget, 'user input resets it');
+    await pi.runner.emit({ type: 'session_start', reason: 'reload' });
+    assert.deepEqual(await promptEntries(pi, 'nudge', { source: 'extension' }), budget, 'a session start resets it');
+    await pi.runtime.newSession();
+    assert.deepEqual(await promptEntries(pi, 'nudge', { source: 'extension' }), budget, 'a new session starts with a fresh budget');
+    const checks = seen.length;
+    for (const stopReason of ['aborted', 'error'] as const) {
+      assert.deepEqual(await promptEntries(pi, stopReason, undefined, fauxAssistantMessage('', { stopReason, errorMessage: stopReason })), ['reply', 'earlier']);
+    }
+    assert.equal(seen.length, checks, 'gates run only after completed runs');
     failing = false;
-    assert.equal(await settle(), undefined);
+    assert.deepEqual(await promptEntries(pi, 'done now'), ['reply', 'earlier']);
     assert.ok(seen.every(cwd => cwd === dir));
-  });
+  }, { before: [earlier] });
 });
 
 test('a throwing gate is reported without stopping later gates, and disabled gates do not run', async () => {
   const broken: Hook = { id: 'broken', type: 'gate', check: () => { throw new Error('boom'); } };
   const failing: Hook = { id: 'failing', type: 'gate', check: () => 'Not done.' };
-  await withHooks([broken, failing], 'hooks:\n  broken: true\n', async ({ emit, configure }) => {
-    const settle = () => emit('agent_before_settle', { entries: [], continue: false, outcome: 'completed', context: { canContinue: false } });
-    const failure = { type: 'custom_message', customType: 'hooks', content: '[hooks: broken] The gate failed and was skipped: boom', display: true };
-    assert.deepEqual(await settle(), { entries: [failure] });
+  await withHooks([broken, failing], 'hooks:\n  broken: true\n', async ({ pi, configure }) => {
+    const failure = '[hooks: broken] The gate failed and was skipped: boom';
+    assert.deepEqual(await promptEntries(pi, 'go'), ['reply', failure]);
     await configure('hooks:\n  broken: true\n  failing: true\n');
-    assert.deepEqual(await settle(), { entries: [failure, { type: 'custom_message', customType: 'hooks', content: '[hooks: failing] Not done.', display: true }], continue: true });
+    assert.deepEqual((await promptEntries(pi, 'go')).slice(0, 4), ['reply', failure, '[hooks: failing] Not done.', 'reply']);
     await configure('hooks:\n  broken: false\n');
-    assert.equal(await settle(), undefined);
+    assert.deepEqual(await promptEntries(pi, 'go'), ['reply']);
     await configure('{');
-    assert.equal(await settle(), undefined);
+    assert.deepEqual(await promptEntries(pi, 'go'), ['reply']);
   });
 });
 
@@ -138,11 +159,9 @@ test('a missing or malformed config blocks every tool except reads and questions
   });
 });
 
-test('settle is subscribed only when the loaded catalog contains a gate, including disabled gates', () => {
-  for (const [entries, expected] of [[[blockEcho], 0], [[{ id: 'gate', type: 'gate', check: () => undefined }], 1]] as const) {
-    const events: string[] = [];
-    createHooks({ catalog: entries, configPath: '/unused/hooks.yaml' })({ on: (event: string) => { events.push(event); } } as any);
-    assert.equal(events.filter(event => event === 'agent_before_settle').length, expected);
+test('settle is subscribed only when the loaded catalog contains a gate, including disabled gates', async () => {
+  for (const [entries, expected] of [[[blockEcho], false], [[{ id: 'gate', type: 'gate', check: () => undefined }], true]] as const) {
+    await withHooks([...entries], 'hooks: {}\n', async ({ pi }) => assert.equal(pi.runner.hasHandlers('agent_before_settle'), expected));
   }
 });
 

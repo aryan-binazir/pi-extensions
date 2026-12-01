@@ -324,7 +324,7 @@ The footer's top-right indicator shows `Auto: on · Luna low`, `Auto: on · Opus
 `· host` for reviewed host execution, or `· network` / `· no sandbox` for explicit sandbox or unrestricted modes when they apply.
 Guardian publishes this text to the footer from its own checkout and updates it when `config.json` is saved, even
 while idle. An invalid file shows `Auto: config error` while Guardian keeps enforcing the last valid settings it read
-when checking a command or turn, or its fail-closed defaults if it has read none.
+for enforcement (at session start or for a command or turn), or its fail-closed defaults if it has read none.
 While a review runs, the status line shows "Reviewing approval request…".
 
 Guardian replaces Auto Permissions. If both are loaded, commands are reviewed twice and Guardian

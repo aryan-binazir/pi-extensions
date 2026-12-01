@@ -66,16 +66,19 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   let auditSession: ExtensionContext['sessionManager'] | undefined;
   const sessionCancellation = new AbortController();
   let cached: { stamp: string; config: GuardianConfig; error?: string } | undefined;
+  /** The footer's read of config.json, kept apart from {@link cached} so it never changes what Guardian enforces. */
+  let shown: { stamp: string; config?: GuardianConfig } | undefined;
   let lastValid: GuardianConfig | undefined;
   let published: string | undefined, publishing = false, watcher: ReturnType<typeof watchConfig> | undefined;
   let reportedError: string | undefined;
   /** Set by `/guardian on|off|toggle`. Pi builds a new Guardian for each session, so it never outlives this one. */
   let sessionEnabled: boolean | undefined;
 
+  const configStamp = (path: string) => {
+    try { const info = statSync(path); return `${info.ino}:${info.mtimeMs}:${info.size}`; } catch { return 'missing'; }
+  };
   const fileConfig = (): GuardianConfig => {
-    const path = guardianConfigPath();
-    let stamp = 'missing';
-    try { const info = statSync(path); stamp = `${info.ino}:${info.mtimeMs}:${info.size}`; } catch { /* missing means defaults */ }
+    const path = guardianConfigPath(), stamp = configStamp(path);
     if (cached?.stamp !== stamp) {
       try {
         lastValid = loadGuardianConfig(path);
@@ -91,15 +94,14 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   };
   const withSession = (settings: GuardianConfig) => sessionEnabled === undefined ? settings : { ...settings, enabled: sessionEnabled };
   const config = (): GuardianConfig => withSession(fileConfig());
-  /**
-   * The footer shows config.json as saved, even before Guardian next enforces it. This read is separate from
-   * {@link fileConfig}, so an idle save never becomes the last valid settings Guardian falls back to.
-   */
+  /** The footer shows config.json as saved, even before Guardian next enforces it. */
   const publishStatus = () => {
     if (!publishing) return;
-    let text: string;
-    try { text = guardianStatusText(withSession(loadGuardianConfig(guardianConfigPath())), sandboxAvailable); }
-    catch { text = 'Auto: config error'; }
+    const path = guardianConfigPath(), stamp = configStamp(path);
+    if (shown?.stamp !== stamp) {
+      try { shown = { stamp, config: loadGuardianConfig(path) }; } catch { shown = { stamp }; }
+    }
+    const text = shown.config ? guardianStatusText(withSession(shown.config), sandboxAvailable) : 'Auto: config error';
     if (text === published) return;
     published = text;
     pi.events.emit(GUARDIAN_STATUS_EVENT, { text });
@@ -292,7 +294,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       }
       if (action === 'reload') {
         await reloadPolicies();
-        cached = undefined;
+        cached = shown = undefined;
         reportedError = undefined;
         reportProblems(ctx);
         refreshStatus();

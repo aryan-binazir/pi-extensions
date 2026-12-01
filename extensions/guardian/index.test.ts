@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -363,7 +364,8 @@ test('Guardian publishes its footer status as settings change, without idle edit
     writeFileSync(file, JSON.stringify({ enabled: false, autoReview: { extraPolicyFile: 'extra.md' } }));
     await delay(200);
     writeFileSync(join(agentDir, 'guardian', 'extra.md'), 'Be careful.');
-    await latest('Auto: off');
+    await delay(200);
+    assert.deepEqual(statuses.at(-1), { text: 'Auto: config error' }, 'like enforcement, the footer rereads only a changed config.json');
     await session.prompt('/guardian status');
     assert.equal(notices.at(-1)!.split('\n')[0], 'Auto: off', 'a footer read of an invalid file does not pin the error for enforcement');
     writeFileSync(file, '{');
@@ -378,16 +380,25 @@ test('Guardian publishes its footer status as settings change, without idle edit
     await session.prompt('/guardian reload');
     await delay(100);
     assert.equal(statuses.length, count, 'unchanged status is not republished');
+    renameSync(agentDir, agentDir + '.old');
+    writeGuardianConfig(agentDir, { approvalsReviewer: 'user' });
+    await session.prompt('/guardian reload');
+    await latest('Auto: on · you review · host');
+    writeFileSync(file, '{}');
+    await latest(on);
   });
 });
 
-test('a headless Guardian publishes no footer status', async () => {
+test('a headless Guardian publishes no footer status and watches nothing', async t => {
   const statuses: unknown[] = [];
+  const watcher = t.mock.method(fs, 'watch'); syncBuiltinESMExports();
+  t.after(() => { watcher.mock.restore(); syncBuiltinESMExports(); });
   await withPi({ extensions: [guardian, pi => { pi.events.on(GUARDIAN_STATUS_EVENT, data => { statuses.push(data); }); }] }, async ({ session }) => {
     await session.prompt('/guardian off');
     await delay(100);
   });
   assert.deepEqual(statuses, []);
+  assert.equal(watcher.mock.callCount(), 0);
 });
 
 test('a claude-cli reviewer runs claude -p and its verdict decides the escalation', sandboxed, async t => {

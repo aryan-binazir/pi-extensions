@@ -53,7 +53,8 @@ test('a replaced config directory is watched again', async t => {
 test('rebind recovers after an ancestor of the config directory is replaced', async t => {
   const w = await watched(t);
   const agent = join(w.root, 'agent');
-  await rm(agent, { recursive: true });
+  // A rename, unlike a removal, wakes no watcher on the moved directory.
+  await rename(agent, agent + '.old');
   await mkdir(dirname(w.file), { recursive: true });
   await writeFile(w.file, '1');
   w.watcher.rebind();

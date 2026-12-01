@@ -29,6 +29,7 @@ interface Host {
   focus(): void;
   render(width?: number): string[];
   options(): unknown;
+  mounts(): number;
 }
 
 async function withQuestionnaire<T>(
@@ -39,9 +40,13 @@ async function withQuestionnaire<T>(
   const theme = { fg: setup.fg ?? ((_: string, text: string) => text) };
   let component: (Component & Partial<Focusable>) | undefined;
   let uiOptions: unknown;
+  let mounts = 0;
   const drive: Custom = (factory, options) => new Promise((resolve) => {
     uiOptions = options;
-    component = factory({ requestRender() {}, terminal } as never, theme as never, {} as never, resolve) as Component;
+    const mounted = factory({ requestRender() {}, terminal } as never, theme as never, {} as never, resolve);
+    assert.ok(!(mounted instanceof Promise), "the questionnaire mounts synchronously");
+    component = mounted;
+    mounts++;
   });
   return withPi({
     extensions: [questionnaire],
@@ -58,10 +63,15 @@ async function withQuestionnaire<T>(
       run: (questions, signal) =>
         tool.execute("questionnaire-call", { questions }, signal, undefined,
           fixture.runner.createToolContext("questionnaire-call", signal)) as Promise<Outcome>,
-      key: (key) => dialog().handleInput?.(key),
+      key: (key) => {
+        const input = dialog().handleInput;
+        assert.ok(input, "the questionnaire accepts keyboard input");
+        input.call(component, key);
+      },
       focus: () => { dialog().focused = true; },
       render: (width = 60) => dialog().render(width),
       options: () => uiOptions,
+      mounts: () => mounts,
     });
   });
 }
@@ -313,7 +323,8 @@ test("newline tab labels keep real TUI rows aligned without changing prompts or 
     const tui = new TuiMainScreen(terminal, false);
     let component: Component | undefined;
     const custom: Custom = (factory) => new Promise((resolve) => {
-      const mounted = factory(tui, { fg: (_: string, text: string) => text } as never, {} as never, resolve) as Component;
+      const mounted = factory(tui, { fg: (_: string, text: string) => text } as never, {} as never, resolve);
+      assert.ok(!(mounted instanceof Promise), "the questionnaire mounts synchronously");
       component = mounted;
       tui.addChild(mounted);
       tui.setFocus(mounted);
@@ -325,44 +336,44 @@ test("newline tab labels keep real TUI rows aligned without changing prompts or 
           { ...question("first"), label: "First\n\nTwo", prompt: "Line one\nLine two" },
           question("Fallback\nID"),
         ] },
-    });
-    const pending = h.run(args.questions);
-    try {
-      assert.ok(component?.handleInput);
-      const checkFrame = () => {
-        tui.renderNow();
-        const rows = tui.captureRenderState().previousLines.map(stripTerminalSequences);
-        assert.ok(rows.every((row) => !/[\r\n]/.test(row)));
-        assert.ok(rows.every((row) => visibleWidth(row) <= width));
-        assert.doesNotMatch(writes.join(""), /(?<!\r)\n/);
-        return rows;
-      };
-      const initial = checkFrame();
-      assert.equal((writes.join("").match(/\n/g) ?? []).length, initial.length - 1);
-      assert.equal(tui.captureRenderState().hardwareCursorRow, initial.length - 1);
-      assert.match(initial[1], width >= 40
-        ? /\[ First Two \]   Fallback ID   Submit/
-        : /1\/3 \[ First Two \] · Submit/);
-      assert.ok(initial.some((row) => row.includes("Line one") && !row.includes("Line two")));
-      assert.ok(initial.some((row) => row.includes("Line two") && !row.includes("Line one")));
-      writes.length = 0;
-      component.handleInput("\r");
-      assert.match(checkFrame()[1], width >= 40
-        ? /\[ Fallback ID \]/
-        : /2\/3 \[ Fallback ID \] · Submit/);
-      assert.ok(writes.length > 0, "Answering must repaint the next tab");
-      component.handleInput("\r");
-      checkFrame();
-      component.handleInput("\r");
-      const result = await pending;
-      assert.equal(result.details.cancelled, false);
-      assert.deepEqual(result.details.answers.map((answer) => answer.id), ["first", "Fallback\nID"]);
-      assert.deepEqual(JSON.parse(result.content[0].text).answers.map((answer: Answer) => answer.id), ["first", "Fallback\nID"]);
-    } finally {
-      component?.handleInput?.("\x1b");
-      await pending;
-      tui.stop();
-    }
+      });
+      const pending = h.run(args.questions);
+      try {
+        assert.ok(component?.handleInput);
+        const checkFrame = () => {
+          tui.renderNow();
+          const rows = tui.captureRenderState().previousLines.map(stripTerminalSequences);
+          assert.ok(rows.every((row) => !/[\r\n]/.test(row)));
+          assert.ok(rows.every((row) => visibleWidth(row) <= width));
+          assert.doesNotMatch(writes.join(""), /(?<!\r)\n/);
+          return rows;
+        };
+        const initial = checkFrame();
+        assert.equal((writes.join("").match(/\n/g) ?? []).length, initial.length - 1);
+        assert.equal(tui.captureRenderState().hardwareCursorRow, initial.length - 1);
+        assert.match(initial[1], width >= 40
+          ? /\[ First Two \]   Fallback ID   Submit/
+          : /1\/3 \[ First Two \] · Submit/);
+        assert.ok(initial.some((row) => row.includes("Line one") && !row.includes("Line two")));
+        assert.ok(initial.some((row) => row.includes("Line two") && !row.includes("Line one")));
+        writes.length = 0;
+        component.handleInput("\r");
+        assert.match(checkFrame()[1], width >= 40
+          ? /\[ Fallback ID \]/
+          : /2\/3 \[ Fallback ID \] · Submit/);
+        assert.ok(writes.length > 0, "Answering must repaint the next tab");
+        component.handleInput("\r");
+        checkFrame();
+        component.handleInput("\r");
+        const result = await pending;
+        assert.equal(result.details.cancelled, false);
+        assert.deepEqual(result.details.answers.map((answer) => answer.id), ["first", "Fallback\nID"]);
+        assert.deepEqual(JSON.parse(result.content[0].text).answers.map((answer: Answer) => answer.id), ["first", "Fallback\nID"]);
+      } finally {
+        component?.handleInput?.("\x1b");
+        await pending;
+        tui.stop();
+      }
     });
   }
 });
@@ -543,7 +554,7 @@ test("frames depend only on state, not on earlier widths or selections", async (
           const frame = h.render(width);
           assert.deepEqual(frame, h.render(width), `repeat render differed at step ${step}`);
           assert.ok(frame.every((row) => visibleWidth(row) <= width), `overflow at width ${width}`);
-          return frame;
+          return [...frame];
         }));
         h.key(keyAt(step));
       }
@@ -552,8 +563,10 @@ test("frames depend only on state, not on earlier widths or selections", async (
       await running;
     }
     for (const [index, width] of widths.entries()) {
+      const mounted = h.mounts();
       const reference = h.run(structuredClone(questions));
       try {
+        assert.equal(h.mounts(), mounted + 1, "each replay renders a fresh dialog");
         for (let step = 0; step < 24; step++) {
           assert.deepEqual(mixed[step][index], h.render(width), `width ${width} drifted at step ${step}`);
           h.key(keyAt(step));
@@ -601,14 +614,16 @@ test("styled questionnaire frames stay identical when warmed, resized and revisi
   const warmed: string[][][] = [];
   const pending = h.run(questions);
   try {
-    for (const width of widths) warmed.push([0, 1, 2].map(() => h.render(width)));
+    for (const width of widths) warmed.push([0, 1, 2].map(() => [...h.render(width)]));
   } finally {
     h.key("\x1b");
     await pending;
   }
   for (const [index, width] of widths.entries()) {
+    const mounted = h.mounts();
     const reference = h.run(structuredClone(questions));
     try {
+      assert.equal(h.mounts(), mounted + 1, "each reference renders a fresh dialog");
       const expected = h.render(width);
       assert.ok(expected.every((line) => visibleWidth(line) <= width));
       if (width >= 7) {

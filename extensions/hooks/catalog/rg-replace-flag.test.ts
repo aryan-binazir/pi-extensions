@@ -6,9 +6,9 @@ import { catalog } from './index.ts';
 const note = '[hooks: rg-replace-flag] In rg, -r means --replace: it rewrites each match in the output and does not mean recursive. rg already searches recursively, so drop -r unless you meant to replace.';
 
 test('rg replacement flags get a note after the output, and other uses of rg do not', async () => {
-  await withHooks([...catalog], 'hooks:\n  rg-replace-flag: true\n', async ({ emit }) => {
+  await withHooks([...catalog], 'hooks:\n  rg-replace-flag: true\n', async ({ result: emit }) => {
     const advice = async (command: string, toolName = 'bash') => {
-      const result = await emit('tool_result', { toolName, toolCallId: 'call', input: { command }, content: [{ type: 'text', text: 'out' }], isError: false });
+      const result = await emit({ toolName, input: { command }, content: [{ type: 'text', text: 'out' }], isError: false });
       return result?.content?.at(-1)?.text;
     };
     for (const command of [

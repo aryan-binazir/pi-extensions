@@ -360,6 +360,14 @@ test('Guardian publishes its footer status as settings change, without idle edit
     await latest('Auto: config error');
     await session.prompt('/guardian status');
     assert.equal(notices.at(-1)!.split('\n')[0], on, 'an idle save Guardian never enforced is not its last valid config');
+    writeFileSync(file, JSON.stringify({ enabled: false, autoReview: { extraPolicyFile: 'extra.md' } }));
+    await delay(200);
+    writeFileSync(join(agentDir, 'guardian', 'extra.md'), 'Be careful.');
+    await latest('Auto: off');
+    await session.prompt('/guardian status');
+    assert.equal(notices.at(-1)!.split('\n')[0], 'Auto: off', 'a footer read of an invalid file does not pin the error for enforcement');
+    writeFileSync(file, '{');
+    await latest('Auto: config error');
     await session.prompt('/guardian off');
     assert.deepEqual(statuses.at(-1), { text: 'Auto: config error' }, 'a config error outranks the session switch');
     writeFileSync(file, '{}');
@@ -371,6 +379,15 @@ test('Guardian publishes its footer status as settings change, without idle edit
     await delay(100);
     assert.equal(statuses.length, count, 'unchanged status is not republished');
   });
+});
+
+test('a headless Guardian publishes no footer status', async () => {
+  const statuses: unknown[] = [];
+  await withPi({ extensions: [guardian, pi => { pi.events.on(GUARDIAN_STATUS_EVENT, data => { statuses.push(data); }); }] }, async ({ session }) => {
+    await session.prompt('/guardian off');
+    await delay(100);
+  });
+  assert.deepEqual(statuses, []);
 });
 
 test('a claude-cli reviewer runs claude -p and its verdict decides the escalation', sandboxed, async t => {

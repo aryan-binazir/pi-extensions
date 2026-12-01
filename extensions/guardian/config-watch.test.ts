@@ -9,18 +9,19 @@ import { watchConfig } from './config-watch.ts';
 /** Watches `guardian/config.json` in a fresh directory and records its contents after each notification. */
 async function watched(t: TestContext, setup?: (root: string, file: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'guardian-config-watch-'));
-  const file = join(root, 'guardian', 'config.json');
-  await mkdir(dirname(file));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'agent', 'guardian', 'config.json');
+  await mkdir(dirname(file), { recursive: true });
   await writeFile(file, '{}');
   await setup?.(root, file);
   const seen: string[] = [];
-  const stop = watchConfig(file, () => { void readFile(file, 'utf8').then(text => seen.push(text), () => seen.push('missing')); });
-  t.after(async () => { stop(); await rm(root, { recursive: true, force: true }); });
+  const watcher = watchConfig(file, () => { void readFile(file, 'utf8').then(text => seen.push(text), () => seen.push('missing')); });
+  t.after(() => watcher.stop());
   const until = async (text: string) => {
     const deadline = Date.now() + 1000;
     while (seen.at(-1) !== text) { assert.ok(Date.now() < deadline, `saw ${text} within one second`); await delay(5); }
   };
-  return { root, file, seen, stop, until };
+  return { root, file, seen, watcher, until };
 }
 
 test('notices in-place and atomic edits without polling, and stops cleanly', async t => {
@@ -31,7 +32,7 @@ test('notices in-place and atomic edits without polling, and stops cleanly', asy
   await writeFile(w.file + '.tmp', '2'); await rename(w.file + '.tmp', w.file);
   await w.until('2');
   assert.equal(interval.mock.callCount(), 0, 'the watcher has no polling timer');
-  w.stop();
+  w.watcher.stop();
   const count = w.seen.length;
   await writeFile(w.file, '3');
   await delay(100);
@@ -45,6 +46,17 @@ test('a replaced config directory is watched again', async t => {
   await mkdir(dirname(w.file));
   await writeFile(w.file, '1');
   await w.until('1');
+  await writeFile(w.file, '2');
+  await w.until('2');
+});
+
+test('rebind recovers after an ancestor of the config directory is replaced', async t => {
+  const w = await watched(t);
+  const agent = join(w.root, 'agent');
+  await rm(agent, { recursive: true });
+  await mkdir(dirname(w.file), { recursive: true });
+  await writeFile(w.file, '1');
+  w.watcher.rebind();
   await writeFile(w.file, '2');
   await w.until('2');
 });

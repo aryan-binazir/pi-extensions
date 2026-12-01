@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import fs, { realpathSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -35,6 +35,7 @@ async function until(predicate: () => boolean) {
 }
 
 test('renders what its Guardian publishes, whichever session_start runs first, until shutdown', async () => {
+  assert.equal(GUARDIAN_STATUS_EVENT, `guardian:status:${realpathSync(GUARDIAN_INDEX)}`, 'only this checkout\'s Guardian');
   const h = harness();
   h.events.emit(GUARDIAN_STATUS_EVENT, { text: 'Auto: on · Luna low · host' });
   assert.deepEqual(h.statuses, [], 'nothing renders before the session starts');
@@ -72,7 +73,7 @@ test('without Guardian the footer shows unavailable with no timer or watcher; he
 });
 
 for (const order of ['footer first', 'Guardian first']) test(`real Pi shows the status of this checkout's Guardian (${order})`, async () => {
-  const footer = fileURLToPath(new URL('./index.ts', import.meta.url));
+  const footer = fileURLToPath(new URL('../auto-permissions-status/index.ts', import.meta.url));
   const statuses: (string | undefined)[] = [];
   const on = 'Auto: on · Luna low · host';
   await withPi({ settings: { extensions: order === 'footer first' ? [footer, GUARDIAN_INDEX] : [GUARDIAN_INDEX, footer] },

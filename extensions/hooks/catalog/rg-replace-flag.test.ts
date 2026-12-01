@@ -6,10 +6,10 @@ import { catalog } from './index.ts';
 const note = '[hooks: rg-replace-flag] In rg, -r means --replace: it rewrites each match in the output and does not mean recursive. rg already searches recursively, so drop -r unless you meant to replace.';
 
 test('rg replacement flags get a note after the output, and other uses of rg do not', async () => {
-  await withHooks([...catalog], 'hooks:\n  rg-replace-flag: true\n', async ({ result: emit }) => {
+  await withHooks([...catalog], 'hooks:\n  rg-replace-flag: true\n', async ({ result }) => {
     const advice = async (command: string, toolName = 'bash') => {
-      const result = await emit({ toolName, input: { command }, content: [{ type: 'text', text: 'out' }], isError: false });
-      return result?.content?.at(-1)?.text;
+      const note = (await result({ toolName, input: { command }, content: [{ type: 'text', text: 'out' }], details: undefined, isError: false }))?.content?.at(-1);
+      return note?.type === 'text' ? note.text : undefined;
     };
     for (const command of [
       'rg -r foo src', 'rg -rn TODO', 'rg -nr TODO', 'rg -nrfoo TODO', 'rg --replace=x TODO', 'rg --replace x TODO',

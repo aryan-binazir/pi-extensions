@@ -73,14 +73,13 @@ test('an enabled advise hook appends its note after the result and keeps structu
   });
 });
 
-/** Prompts and returns what the run added to the branch: `reply` per model request, then each boundary entry. */
-async function run(pi: PiFixture, text: string, options?: PromptOptions, reply: FauxResponseStep = fauxAssistantMessage('done')) {
+async function promptEntries(pi: PiFixture, text: string, options?: PromptOptions, reply: FauxResponseStep = fauxAssistantMessage('done')) {
   const before = pi.session.sessionManager.getBranch().length;
   pi.provider.setResponses(Array.from({ length: 5 }, () => reply));
   await pi.session.prompt(text, options);
   return pi.session.sessionManager.getBranch().slice(before).flatMap(entry => {
     if (entry.type === 'custom') return [entry.customType];
-    if (entry.type === 'custom_message') return [entry.content];
+    if (entry.type === 'custom_message') return [entry.customType === 'hooks' && entry.display ? entry.content : entry];
     return entry.type === 'message' && entry.message.role === 'assistant' ? ['reply'] : [];
   });
 }
@@ -96,19 +95,21 @@ test('a failing gate sends a completed run back to work after earlier boundary e
     const sent: unknown[] = [];
     const reply = (context: TranscriptContext) => { const { role, content } = context.messages.at(-1)!; sent.push({ role, content }); return fauxAssistantMessage('done'); };
     const budget = ['reply', 'earlier', feedback, 'reply', 'earlier', feedback, 'reply', 'earlier', feedback, 'reply', 'earlier', stopped];
-    assert.deepEqual(await run(pi, 'go', undefined, reply), budget);
+    assert.deepEqual(await promptEntries(pi, 'go', undefined, reply), budget);
     assert.deepEqual(sent.slice(1), Array(3).fill({ role: 'user', content: [{ type: 'text', text: feedback }] }), 'each continuation shows the model the gate feedback');
-    assert.deepEqual(await run(pi, 'nudge', { source: 'extension' }), ['reply', 'earlier', stopped], 'extension input keeps the spent budget');
-    assert.deepEqual(await run(pi, 'try again'), budget, 'user input resets it');
+    assert.deepEqual(await promptEntries(pi, 'nudge', { source: 'extension' }), ['reply', 'earlier', stopped], 'extension input keeps the spent budget');
+    assert.deepEqual(await promptEntries(pi, 'try again'), budget, 'user input resets it');
+    await pi.runner.emit({ type: 'session_start', reason: 'reload' });
+    assert.deepEqual(await promptEntries(pi, 'nudge', { source: 'extension' }), budget, 'a session start resets it');
     await pi.runtime.newSession();
-    assert.deepEqual(await run(pi, 'nudge', { source: 'extension' }), budget, 'a new session starts with a fresh budget');
+    assert.deepEqual(await promptEntries(pi, 'nudge', { source: 'extension' }), budget, 'a new session starts with a fresh budget');
     const checks = seen.length;
     for (const stopReason of ['aborted', 'error'] as const) {
-      assert.deepEqual(await run(pi, stopReason, undefined, fauxAssistantMessage('', { stopReason, errorMessage: stopReason })), ['reply', 'earlier']);
+      assert.deepEqual(await promptEntries(pi, stopReason, undefined, fauxAssistantMessage('', { stopReason, errorMessage: stopReason })), ['reply', 'earlier']);
     }
     assert.equal(seen.length, checks, 'gates run only after completed runs');
     failing = false;
-    assert.deepEqual(await run(pi, 'done now'), ['reply', 'earlier']);
+    assert.deepEqual(await promptEntries(pi, 'done now'), ['reply', 'earlier']);
     assert.ok(seen.every(cwd => cwd === dir));
   }, { before: [earlier] });
 });
@@ -118,13 +119,13 @@ test('a throwing gate is reported without stopping later gates, and disabled gat
   const failing: Hook = { id: 'failing', type: 'gate', check: () => 'Not done.' };
   await withHooks([broken, failing], 'hooks:\n  broken: true\n', async ({ pi, configure }) => {
     const failure = '[hooks: broken] The gate failed and was skipped: boom';
-    assert.deepEqual(await run(pi, 'go'), ['reply', failure]);
+    assert.deepEqual(await promptEntries(pi, 'go'), ['reply', failure]);
     await configure('hooks:\n  broken: true\n  failing: true\n');
-    assert.deepEqual((await run(pi, 'go')).slice(0, 4), ['reply', failure, '[hooks: failing] Not done.', 'reply']);
+    assert.deepEqual((await promptEntries(pi, 'go')).slice(0, 4), ['reply', failure, '[hooks: failing] Not done.', 'reply']);
     await configure('hooks:\n  broken: false\n');
-    assert.deepEqual(await run(pi, 'go'), ['reply']);
+    assert.deepEqual(await promptEntries(pi, 'go'), ['reply']);
     await configure('{');
-    assert.deepEqual(await run(pi, 'go'), ['reply']);
+    assert.deepEqual(await promptEntries(pi, 'go'), ['reply']);
   });
 });
 

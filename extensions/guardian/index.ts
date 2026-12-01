@@ -66,8 +66,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   let auditSession: ExtensionContext['sessionManager'] | undefined;
   const sessionCancellation = new AbortController();
   let cached: { stamp: string; config: GuardianConfig; error?: string } | undefined;
-  /** The footer's read of config.json, kept apart from {@link cached} so it never changes what Guardian enforces. */
-  let shown: { stamp: string; config?: GuardianConfig } | undefined;
+  let footerRead: { stamp: string; config?: GuardianConfig } | undefined;
   let lastValid: GuardianConfig | undefined;
   let published: string | undefined, publishing = false, watcher: ReturnType<typeof watchConfig> | undefined;
   let reportedError: string | undefined;
@@ -94,19 +93,17 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   };
   const withSession = (settings: GuardianConfig) => sessionEnabled === undefined ? settings : { ...settings, enabled: sessionEnabled };
   const config = (): GuardianConfig => withSession(fileConfig());
-  /** The footer shows config.json as saved, even before Guardian next enforces it. */
   const publishStatus = () => {
     if (!publishing) return;
     const path = guardianConfigPath(), stamp = configStamp(path);
-    if (shown?.stamp !== stamp) {
-      try { shown = { stamp, config: loadGuardianConfig(path) }; } catch { shown = { stamp }; }
+    if (footerRead?.stamp !== stamp) {
+      try { footerRead = { stamp, config: loadGuardianConfig(path) }; } catch { footerRead = { stamp }; }
     }
-    const text = shown.config ? guardianStatusText(withSession(shown.config), sandboxAvailable) : 'Auto: config error';
+    const text = footerRead.config ? guardianStatusText(withSession(footerRead.config), sandboxAvailable) : 'Auto: config error';
     if (text === published) return;
     published = text;
     pi.events.emit(GUARDIAN_STATUS_EVENT, { text });
   };
-  /** Rebinds the watcher, which cannot see its directories replaced from above, then publishes. */
   const refreshStatus = () => { watcher?.rebind(); publishStatus(); };
   const reportProblems = (ctx: ExtensionContext) => {
     config();
@@ -294,7 +291,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       }
       if (action === 'reload') {
         await reloadPolicies();
-        cached = shown = undefined;
+        cached = undefined;
         reportedError = undefined;
         reportProblems(ctx);
         refreshStatus();

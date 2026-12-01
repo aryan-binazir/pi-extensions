@@ -6,7 +6,6 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { watchConfig } from './config-watch.ts';
 
-/** Watches `guardian/config.json` in a fresh directory and records its contents after each notification. */
 async function watched(t: TestContext, setup?: (root: string, file: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'guardian-config-watch-'));
   t.after(() => rm(root, { recursive: true, force: true }));

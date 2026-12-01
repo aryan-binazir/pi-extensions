@@ -366,6 +366,8 @@ test('Guardian publishes its footer status as settings change, without idle edit
     writeFileSync(join(agentDir, 'guardian', 'extra.md'), 'Be careful.');
     await delay(200);
     assert.deepEqual(statuses.at(-1), { text: 'Auto: config error' }, 'like enforcement, the footer rereads only a changed config.json');
+    await session.prompt('/guardian reload');
+    assert.deepEqual(statuses.at(-1), { text: 'Auto: config error' }, 'as before, /guardian reload rereads config.json for enforcement only');
     await session.prompt('/guardian status');
     assert.equal(notices.at(-1)!.split('\n')[0], 'Auto: off', 'a footer read of an invalid file does not pin the error for enforcement');
     writeFileSync(file, '{');

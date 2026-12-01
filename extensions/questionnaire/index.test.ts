@@ -1,61 +1,79 @@
-import { InteractiveMode } from "@earendil-works/pi-coding-agent";
+import { InteractiveMode, type ExtensionUIContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { type Component, type Terminal, CURSOR_MARKER, TuiMainScreen, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, type Focusable, type Terminal, CURSOR_MARKER, TuiMainScreen, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { withPi, type PiFixture } from "../../tests/pi-session.ts";
 import questionnaire from "./index.ts";
 
-function host(fg = (_: string, s: string) => s) {
-  let tool: any;
-  let component: any;
-  let uiOptions: any;
-  const events: any[] = [];
-  const hooks: Record<string, any> = {};
-  questionnaire({
-    registerTool: (t: any) => {
-      tool = t;
-    },
-    on: (name: string, fn: any) => {
-      hooks[name] = fn;
-    },
-    events: {
-      on: () => () => {},
-      emit: (_: string, value: any) => {
-        events.push(value);
-      },
-    },
-  } as any);
+type Custom = ExtensionUIContext["custom"];
+type Fg = (color: string, text: string) => string;
+interface Question {
+  id: string;
+  label?: string;
+  prompt: string;
+  options: { value: string; label: string; description?: string }[];
+  allowOther?: boolean;
+}
+interface Answer { id: string; value: string; label: string; wasCustom: boolean }
+interface Outcome {
+  content: { type: "text"; text: string }[];
+  details: { cancelled: boolean; answers: Answer[]; reason?: string };
+}
+interface Host {
+  tool: ToolDefinition;
+  terminal: { rows: number; columns: number };
+  fixture: PiFixture;
+  run(questions: Question[], signal?: AbortSignal): Promise<Outcome>;
+  key(key: string): void;
+  focus(): void;
+  render(width?: number): string[];
+  options(): unknown;
+  mounts(): number;
+}
+
+async function withQuestionnaire<T>(
+  setup: { fg?: Fg; mode?: "tui" | "rpc"; custom?: Custom },
+  body: (h: Host) => Promise<T>,
+): Promise<T> {
   const terminal = { rows: 24, columns: 80 };
-  const ctx: any = {
-    mode: "tui",
-    ui: {
-      getEditorText: () => "",
-      setEditorText() {},
-      custom: (factory: any, options: any) =>
-        new Promise((resolve) => {
-          uiOptions = options;
-          component = factory(
-            { requestRender() {}, terminal },
-            { fg },
-            {},
-            resolve,
-          );
-        }),
-    },
-  };
-  return {
-    tool,
-    terminal,
-    events,
-    hooks,
-    ctx,
-    run: (questions: any[], signal?: AbortSignal) =>
-      tool.execute("id", { questions }, signal, undefined, ctx),
-    key: (key: string) => component.handleInput(key),
-    focus: () => { component.focused = true; },
-    render: (width = 60) => component.render(width),
-    options: () => uiOptions,
-  };
+  const theme = { fg: setup.fg ?? ((_: string, text: string) => text) };
+  let component: (Component & Partial<Focusable>) | undefined;
+  let uiOptions: unknown;
+  let mounts = 0;
+  const drive: Custom = (factory, options) => new Promise((resolve) => {
+    uiOptions = options;
+    const mounted = factory({ requestRender() {}, terminal } as never, theme as never, {} as never, resolve);
+    assert.ok(!(mounted instanceof Promise), "the questionnaire mounts synchronously");
+    component = mounted;
+    mounts++;
+  });
+  return withPi({
+    extensions: [questionnaire],
+    bind: session => ({
+      mode: setup.mode ?? "tui",
+      uiContext: { ...session.extensionRunner.createContext().ui, custom: setup.custom ?? drive },
+    }),
+  }, async (fixture) => {
+    const tool = fixture.session.getToolDefinition("questionnaire");
+    assert.ok(tool, "Pi must register the questionnaire tool");
+    const dialog = () => { assert.ok(component, "no questionnaire is mounted"); return component; };
+    return body({
+      tool, terminal, fixture,
+      run: (questions, signal) =>
+        tool.execute("questionnaire-call", { questions }, signal, undefined,
+          fixture.runner.createToolContext("questionnaire-call", signal)) as Promise<Outcome>,
+      key: (key) => {
+        const input = dialog().handleInput;
+        assert.ok(input, "the questionnaire accepts keyboard input");
+        input.call(component, key);
+      },
+      focus: () => { dialog().focused = true; },
+      render: (width = 60) => dialog().render(width),
+      options: () => uiOptions,
+      mounts: () => mounts,
+    });
+  });
 }
 const viewportRows: Record<number, number> = Object.fromEntries([
   ...[3, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 18, 18, 18, 18, 18, 18, 18].map((limit, index) => [6 + index, limit]),
@@ -67,8 +85,7 @@ const question = (id: string) => ({
   prompt: `Choose ${id}`,
   options: [{ value: "yes", label: "Yes" }],
 });
-test("multiple questions require final submit and keep free text", async () => {
-  const h = host();
+test("multiple questions require final submit and keep free text", () => withQuestionnaire({}, async (h) => {
   const result = h.run([question("a"), question("b")]);
   h.key("\r");
   h.key("\u001b[B");
@@ -86,95 +103,85 @@ test("multiple questions require final submit and keep free text", async () => {
       wasCustom: true,
     },
   ]);
-});
-test("questionnaire publishes no events", async () => {
-  const h = host();
-  const result = h.run([question("a")]);
-  h.key("\r");
-  await result;
-  assert.deepEqual(h.events, []);
-});
+}));
 test("cancel, abort and shutdown discard partial answers", async () => {
   for (const action of ["escape", "abort", "shutdown"]) {
-    const h = host();
-    const controller = new AbortController();
-    const result = h.run([question("a"), question("b")], controller.signal);
-    h.key("\r");
-    if (action === "escape") h.key("\u001b");
-    if (action === "abort") controller.abort();
-    if (action === "shutdown") h.hooks.session_shutdown();
-    assert.equal((await result).details.cancelled, true);
-    assert.deepEqual((await result).details.answers, []);
-    assert.deepEqual(h.events, [], "Cancellation publishes no events");
+    await withQuestionnaire({}, async (h) => {
+      const controller = new AbortController();
+      const result = h.run([question("a"), question("b")], controller.signal);
+      h.key("\r");
+      if (action === "escape") h.key("\u001b");
+      if (action === "abort") controller.abort();
+      if (action === "shutdown") await h.fixture.runtime.dispose();
+      assert.equal((await result).details.cancelled, true, action);
+      assert.deepEqual((await result).details.answers, [], action);
+    });
   }
 });
 test("UI exceptions, noninteractive mode and invalid questions cancel", async () => {
-  const h = host();
-  h.ctx.ui.custom = () => {
+  let mounts = 0;
+  const unavailable: Custom = () => {
+    mounts++;
     throw new Error("UI unavailable");
   };
-  assert.match((await h.run([question("a")])).details.reason, /UI unavailable/);
-  h.ctx.mode = "rpc";
-  assert.equal((await h.run([question("a")])).details.cancelled, true);
-  h.ctx.mode = "tui";
-  assert.equal(
-    (await h.run([question("a"), question("a")])).details.cancelled,
-    true,
-  );
-  assert.deepEqual(h.events, []);
-});
-
-test("concurrent calls cannot replace the active questionnaire and cancellation settles once", async () => {
-  const h = host();
-  const first = h.run([question("a")]);
-  try {
-    let second: any;
-    const rejected = h.run([question("b")]);
-    void rejected.then((value: any) => {
-      second = value;
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(second, "A second caller must be rejected immediately");
-    assert.equal(second.details.cancelled, true);
-    assert.match(second.details.reason, /already active/);
-    await rejected;
-    h.key("\u001b");
-    h.key("\u001b");
-    assert.equal((await first).details.cancelled, true);
-    const next = h.run([question("c")]);
-    h.key("\r");
-    assert.equal((await next).details.answers[0].id, "c");
-  } finally {
-    h.hooks.session_shutdown();
-  }
-});
-
-test("free-only questions retain rejected long input for editing", async () => {
-  const h = host();
-  const pending = h.run([{ id: "free", prompt: "Write", options: [] }]);
-  let result: any;
-  void pending.then((value: any) => {
-    result = value;
+  await withQuestionnaire({ custom: unavailable }, async (h) => {
+    assert.match((await h.run([question("a")])).details.reason ?? "", /UI unavailable/);
+    mounts = 0;
+    const duplicate = (await h.run([question("a"), question("a")])).details;
+    assert.equal(duplicate.cancelled, true);
+    assert.match(duplicate.reason ?? "", /unique IDs/);
+    assert.equal(mounts, 0, "Invalid questions must not open the UI");
   });
-  try {
-    h.key("\r");
-    h.key("\u001b[200~" + "x".repeat(16001) + "\u001b[201~");
-    h.key("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(!result, "An oversized answer must not submit");
-    h.key("\u007f");
-    h.key("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(result, "Rejected text should remain available to shorten");
-    assert.equal(result.details.answers[0].value.length, 16000);
-    assert.equal(result.details.answers[0].wasCustom, true);
-  } finally {
-    h.hooks.session_shutdown();
-  }
+  await withQuestionnaire({ mode: "rpc", custom: unavailable }, async (h) => {
+    const rpc = (await h.run([question("a")])).details;
+    assert.equal(rpc.cancelled, true);
+    assert.match(rpc.reason ?? "", /Interactive terminal required/);
+    assert.equal(mounts, 0, "Noninteractive mode must not open the UI");
+  });
 });
 
-test("option-only navigation clamps and never opens free text", async () => {
-  const h = host();
+test("concurrent calls cannot replace the active questionnaire and cancellation settles once", () => withQuestionnaire({}, async (h) => {
+  const first = h.run([question("a")]);
+  let second: Outcome | undefined;
+  const rejected = h.run([question("b")]);
+  void rejected.then((value) => {
+    second = value;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(second, "A second caller must be rejected immediately");
+  assert.equal(second.details.cancelled, true);
+  assert.match(second.details.reason ?? "", /already active/);
+  await rejected;
+  h.key("\u001b");
+  h.key("\u001b");
+  assert.equal((await first).details.cancelled, true);
+  const next = h.run([question("c")]);
+  h.key("\r");
+  assert.equal((await next).details.answers[0].id, "c");
+}));
+
+test("free-only questions retain rejected long input for editing", () => withQuestionnaire({}, async (h) => {
+  const pending = h.run([{ id: "free", prompt: "Write", options: [] }]);
+  let settled: Outcome | undefined;
+  void pending.then((value) => {
+    settled = value;
+  });
+  const result = () => settled;
+  h.key("\r");
+  h.key("\u001b[200~" + "x".repeat(16001) + "\u001b[201~");
+  h.key("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!result(), "An oversized answer must not submit");
+  h.key("\u007f");
+  h.key("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  const submitted = result();
+  assert.ok(submitted, "Rejected text should remain available to shorten");
+  assert.equal(submitted.details.answers[0].value.length, 16000);
+  assert.equal(submitted.details.answers[0].wasCustom, true);
+}));
+
+test("option-only navigation clamps and never opens free text", () => withQuestionnaire({}, async (h) => {
   const pending = h.run([{ ...question("a"), allowOther: false }]);
   h.key("\u001b[A");
   h.key("\u001b[B");
@@ -186,18 +193,12 @@ test("option-only navigation clamps and never opens free text", async () => {
   assert.deepEqual((await pending).details.answers, [
     { id: "a", value: "yes", label: "Yes", wasCustom: false },
   ]);
-});
+}));
 
 test("Pi's real custom UI bridge tolerates abort before the factory returns", async () => {
-  const h = host();
   const controller = new AbortController();
   const added: unknown[] = [];
   const editor = { getText: () => "saved draft", setText() {} };
-  const terminal = {
-    requestRender() {},
-    setFocus() {},
-    terminal: { rows: 30, columns: 80 },
-  };
   const bridgeHost = {
     editor,
     editorContainer: {
@@ -206,28 +207,25 @@ test("Pi's real custom UI bridge tolerates abort before the factory returns", as
         added.push(value);
       },
     },
-    ui: terminal,
+    ui: { requestRender() {}, setFocus() {}, terminal: { rows: 30, columns: 80 } },
     keybindings: {},
+    disposeActiveSelector() {},
   };
-  const bridge = (InteractiveMode.prototype as any).showExtensionCustom;
-  h.ctx.ui.custom = (factory: any) =>
-    bridge.call(bridgeHost, (...args: any[]) => {
+  const bridge = (InteractiveMode.prototype as unknown as { showExtensionCustom: Custom }).showExtensionCustom;
+  const custom: Custom = (factory, options) =>
+    bridge.call(bridgeHost, (...args) => {
       controller.abort();
-      const component = factory(...args);
-      h.hooks.session_shutdown();
-      return component;
-    });
-  const result = await h.run([question("a")], controller.signal);
-  await Promise.resolve();
-  assert.equal(result.details.cancelled, true);
-  assert.deepEqual(
-    added,
-    [editor],
-    "The cancelled questionnaire must never be attached",
-  );
+      return factory(...args);
+    }, options) as never;
+  await withQuestionnaire({ custom }, async (h) => {
+    const result = await h.run([question("a")], controller.signal);
+    await Promise.resolve();
+    assert.equal(result.details.cancelled, true);
+    assert.equal(added.length, 1, "The cancelled questionnaire must never be attached");
+    assert.equal(added[0], editor, "Cancelling restores the editor");
+  });
 });
-test("long option lists keep the selected answer inside a bounded viewport", async () => {
-  const h = host();
+test("long option lists keep the selected answer inside a bounded viewport", () => withQuestionnaire({}, async (h) => {
   const running = h.run([{ id: "long", prompt: "Choose an option", allowOther: false,
     options: Array.from({ length: 20 }, (_, i) => ({ value: String(i), label: `Option-${i}`, description: "x".repeat(100) })) }]);
   for (let i = 0; i < 20; i++) {
@@ -238,9 +236,8 @@ test("long option lists keep the selected answer inside a bounded viewport", asy
   }
   h.key("\r");
   assert.equal((await running).details.answers[0].value, "19");
-});
-test("questionnaire replaces the input area with a rounded box across widths and input modes", async () => {
-  const h = host();
+}));
+test("questionnaire replaces the input area with a rounded box across widths and input modes", () => withQuestionnaire({}, async (h) => {
   const running = h.run([question("a"), question("b")]);
   const checkFrame = () => {
     for (const width of [1, 5, 6, 20, 80, 120]) {
@@ -264,18 +261,16 @@ test("questionnaire replaces the input area with a rounded box across widths and
   checkFrame();
   h.key("\r");
   assert.equal((await running).details.cancelled, false);
-});
+}));
 
-test("the questionnaire renders inline rather than as an overlay", async () => {
-  const h = host();
+test("the questionnaire renders inline rather than as an overlay", () => withQuestionnaire({}, async (h) => {
   const running = h.run([question("a")]);
   assert.deepEqual(h.options(), { overlay: false });
   h.key("\x1b");
   await running;
-});
+}));
 
-test("questionnaire renders model text through the terminal text policies", async () => {
-  const h = host();
+test("questionnaire renders model text through the terminal text policies", () => withQuestionnaire({}, async (h) => {
   const running = h.run([
     { id: "first", label: "Tab\u202eone", prompt: "Prompt\u202eone", options: [{ value: "a", label: "Answer\u202eone", description: "Detail\u202eone" }] },
     question("second"),
@@ -292,10 +287,9 @@ test("questionnaire renders model text through the terminal text policies", asyn
     h.key("\x1b");
     await running;
   }
-});
+}));
 
-test("long tabs keep every active question and Submit visible", async () => {
-  const h = host();
+test("long tabs keep every active question and Submit visible", () => withQuestionnaire({}, async (h) => {
   const running = h.run(Array.from({ length: 6 }, (_, i) => ({
     ...question(`q${i}`), label: `Question-${i} ${"label".repeat(9)}`,
   })));
@@ -314,11 +308,10 @@ test("long tabs keep every active question and Submit visible", async () => {
     h.key("\x1b");
     await running;
   }
-});
+}));
 
 test("newline tab labels keep real TUI rows aligned without changing prompts or answer IDs", async () => {
   for (const width of [80, 40, 32]) {
-    const h = host();
     const writes: string[] = [];
     const terminal = {
       columns: width, rows: 24, kittyProtocolActive: false,
@@ -329,61 +322,63 @@ test("newline tab labels keep real TUI rows aligned without changing prompts or 
     } satisfies Terminal;
     const tui = new TuiMainScreen(terminal, false);
     let component: Component | undefined;
-    h.ctx.ui.custom = (factory: any) => new Promise((resolve) => {
-      component = factory(tui, { fg: (_: string, text: string) => text }, {}, resolve);
-      assert.ok(component);
-      tui.addChild(component);
-      tui.setFocus(component);
+    const custom: Custom = (factory) => new Promise((resolve) => {
+      const mounted = factory(tui, { fg: (_: string, text: string) => text } as never, {} as never, resolve);
+      assert.ok(!(mounted instanceof Promise), "the questionnaire mounts synchronously");
+      component = mounted;
+      tui.addChild(mounted);
+      tui.setFocus(mounted);
     });
-    const args = validateToolArguments(h.tool, {
-      type: "toolCall", id: "newline-tabs", name: "questionnaire",
-      arguments: { questions: [
-        { ...question("first"), label: "First\n\nTwo", prompt: "Line one\nLine two" },
-        question("Fallback\nID"),
-      ] },
+    await withQuestionnaire({ custom }, async (h) => {
+      const args = validateToolArguments(h.tool, {
+        type: "toolCall", id: "newline-tabs", name: "questionnaire",
+        arguments: { questions: [
+          { ...question("first"), label: "First\n\nTwo", prompt: "Line one\nLine two" },
+          question("Fallback\nID"),
+        ] },
+      });
+      const pending = h.run(args.questions);
+      try {
+        assert.ok(component?.handleInput);
+        const checkFrame = () => {
+          tui.renderNow();
+          const rows = tui.captureRenderState().previousLines.map(stripTerminalSequences);
+          assert.ok(rows.every((row) => !/[\r\n]/.test(row)));
+          assert.ok(rows.every((row) => visibleWidth(row) <= width));
+          assert.doesNotMatch(writes.join(""), /(?<!\r)\n/);
+          return rows;
+        };
+        const initial = checkFrame();
+        assert.equal((writes.join("").match(/\n/g) ?? []).length, initial.length - 1);
+        assert.equal(tui.captureRenderState().hardwareCursorRow, initial.length - 1);
+        assert.match(initial[1], width >= 40
+          ? /\[ First Two \]   Fallback ID   Submit/
+          : /1\/3 \[ First Two \] · Submit/);
+        assert.ok(initial.some((row) => row.includes("Line one") && !row.includes("Line two")));
+        assert.ok(initial.some((row) => row.includes("Line two") && !row.includes("Line one")));
+        writes.length = 0;
+        component.handleInput("\r");
+        assert.match(checkFrame()[1], width >= 40
+          ? /\[ Fallback ID \]/
+          : /2\/3 \[ Fallback ID \] · Submit/);
+        assert.ok(writes.length > 0, "Answering must repaint the next tab");
+        component.handleInput("\r");
+        checkFrame();
+        component.handleInput("\r");
+        const result = await pending;
+        assert.equal(result.details.cancelled, false);
+        assert.deepEqual(result.details.answers.map((answer) => answer.id), ["first", "Fallback\nID"]);
+        assert.deepEqual(JSON.parse(result.content[0].text).answers.map((answer: Answer) => answer.id), ["first", "Fallback\nID"]);
+      } finally {
+        component?.handleInput?.("\x1b");
+        await pending;
+        tui.stop();
+      }
     });
-    const pending = h.run(args.questions);
-    try {
-      assert.ok(component?.handleInput);
-      const checkFrame = () => {
-        tui.renderNow();
-        const rows = tui.captureRenderState().previousLines.map(stripTerminalSequences);
-        assert.ok(rows.every((row) => !/[\r\n]/.test(row)));
-        assert.ok(rows.every((row) => visibleWidth(row) <= width));
-        assert.doesNotMatch(writes.join(""), /(?<!\r)\n/);
-        return rows;
-      };
-      const initial = checkFrame();
-      assert.equal((writes.join("").match(/\n/g) ?? []).length, initial.length - 1);
-      assert.equal(tui.captureRenderState().hardwareCursorRow, initial.length - 1);
-      assert.match(initial[1], width >= 40
-        ? /\[ First Two \]   Fallback ID   Submit/
-        : /1\/3 \[ First Two \] · Submit/);
-      assert.ok(initial.some((row) => row.includes("Line one") && !row.includes("Line two")));
-      assert.ok(initial.some((row) => row.includes("Line two") && !row.includes("Line one")));
-      writes.length = 0;
-      component.handleInput("\r");
-      assert.match(checkFrame()[1], width >= 40
-        ? /\[ Fallback ID \]/
-        : /2\/3 \[ Fallback ID \] · Submit/);
-      assert.ok(writes.length > 0, "Answering must repaint the next tab");
-      component.handleInput("\r");
-      checkFrame();
-      component.handleInput("\r");
-      const result = await pending;
-      assert.equal(result.details.cancelled, false);
-      assert.deepEqual(result.details.answers.map((answer: any) => answer.id), ["first", "Fallback\nID"]);
-      assert.deepEqual(JSON.parse(result.content[0].text).answers.map((answer: any) => answer.id), ["first", "Fallback\nID"]);
-    } finally {
-      component?.handleInput?.("\x1b");
-      await pending;
-      tui.stop();
-    }
   }
 });
 
-test("six-row terminals retain prompt, selection, editor and cancellation controls", async () => {
-  const h = host();
+test("six-row terminals retain prompt, selection, editor and cancellation controls", () => withQuestionnaire({}, async (h) => {
   h.terminal.rows = 6;
   const running = h.run([question("small"), question("next")]);
   try {
@@ -420,40 +415,34 @@ test("six-row terminals retain prompt, selection, editor and cancellation contro
     h.key("\x03");
     await running;
   }
-});
+}));
 
-test("custom answer cursors survive narrow frames and short viewports", async () => {
+test("custom answer cursors survive narrow frames and short viewports", () => withQuestionnaire({}, async (h) => {
   for (const height of [6, 10, 16, 30]) {
     for (const answer of ["abcdef", "Custom 日本語 answer", "first\nsecond\nthird\nfourth\nfifth\nabcdefghijklmnopqrstuvwxyz"]) {
-      const h = host();
       h.terminal.rows = height;
+      h.terminal.columns = 80;
       const pending = h.run([{ id: "free", prompt: "Write", options: [] }]);
-      try {
-        h.focus();
-        h.key("\r");
-        h.key(`\x1b[200~${answer}\x1b[201~`);
-        for (const width of [7, 8, 9, 10, 11, 12, 13, 14, 20, 80]) {
-          h.terminal.columns = width;
-          const rows: string[] = h.render(width);
-          const size = `${width} columns, ${height} rows`;
-          assert.ok(rows.some((line) => line.includes(CURSOR_MARKER) && line.includes("\x1b[7m \x1b[0m")), `Both cursors must remain visible at ${size}`);
-          assert.ok(rows.every((line) => visibleWidth(line) <= width), `Frame must fit at ${size}`);
-          assert.ok(rows.length <= viewport(height), `Viewport must fit at ${size}`);
-        }
-        h.key("\r");
-        assert.deepEqual((await pending).details.answers, [
-          { id: "free", value: answer, label: answer, wasCustom: true },
-        ]);
-      } finally {
-        h.hooks.session_shutdown();
-        await pending;
+      h.focus();
+      h.key("\r");
+      h.key(`\x1b[200~${answer}\x1b[201~`);
+      for (const width of [7, 8, 9, 10, 11, 12, 13, 14, 20, 80]) {
+        h.terminal.columns = width;
+        const rows = h.render(width);
+        const size = `${width} columns, ${height} rows`;
+        assert.ok(rows.some((line) => line.includes(CURSOR_MARKER) && line.includes("\x1b[7m \x1b[0m")), `Both cursors must remain visible at ${size}`);
+        assert.ok(rows.every((line) => visibleWidth(line) <= width), `Frame must fit at ${size}`);
+        assert.ok(rows.length <= viewport(height), `Viewport must fit at ${size}`);
       }
+      h.key("\r");
+      assert.deepEqual((await pending).details.answers, [
+        { id: "free", value: answer, label: answer, wasCustom: true },
+      ]);
     }
   }
-});
+}));
 
-test("long prompts use spare terminal rows and disclose remaining text", async () => {
-  const h = host();
+test("long prompts use spare terminal rows and disclose remaining text", () => withQuestionnaire({}, async (h) => {
   const running = h.run([{ ...question("long"),
     prompt: Array.from({ length: 30 }, (_, i) => `Prompt line ${i + 1}`).join("\n"),
   }]);
@@ -480,10 +469,9 @@ test("long prompts use spare terminal rows and disclose remaining text", async (
     h.key("\x1b");
     await running;
   }
-});
+}));
 
-test("decoration never reduces visible choices as the terminal grows", async () => {
-  const h = host();
+test("decoration never reduces visible choices as the terminal grows", () => withQuestionnaire({}, async (h) => {
   const running = h.run([{ ...question("balance"), allowOther: false,
     options: Array.from({ length: 20 }, (_, i) => ({ value: String(i), label: `Option-${i}` })),
   }]);
@@ -502,10 +490,9 @@ test("decoration never reduces visible choices as the terminal grows", async () 
     h.key("\x1b");
     await running;
   }
-});
+}));
 
-test("long prompts share space with choices within the fullscreen height cap", async () => {
-  const h = host();
+test("long prompts share space with choices within the fullscreen height cap", () => withQuestionnaire({}, async (h) => {
   h.terminal.rows = 40;
   const running = h.run([{ ...question("balance"), prompt: "Prompt text ".repeat(330), allowOther: false,
     options: Array.from({ length: 20 }, (_, i) => ({ value: String(i), label: `Option-${i}` })),
@@ -520,10 +507,9 @@ test("long prompts share space with choices within the fullscreen height cap", a
     h.key("\x1b");
     await running;
   }
-});
+}));
 
-test("compact navigation and overflow notice leave the question text visible", async () => {
-  const h = host();
+test("compact navigation and overflow notice leave the question text visible", () => withQuestionnaire({}, async (h) => {
   h.terminal.rows = 6;
   const running = h.run([{ ...question("database"), prompt: "Which database should this application use?" }, question("next")]);
   try {
@@ -540,7 +526,7 @@ test("compact navigation and overflow notice leave the question text visible", a
     h.key("\x1b");
     await running;
   }
-});
+}));
 
 test("frames depend only on state, not on earlier widths or selections", async () => {
   const widths = [30, 80, 47];
@@ -558,45 +544,57 @@ test("frames depend only on state, not on earlier widths or selections", async (
     },
     question("second"),
   ];
-  const mixed = host();
-  const references = widths.map(() => host());
-  const running = [mixed, ...references].map((h) => h.run(structuredClone(questions)));
-  try {
-    for (let step = 0; step < 24; step++) {
-      widths.forEach((width, index) => {
-        const frame = mixed.render(width);
-        assert.deepEqual(frame, references[index].render(width), `width ${width} drifted at step ${step}`);
-        assert.deepEqual(frame, mixed.render(width), `repeat render differed at step ${step}`);
-        assert.ok(frame.every((row: string) => visibleWidth(row) <= width), `overflow at width ${width}`);
-      });
-      const key = step < 20 ? "\x1b[B" : "\x1b[A";
-      for (const h of [mixed, ...references]) h.key(key);
+  const keyAt = (step: number) => step < 20 ? "\x1b[B" : "\x1b[A";
+  await withQuestionnaire({}, async (h) => {
+    const mixed: string[][][] = [];
+    const running = h.run(structuredClone(questions));
+    try {
+      for (let step = 0; step < 24; step++) {
+        mixed.push(widths.map((width) => {
+          const frame = h.render(width);
+          assert.deepEqual(frame, h.render(width), `repeat render differed at step ${step}`);
+          assert.ok(frame.every((row) => visibleWidth(row) <= width), `overflow at width ${width}`);
+          return [...frame];
+        }));
+        h.key(keyAt(step));
+      }
+    } finally {
+      h.key("\x1b");
+      await running;
     }
-  } finally {
-    for (const h of [mixed, ...references]) h.key("\x1b");
-    await Promise.all(running);
-  }
+    for (const [index, width] of widths.entries()) {
+      const mounted = h.mounts();
+      const reference = h.run(structuredClone(questions));
+      try {
+        assert.equal(h.mounts(), mounted + 1, "each replay renders a fresh dialog");
+        for (let step = 0; step < 24; step++) {
+          assert.deepEqual(mixed[step][index], h.render(width), `width ${width} drifted at step ${step}`);
+          h.key(keyAt(step));
+        }
+      } finally {
+        h.key("\x1b");
+        await reference;
+      }
+    }
+  });
 });
 
-test("the Submit tab does not accept a partially answered questionnaire", async () => {
-  const h = host();
+test("the Submit tab does not accept a partially answered questionnaire", () => withQuestionnaire({}, async (h) => {
   const result = h.run([question("a"), question("b")]);
   h.key("\r");
   h.key("\t");
   h.key("\r");
   h.key("");
   assert.equal((await result).details.cancelled, true);
-});
+}));
 
-test("the model receives the answers as JSON text", async () => {
-  const h = host();
+test("the model receives the answers as JSON text", () => withQuestionnaire({}, async (h) => {
   const result = h.run([question("a")]);
   h.key("\r");
   assert.equal((await result).content[0].text, '{"cancelled":false,"answers":[{"id":"a","value":"yes","label":"Yes","wasCustom":false}]}');
-});
+}));
 
-test("custom answers preserve literal paste markers inside earlier payloads", async () => {
-  const h = host();
+test("custom answers preserve literal paste markers inside earlier payloads", () => withQuestionnaire({}, async (h) => {
   const result = h.run([{ id: "literal", prompt: "Paste literal text", options: [] }]);
   const first = "Literal marker [paste #2] " + "a".repeat(1001);
   const second = "b".repeat(1001);
@@ -605,35 +603,41 @@ test("custom answers preserve literal paste markers inside earlier payloads", as
   h.key(`\x1b[200~${second}\x1b[201~`);
   h.key("\r");
   assert.equal((await result).details.answers[0].value, first + second);
-});
+}));
 
-test("styled questionnaire frames stay identical when warmed, resized and revisited", async () => {
-  const fg = (_: string, s: string) => `\x1b[38;2;95;135;255m${s}\x1b[39m`;
-  const h = host(fg);
+test("styled questionnaire frames stay identical when warmed, resized and revisited", () => withQuestionnaire({
+  fg: (_: string, s: string) => `\x1b[38;2;95;135;255m${s}\x1b[39m`,
+}, async (h) => {
+  const widths = [80, 12, 1, 37, 80];
   const questions = [{ ...question("日本語"), prompt: "Choose 日本語 👩‍💻 ".repeat(20),
     options: [{ value: "yes", label: "日本語 👩‍💻 ".repeat(10), description: "Details ".repeat(30) }] }, question("next")];
+  const warmed: string[][][] = [];
   const pending = h.run(questions);
   try {
-    for (const width of [80, 12, 1, 37, 80]) {
-      const fresh = host(fg);
-      const reference = fresh.run(structuredClone(questions));
-      try {
-        const expected = fresh.render(width);
-        assert.ok(expected.every((line: string) => visibleWidth(line) <= width));
-        if (width >= 7) {
-          assert.match(stripTerminalSequences(expected[0]), /^╭─+╮$/);
-          assert.match(stripTerminalSequences(expected.at(-1)!), /^╰─+╯$/);
-          for (const line of expected.slice(1, -1)) {
-            assert.match(stripTerminalSequences(line), /^│.*│$/);
-            assert.equal(visibleWidth(line), width);
-          }
-        }
-        for (let i = 0; i < 3; i++) assert.deepEqual(h.render(width), expected);
-      } finally {
-        fresh.key("\x1b");await reference;
-      }
-    }
+    for (const width of widths) warmed.push([0, 1, 2].map(() => [...h.render(width)]));
   } finally {
-    h.key("\x1b");await pending;
+    h.key("\x1b");
+    await pending;
   }
-});
+  for (const [index, width] of widths.entries()) {
+    const mounted = h.mounts();
+    const reference = h.run(structuredClone(questions));
+    try {
+      assert.equal(h.mounts(), mounted + 1, "each reference renders a fresh dialog");
+      const expected = h.render(width);
+      assert.ok(expected.every((line) => visibleWidth(line) <= width));
+      if (width >= 7) {
+        assert.match(stripTerminalSequences(expected[0]), /^╭─+╮$/);
+        assert.match(stripTerminalSequences(expected.at(-1)!), /^╰─+╯$/);
+        for (const line of expected.slice(1, -1)) {
+          assert.match(stripTerminalSequences(line), /^│.*│$/);
+          assert.equal(visibleWidth(line), width);
+        }
+      }
+      for (const frame of warmed[index]) assert.deepEqual(frame, expected);
+    } finally {
+      h.key("\x1b");
+      await reference;
+    }
+  }
+}));

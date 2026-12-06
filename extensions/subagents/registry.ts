@@ -428,7 +428,7 @@ export class SubagentRegistry {
       this.options.admission.launch(entry.spec);
       const invocation = this.options.invocation?.(entry.spec) ?? piInvocation(entry.spec, Boolean(entry.connectorBridge?.tools.length));
       entry.supervised = 'command' in invocation && invocation.supervised;
-      entry.process = 'command' in invocation ? spawn(invocation.command, invocation.args, {cwd: entry.spec.cwd, env: childEnv(invocation.env ?? process.env, {PI_SUBAGENT_TIMEOUT_MS: String(Math.max(10, entry.deadlineAt - Date.now()))}), detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', entry.connectorBridge ? 'pipe' : 'ignore']}) : invocation;
+      entry.process = 'command' in invocation ? spawn(invocation.command, invocation.args, {cwd: entry.spec.cwd, env: childEnv(invocation.env ?? process.env, {PI_SUBAGENT_TIMEOUT_MS: String(Math.min(TIMEOUT_BOUNDS.maximum, Math.max(TIMEOUT_BOUNDS.minimum, entry.deadlineAt - Date.now())))}), detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', entry.connectorBridge ? 'pipe' : 'ignore']}) : invocation;
       entry.process.stdout?.setEncoding('utf8');
       entry.process.stderr?.setEncoding('utf8');
       entry.process.stdout?.on('data', chunk => {

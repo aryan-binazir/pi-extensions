@@ -73,7 +73,7 @@ export function attachConnectorBridge(stream: Duplex, bridge: ConnectorBridge, s
         if (!callSignal.aborted) peer.send(response);
       } catch (error) {
         if (!callSignal.aborted) {
-          try { peer.send({type: 'result', id: message.id, error: error instanceof Error ? error.message : 'Connector execution failed'}); }
+          try { peer.send({type: 'result', id: message.id, error: error instanceof Error ? error.message.slice(0, CONNECTOR_FRAME_LIMIT / 8) : 'Connector execution failed'}); }
           catch { peer.close(new Error('Connector bridge response failed')); }
         }
       } finally { requests.delete(message.id!); executing.delete(message.id!); }

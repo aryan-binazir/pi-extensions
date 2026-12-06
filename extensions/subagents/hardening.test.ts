@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { SubagentRegistry } from './registry.ts';
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
+import { attachConnectorBridge, CONNECTOR_FRAME_LIMIT } from './connector-bridge.ts';
 
 test('a long-running task remains retained when it finishes after many shorter tasks', async () => {
   const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: spec => {
@@ -168,6 +169,34 @@ test('an oversized image record does not kill a child that subsequently complete
     assert.equal(result.output, 'Image inspected');
     assert.equal(result.droppedRecords, 1);
   } finally { await registry.shutdown(); }
+});
+
+test('an oversized connector error is bounded instead of closing the bridge for concurrent calls', async () => {
+  const fromChild = new PassThrough(), toChild = new PassThrough();
+  const controller = new AbortController();
+  const detach = attachConnectorBridge(Duplex.from({readable: fromChild, writable: toChild}), {tools: [{name: 'fixture'} as any], execute: async (_name, args: any) => {
+    if (args.fail) throw new Error('e'.repeat(2 * CONNECTOR_FRAME_LIMIT));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return {content: [{type: 'text', text: 'ok'}]} as any;
+  }}, controller.signal);
+  const results = new Map<number, any>();
+  let buffer = '';
+  toChild.setEncoding('utf8');
+  toChild.on('data', (chunk: string) => {
+    for (buffer += chunk; buffer.includes('\n'); buffer = buffer.slice(buffer.indexOf('\n') + 1)) {
+      const line = buffer.slice(0, buffer.indexOf('\n'));
+      assert.ok(Buffer.byteLength(line) <= CONNECTOR_FRAME_LIMIT);
+      const message = JSON.parse(line);
+      if (message.type === 'result') results.set(message.id, message);
+    }
+  });
+  try {
+    fromChild.write(JSON.stringify({type: 'call', id: 1, name: 'fixture', args: {fail: true}}) + '\n');
+    fromChild.write(JSON.stringify({type: 'call', id: 2, name: 'fixture', args: {}}) + '\n');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.match(results.get(1)?.error ?? '', /^e+/);
+    assert.deepEqual(results.get(2)?.result, {content: [{type: 'text', text: 'ok'}]});
+  } finally { detach(); }
 });
 
 test('four consecutive identical failing calls return control instead of retrying forever', async () => {

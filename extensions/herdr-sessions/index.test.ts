@@ -97,6 +97,14 @@ test('an entry is never written through something left in its way',async t=>{
  assert.equal(existsSync(open.entry),true);
 });
 
+test('an entry is readable by its own user whatever the umask',async t=>{
+ const at=harness(t);
+ const was=process.umask(0o477);
+ try{await at.fire('session_start',at.session('s1','/agent/sessions/a/2026_s1.jsonl'));}finally{process.umask(was);}
+ assert.equal(statSync(at.entry).mode&0o777,0o600);
+ assert.equal(at.read().sessionId,'s1');
+});
+
 test('nothing in a linked folder is removed for an entry that was never written',async t=>{
  const at=harness(t,{temp:()=>'fixed'});
  const elsewhere=join(at.dir,'elsewhere');
@@ -108,18 +116,20 @@ test('nothing in a linked folder is removed for an entry that was never written'
  assert.equal(readFileSync(theirs,'utf8'),'theirs');
 });
 
-test('a key on the command line is never written',()=>{
- // Which word is the key depends on how Pi reads the words before it, so none of them is kept.
- const keyed=['pi','--api-key','<redacted>'];
+const keyed=['pi','--api-key','<redacted>'];
+
+test('a key on the command line is never written, nor any word beside it',()=>{
  assert.deepEqual(commandLine(['--api-key','sk-1','--model','x','hi']),keyed);
  assert.deepEqual(commandLine(['--model','x','--api-key=sk-2']),keyed);
  assert.deepEqual(commandLine(['--name','--api-key','--api-key','sk-3']),keyed);
  assert.deepEqual(commandLine(['--api-key']),keyed);
- // Pi takes `--` as a value too, so words after one are not known to be past the options.
+ assert.deepEqual(commandLine([]),['pi']);
+});
+
+test('a key after `--` is still a key, since Pi takes `--` as an option value too',()=>{
  assert.deepEqual(commandLine(['--name','--','--api-key','sk-4']),keyed);
  assert.deepEqual(commandLine(['--agent-dir','--','--api-key=sk-5']),keyed);
  assert.deepEqual(commandLine(['--model','x','--','say --no-api-key']),['pi','--model','x','--','say --no-api-key']);
- assert.deepEqual(commandLine([]),['pi']);
 });
 
 test('a process start is told as the readers tell it, and not at all for a process that is gone',()=>{

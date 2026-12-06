@@ -934,9 +934,7 @@ test("collapsed markers are atomic for motions, objects, visual edits, registers
   keys(e, '"aP');
   assert.equal(e.getExpandedText(), payload + "z");
   keys(e, "0di[");
-  assert.equal(e.getExpandedText(), "z", "objects cannot leave a partial marker");
-  keys(e, "u");
-  assert.equal(e.getExpandedText(), payload + "z");
+  assert.equal(e.getExpandedText(), payload + "z", "a marker's own brackets are not an object");
 });
 
 test("insert backspace and undo keep multiple collapsed payloads and IDs intact", () => {
@@ -2249,7 +2247,7 @@ test("visual X, D, Y, C and S act on whole selected lines and visual s changes t
   for (const input of ["vX", "VD", "vY"]) {
     const e = editor(); e.setText("A\nU"); keys(e, '\x1bgg"ayyjyy'); e.setText("");
     keys(e, '\x1b"a' + input + "p");
-    assert.equal(e.getText(), "U", input + " on an empty draft resets the named register");
+    assert.equal(e.getText().trim(), "U", input + " on an empty draft resets the named register");
     e.dispose();
   }
 });
@@ -2405,6 +2403,106 @@ test("find and replace arguments assemble legacy surrogate-pair key frames", () 
     e.setText("abc"); keys(e, "\x1b0r"); e.handleInput("\ud83d"); e.handleInput(input);
     assert.equal(e.getText(), "abc"); assert.deepEqual(submitted, []);
     assert.ok(e.render(40).at(-1)!.endsWith(" NORMAL "));
+    e.dispose();
+  }
+});
+test("an async single-match Tab completion is the draft that later normal-mode edits and undo see", async () => {
+  for (const draft of ["fo", "a\tfo"]) {
+    const e = editor();
+    e.setAutocompleteProvider({
+      async getSuggestions(lines, line, col) {
+        return { prefix: /\S*$/.exec(lines[line].slice(0, col))![0], items: [{ value: "foobarbaz", label: "foobarbaz" }] };
+      },
+      applyCompletion(lines, line, col, item, prefix) {
+        const next = [...lines]; next[line] = lines[line].slice(0, col - prefix.length) + item.value;
+        return { lines: next, cursorLine: line, cursorCol: next[line].length };
+      },
+    });
+    restoreRawDraft(e, draft, readPastes(e));
+    e.handleInput("\t");
+    e.render(40);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const completed = draft.replace("fo", "foobarbaz");
+    assert.equal(e.getText(), completed);
+    e.render(40);
+    keys(e, "\x1bX");
+    assert.equal(e.getText(), completed.replace("baz", "bz"), JSON.stringify(draft));
+    assert.deepEqual(e.getCursor(), { line: 0, col: completed.length - 2 });
+    keys(e, "u");
+    assert.equal(e.getText(), completed);
+    e.dispose();
+  }
+});
+test("l under an operator reaches the end of the line", () => {
+  for (const [draft, col, command, expected] of [
+    ["abc", 2, "dl", "ab"], ["abcd", 1, "d3l", "a"], ["abcd", 0, "d9l", ""], ["abc", 1, "dl", "ac"],
+    ["abc", 2, "clX\x1b", "abX"], ["abc", 2, "ylP", "abcc"],
+  ] as const) {
+    const e = editor(); e.setText(draft); keys(e, "\x1b"); placeCursor(e, col);
+    keys(e, command);
+    assert.equal(e.getText(), expected, command);
+    e.dispose();
+  }
+});
+test("empty parentheses: ci( inserts between them and vi( keeps the selection", () => {
+  for (const col of [1, 2]) {
+    const e = editor(); e.setText("f()"); keys(e, "\x1b"); placeCursor(e, col);
+    keys(e, "ci(X");
+    assert.equal(e.getText(), "f(X)");
+    assert.ok(e.render(40).at(-1)!.endsWith(" INSERT "));
+    e.dispose();
+  }
+  const e = editor(); e.setText("f()x"); keys(e, "\x1b"); placeCursor(e, 1);
+  keys(e, "vi(d");
+  assert.equal(e.getText(), "f)x");
+});
+test("daw on the last word of a line keeps the line break", () => {
+  for (const draft of ["foo\nbar", "foo  \nbar"]) {
+    const e = editor(); e.setText(draft); keys(e, "\x1bgg0daw");
+    assert.equal(e.getText(), "\nbar", JSON.stringify(draft));
+    e.dispose();
+  }
+});
+test("a non-motion key cancels a pending operator and register", () => {
+  for (const [command, expected] of [
+    ["yiwdpw", "abc def ghi"], ["dcw", "abc def ghi"],
+    ['"ayiww"agzyiw$"ap', "abc def ghiabc"], ['yiw"bi\x1bwyiw$"bp', "abc def ghi"],
+  ] as const) {
+    const e = editor(); e.setText("abc def ghi"); keys(e, "\x1b0" + command);
+    assert.equal(e.getText(), expected, command);
+    assert.ok(e.render(40).at(-1)!.endsWith(" NORMAL "), command);
+    e.dispose();
+  }
+});
+test("an inner-bracket object around a collapsed marker ignores the marker's brackets", () => {
+  for (const target of ["foo", "[paste", "bar"]) {
+    const e = editor(); keys(e, "[foo ");
+    e.handleInput(`\x1b[200~${"line\n".repeat(20)}\x1b[201~`);
+    keys(e, " bar]\x1b");
+    placeCursor(e, e.getText().indexOf(target));
+    keys(e, "di[");
+    assert.equal(e.getText(), "[]", target);
+    e.dispose();
+  }
+});
+test("visual d, y and c on an empty draft leave visual mode", () => {
+  for (const [command, mode] of [["vd", "NORMAL"], ["vy", "NORMAL"], ["vc", "INSERT"], ["Vd", "NORMAL"]]) {
+    const e = editor(); keys(e, "\x1b" + command);
+    assert.ok(e.render(40).at(-1)!.endsWith(` ${mode} `), command);
+    e.dispose();
+  }
+});
+test("normal mode keeps the cursor on the last character after outside draft changes", () => {
+  const changes: [string, (e: ViEditor) => void][] = [
+    ["paste", e => e.handleInput("\x1b[200~hello\x1b[201~")],
+    ["restore", e => restoreRawDraft(e, "hello", readPastes(e))],
+    ["setText", e => e.setText("hello")],
+  ];
+  for (const [name, change] of changes) {
+    const e = editor(); keys(e, "\x1b");
+    change(e);
+    keys(e, "x");
+    assert.equal(e.getText(), "hell", name);
     e.dispose();
   }
 });

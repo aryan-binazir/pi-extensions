@@ -1,5 +1,4 @@
 import type { Editor, TUI } from "@earendil-works/pi-tui";
-export const invalidateTextCache = Symbol.for("pi-interactive:vi-text-cache");
 
 export function setCursorPosition(editor: Editor, line: number, col: number): void {
   const internal = editor as unknown as {
@@ -43,12 +42,10 @@ export function retainRawText(editor: Editor, text: string): void {
     state: {
       lines: string[];
     };
-    [invalidateTextCache]?: () => void;
   };
   if (!Array.isArray(internal.state?.lines))
     throw new Error("Unsupported Pi editor text layout (tested with Pi 0.85.1 and 0.99.1)");
   internal.state.lines = text.split("\n");
-  internal[invalidateTextCache]?.();
 }
 
 export const NEEDS_PROJECTION = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;

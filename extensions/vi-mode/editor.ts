@@ -18,7 +18,7 @@ import {
   clampOffset,
   openTranscriptSearch,
   readPastes, writePastes, pasteMarkers, expandPastes, collapsePaste,
-  type PasteState, markViEditor, invalidateTextCache, NEEDS_PROJECTION,
+  type PasteState, markViEditor, NEEDS_PROJECTION,
 } from "./adapter.ts";
 let graphemes: Intl.Segmenter | undefined;
 function segmenter(): Intl.Segmenter {
@@ -136,6 +136,7 @@ class ViMode {
     cols: number;
   } | undefined;
   private draft: string | undefined;
+  private draftLines: string[] | undefined;
   private handlingBaseInput = false;
 
   private readonly tui: TUI;
@@ -168,7 +169,6 @@ class ViMode {
       if (!this.disposed) this.tui.requestRender();
     };
     internal.renderBottomBorder = this.renderBottomBorder.bind(this);
-    Object.defineProperty(editor, invalidateTextCache, { value: this[invalidateTextCache].bind(this) });
     markViEditor(editor);
     this.previousHardwareCursor = this.tui.getShowHardwareCursor();
     this.tui.setShowHardwareCursor(true);
@@ -191,11 +191,12 @@ class ViMode {
     if (this.insertion && this.insertion.text !== this.text()) this.checkpoint(this.insertion);
   }
   private text(): string {
+    const { lines } = (this.editor as unknown as { state: { lines: string[] } }).state;
+    if (lines !== this.draftLines) {
+      this.draftLines = lines;
+      this.draft = undefined;
+    }
     return (this.draft ??= this.base.getText());
-  }
-  [invalidateTextCache](): void {
-    this.draft = undefined;
-    this.visualLayout = undefined;
   }
   private scan(): { project: boolean; segment: boolean } {
     const text = this.text();
@@ -546,7 +547,7 @@ class ViMode {
       if (key === "h") p = Math.max(this.lineStart(p), this.previous(p));
       else if (key === "l")
         p = Math.min(
-          Math.max(this.lineStart(p), this.previous(this.lineEnd(p))),
+          this.op ? this.lineEnd(p) : Math.max(this.lineStart(p), this.previous(this.lineEnd(p))),
           this.next(p),
         );
       else if (key === "0") return this.lineStart(p);
@@ -716,13 +717,11 @@ class ViMode {
     if (line && op === "d" && a === b && a > 0 && text[a - 1] === "\n") a--;
     if (a >= b) {
       if (op === "c" && insertOnEmpty) {
+        this.move(a);
         this.insertion = this.snapshot();
         this.mode = "insert";
-        this.cursorShape();
-      } else if (op[0] === "g") {
-        this.mode = "normal";
-        this.cursorShape();
-      }
+      } else this.mode = "normal";
+      this.cursorShape();
       this.cancel();
       return;
     }
@@ -826,7 +825,7 @@ class ViMode {
       while (a > 0 && kindAt(this.previous(a)) === kind) a = this.previous(a);
       while (b < t.length && kindAt(b) === kind) b = this.next(b);
       if (around)
-        while (b < t.length && this.wordClass(b, t) === 0) b = this.next(b);
+        while (b < t.length && t[b] !== "\n" && this.wordClass(b, t) === 0) b = this.next(b);
       return [a, b];
     }
     if (key === "b") key = "(";
@@ -845,8 +844,9 @@ class ViMode {
     } else {
       const openCode = open.charCodeAt(0),
         closeCode = close.charCodeAt(0);
+      const marker = this.markers().find(m => m.index <= p && p < m.index + m[0].length);
       let depth = 0;
-      for (let i = p; i >= 0; i--) {
+      for (let i = marker ? marker.index - 1 : p; i >= 0; i--) {
         const code = t.charCodeAt(i);
         if (code === closeCode && i !== p) depth++;
         if (code === openCode) {
@@ -953,6 +953,10 @@ class ViMode {
       this.baseInput(data);
       return;
     }
+    if (this.mode === "normal") {
+      const p = this.pos(), clamped = this.onGrapheme(p);
+      if (clamped !== p) this.move(clamped);
+    }
     if (this.discardArgument) {
       this.discardArgument = false;
       return;
@@ -1019,8 +1023,8 @@ class ViMode {
     if (this.prefix === "i" || this.prefix === "a") {
       const r = this.object(data, this.prefix === "a");
       if (r) {
-        if (this.op) this.apply(this.op, ...r);
-        else {
+        if (this.op) this.apply(this.op, ...r, false, true);
+        else if (r[0] < r[1]) {
           this.move(r[0]);
           this.anchor = this.pos();
           this.move(Math.max(r[0], r[1] - 1));
@@ -1030,7 +1034,7 @@ class ViMode {
       return;
     }
     if (this.prefix === "g" && data !== "g" && data !== "e" && data !== "E") {
-      this.resetPending();
+      this.cancel();
       return;
     }
     if ("fFtT".includes(data) || (data === "r" && !this.op && this.mode === "normal")) {
@@ -1064,6 +1068,7 @@ class ViMode {
         data === "x" ? "d" : data,
         ...this.range(),
         this.mode === "line",
+        data === "c",
       );
       this.cursorShape();
       return;
@@ -1098,6 +1103,7 @@ class ViMode {
     }
     if ("dcy".includes(data)) {
       if (this.op === data) this.lines(data, n * this.opCount);
+      else if (this.op) this.cancel();
       else {
         this.op = data;
         this.opCount = n;
@@ -1216,11 +1222,16 @@ class ViMode {
       this.apply(op, this.pos(), this.countedLineEnd(n), false, op === "c");
       return;
     }
+    if (this.op) {
+      this.cancel();
+      return;
+    }
     if (data === "p" || data === "P") {
       this.put(data, n);
       return;
     }
     if ("iaIAoO".includes(data)) {
+      this.cancel();
       if (data === "a")
         this.move(Math.min(this.lineEnd(), this.next(this.pos())));
       if (data === "I") this.move(this.lineTarget(this.editor.getCursor().line + 1));
@@ -1236,7 +1247,7 @@ class ViMode {
       this.cursorShape();
       return;
     }
-    this.op = "";
+    this.cancel();
   }
   private cursorShape(): void {
     this.tui.terminal.write(

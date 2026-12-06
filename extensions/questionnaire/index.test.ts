@@ -588,6 +588,24 @@ test("the Submit tab does not accept a partially answered questionnaire", () => 
   assert.equal((await result).details.cancelled, true);
 }));
 
+test("the Submit tab scrolls with up and down when the summary exceeds the viewport", () => withQuestionnaire({}, async (h) => {
+  const questions = Array.from({ length: 12 }, (_, i) => question(`q${i}`));
+  const result = h.run(questions);
+  for (let i = 0; i < questions.length; i++) h.key("\r");
+  const review = () => h.render(80).join("\n");
+  assert.match(review(), /Enter to submit all answers/);
+  assert.doesNotMatch(review(), /q0: Yes/);
+  for (let i = 0; i < 30; i++) h.key("\x1b[A");
+  assert.match(review(), /q0: Yes/);
+  assert.doesNotMatch(review(), /Enter to submit all answers/);
+  h.key("\x1b[B");
+  assert.match(review(), /q1: Yes/);
+  for (let i = 0; i < 30; i++) h.key("\x1b[B");
+  assert.match(review(), /Enter to submit all answers/);
+  h.key("\r");
+  assert.equal((await result).details.answers.length, questions.length);
+}));
+
 test("the model receives the answers as JSON text", () => withQuestionnaire({}, async (h) => {
   const result = h.run([question("a")]);
   h.key("\r");

@@ -72,7 +72,9 @@ test('Railway commands that can reach data are reviewed, and unrelated ones are 
     "curl -s https://backboard.railway.app/graphql/v2 -d '{\"query\":\"{ me { id } }\"}'",
     "psql postgresql://u:p@roundhouse.proxy.rlwy.net:5432/railway -c 'select 1'", 'redis-cli -h redis.railway.internal ping',
     'sudo railway connect', 'doas railway connect', 'doas bash -c "railway variables"', 'eval railway connect',
-    'eval "railway connect postgres"', "eval -- 'railway run psql'"]) {
+    'eval "railway connect postgres"', "eval -- 'railway run psql'", 'timeout 5s railway connect', 'timeout 1.5m railway connect',
+    'env -u FOO railway connect', 'env --unset=FOO railway connect', "bash -l -c 'railway connect'", "bash -c 'railway connect' _",
+    'npx -p @railway/cli railway connect']) {
     assert.equal(decide(script), 'prompt', script);
   }
   for (const script of ['railway status', 'railway whoami', 'railway logs', 'railway --help', 'railway login', './eval railway connect',

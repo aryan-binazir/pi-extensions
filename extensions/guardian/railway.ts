@@ -39,7 +39,7 @@ function unwrap(command: readonly string[]): string[] {
     if (!WRAPPERS.has(program)) return words;
     let index = 1;
     // Wrapper options and their values cannot be told apart reliably, so skip flags and any numeric argument.
-    while (index < words.length && (isFlag(words[index]) || /^\d+(\.\d+)?$/.test(words[index]))) index++;
+    while (index < words.length && (isFlag(words[index]) || /^\d+(\.\d+)?[smhd]?$/.test(words[index]))) index++;
     words = words.slice(index);
   }
   return words;
@@ -54,7 +54,10 @@ function railwayOperands(command: readonly string[]): string[] | undefined {
   const operands = words.slice(1).filter(word => !isFlag(word));
   // `npm`, `pnpm`, `yarn` and `bun` reach the CLI through a runner subcommand such as `dlx` or `exec`.
   const runnerIndex = operands.findIndex(word => RAILWAY_PACKAGES.has(packageName(word)));
-  return runnerIndex === -1 ? undefined : operands.slice(runnerIndex + 1);
+  if (runnerIndex === -1) return undefined;
+  // `npx -p @railway/cli railway …` installs the package, then names its binary.
+  const rest = operands.slice(runnerIndex + 1);
+  return RAILWAY_PROGRAMS.has(basename(rest[0] ?? '')) ? rest.slice(1) : rest;
 }
 
 /** Whether a command, or a rule prefix, invokes the Railway CLI, directly or through a package runner. */

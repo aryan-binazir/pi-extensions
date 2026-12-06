@@ -6,7 +6,8 @@ import { invocations } from './shell.ts';
 import type { ToolCall } from './types.ts';
 
 const switchesFile = `${sep}personal-settings${sep}hooks.yaml`;
-const switchesName = /hooks\.yaml|personal-settings/i;
+// A NUL is an undecodable $'...' escape, which stands for one unknown character.
+const switchesName = new RegExp(['hooks.yaml', 'personal-settings'].map(name => [...name].map(char => `[${char}\\0]`).join('')).join('|'), 'i');
 const substitution = /`|\$\(|[<>]\(/;
 const proseOptions: Record<string, string[]> = { git: ['-m', '--message'], gh: ['-b', '--body', '-t', '--title'] };
 const readOnlyCommands = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'stat', 'readlink', 'realpath', 'grep', 'cd', 'pwd', 'echo', 'true']);
@@ -45,9 +46,8 @@ function isProse(name: string, args: readonly string[], i: number): boolean {
 
 function mentionsSwitches(command: string): boolean {
   if (substitution.test(command) && switchesName.test(command.replace(/['"\\]/g, ''))) return true;
-  const mentions = (word: string) => switchesName.test(word) || word.includes('\0');
   return invocations(command).some(({ assignments, name, args }) =>
-    [...assignments, name].some(mentions) || args.some((arg, i) => mentions(arg) && !isProse(name, args, i)));
+    [...assignments, name].some(word => switchesName.test(word)) || args.some((arg, i) => switchesName.test(arg) && !isProse(name, args, i)));
 }
 
 function onlyReadsOrCommits(command: string): boolean {

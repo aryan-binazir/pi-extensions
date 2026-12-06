@@ -74,7 +74,7 @@ test('Bash may read and commit the switches but cannot change them', async () =>
       'grep -n true personal-settings/hooks.yaml', 'rg -n draft personal-settings/hooks.yaml', 'rg --pretty draft personal-settings/hooks.yaml',
       'git add personal-settings/hooks.yaml && git commit -m "Enable rg advice in personal-settings/hooks.yaml"',
       'git -C repo --no-pager log -p personal-settings/hooks.yaml', 'ls personal-settings', 'echo hooks', 'npm run check',
-      'git -C repo tag -a v1 -m "Enable hooks in personal-settings/hooks.yaml"',
+      'git -C repo tag -a v1 -m "Enable hooks in personal-settings/hooks.yaml"', "printf $'\\u2713 hooks\\x2eyml\\n'",
       'gh pr create --draft --title "Enable a hook" --body "Switches it on in personal-settings/hooks.yaml."',
     ]) assert.equal(await call('bash', { command }), undefined, command);
     for (const command of [
@@ -91,7 +91,7 @@ test('Bash may read and commit the switches but cannot change them', async () =>
       'bash -c "cp /tmp/x personal-settings/hooks.yaml"', 'git restore -m personal-settings/hooks.yaml',
       'git checkout -m personal-settings/hooks.yaml', 'rm Personal-Settings/Hooks.YAML', "printf 'hooks: {}\\n' > Personal-Settings/Hooks.YAML",
       "rm $'\\x70'ersonal-settings/$'\\x68'ooks.yaml", "sed -i 's/true/false/' $'\\x70'ersonal-settings/$'\\x68'ooks.yaml",
-      "printf 'hooks: {}\\n' > $'\\x70'ersonal-settings/$'\\x68'ooks.yaml",
+      "printf 'hooks: {}\\n' > $'\\x70'ersonal-settings/$'\\x68'ooks.yaml", "rm $'\\u0070\\145'rsonal-settings/hooks.yaml",
     ]) blocked(await call('bash', { command }), /cannot change .*through Bash/, command);
   });
 });

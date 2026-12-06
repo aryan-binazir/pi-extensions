@@ -57,6 +57,10 @@ test('output beyond the cap keeps its head and tail', async () => {
   assert.ok(run.stdout.length < 4_200);
 });
 
+test('output within the cap keeps a multi-byte character that spans the head and tail', async () => {
+  assert.equal((await runBounded('printf', ['aaaaé'], { cwd: tmpdir(), timeoutMs: 2000, maxBytes: 10 })).stdout, 'aaaaé');
+});
+
 test('timeouts and cancellation kill the whole process group', async t => {
   const pidFile = `${tmpdir()}/guardian-grandchild-${process.pid}-${Date.now()}`;
   t.after(() => rmSync(pidFile, { force: true }));

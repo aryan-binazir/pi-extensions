@@ -72,6 +72,16 @@ test('unknown tools and invalid arguments are reported back to the reviewer', as
   ]);
 });
 
+test('a tool call after the last tool round is not executed', async () => {
+  const call = reply([{ type: 'toolCall', id: 't', name: 'exec_command', arguments: { cmd: 'true' } }]);
+  const { contexts, complete } = scripted(...Array.from({ length: 13 }, () => call));
+  let commands = 0;
+  const outcome = await runReviewerTurn(baseTurn(complete, { runCommand: async () => { commands++; return 'exit code: 0'; } }));
+  assert.deepEqual(outcome, { type: 'error', error: { type: 'session', message: 'guardian review exceeded 12 tool rounds', transient: false } });
+  assert.equal(contexts.length, 13);
+  assert.equal(commands, 12);
+});
+
 test('provider errors become session errors classified for retry', async () => {
   for (const [errorMessage, transient] of [['503 Service Unavailable', true], ['400 invalid request', false]] as const) {
     const { complete } = scripted(reply([], { stopReason: 'error', errorMessage }));

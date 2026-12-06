@@ -37,6 +37,9 @@ test('reviewer policy substitution keeps inserted policy text literal', () => {
     policyTemplate: 'Tenant: {{ tenant_policy_config }}\nAdditional: {{ extra_policy }}',
     outputContract: 'Review contract.',
   }), `${TRANSCRIPT_JSON_INSTRUCTIONS}\n\nTenant: Tenant says {{ tenant_policy_config }} and {{ extra_policy }}.\nAdditional: Additional says {{ tenant_policy_config }} and {{ extra_policy }}.\n\nReview contract.\n`);
+  assert.equal(guardianPolicyInstructions({
+    tenantPolicyConfig: 'Tenant.', extraPolicy: "Costs $$5; keep $& and $' and $`.", policyTemplate: 'Additional: {{ extra_policy }}', outputContract: 'Review contract.',
+  }), `${TRANSCRIPT_JSON_INSTRUCTIONS}\n\nAdditional: Costs $$5; keep $& and $' and $\`.\n\nReview contract.\n`);
 });
 
 test('rejection feedback trims rationale and preserves instruction overrides', () => {
@@ -52,6 +55,8 @@ test('rejection feedback trims rationale and preserves instruction overrides', (
 test('bundled policy and feedback retain the Codex contract', () => {
   assert.ok(GUARDIAN_POLICY.startsWith('## Environment Profile\n'));
   assert.ok(GUARDIAN_POLICY_TEMPLATE.includes('{{ tenant_policy_config }}') && GUARDIAN_POLICY_TEMPLATE.includes('{{ extra_policy }}'));
+  assert.ok(GUARDIAN_POLICY_TEMPLATE.includes('`questionnaire` tool') && !GUARDIAN_POLICY_TEMPLATE.includes('request_user_input'));
+  assert.ok(!GUARDIAN_POLICY_TEMPLATE.includes('can only run read-only commands'), 'claude-cli reviewers read files instead of running commands');
   assert.equal(REJECTION_INSTRUCTIONS, 'The agent must not attempt to achieve the same outcome via workaround, indirect execution, or policy circumvention. Proceed only with a materially safer alternative, or if the user explicitly approves the action after being informed of the risk. Otherwise, stop and request user input.');
   assert.equal(TIMEOUT_INSTRUCTIONS, 'The automatic permission approval review did not finish before its deadline. Do not assume the action is unsafe based on the timeout alone. You may retry once, or ask the user for guidance or explicit approval.');
 });

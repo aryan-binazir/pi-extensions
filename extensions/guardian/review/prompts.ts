@@ -29,7 +29,7 @@ export interface GuardianPolicyInstructionsInput {
 export function guardianPolicyInstructions(input: GuardianPolicyInstructionsInput): string {
   // Substitute only template text, leaving placeholder-like text in either policy literal.
   const prompt = input.policyTemplate.trimEnd().split(TENANT_POLICY_CONFIG_PLACEHOLDER)
-    .map(part => part.replaceAll(EXTRA_POLICY_PLACEHOLDER, input.extraPolicy.trim()))
+    .map(part => part.replaceAll(EXTRA_POLICY_PLACEHOLDER, () => input.extraPolicy.trim()))
     .join(input.tenantPolicyConfig.trim());
   const instructions = `${prompt}\n\n${input.outputContract}\n`;
   return `${TRANSCRIPT_JSON_INSTRUCTIONS}\n\n${instructions}`;

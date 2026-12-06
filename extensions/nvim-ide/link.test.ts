@@ -19,6 +19,8 @@ async function submittedMentions(link: IdeLink) {
 }
 
 const lockFile = (overrides: Record<string, unknown> = {}) => JSON.stringify({ pid: 1, transport: 'ws', workspaceFolders: ['/w'], ideName: 'Neovim', authToken: token, ...overrides });
+// macOS can deliver a file's creation to a watch started just after it, which would wake the link mid-test.
+const settled = () => delay(300);
 
 test('lock files: parse, skip dead pids and junk, choose by workspace then env', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
@@ -174,6 +176,7 @@ test('initialize failures keep the ordinary reconnect backoff', async () => {
   const link = new IdeLink({ cwd: '/w', lockDir: dir, retryMs: 700, alive: () => true });
   try {
     await writeFile(join(dir, `${port}.lock`), lockFile());
+    await settled();
     link.start();
     await until(() => connections === 1);
     await new Promise(resolve => setTimeout(resolve, 350));
@@ -963,6 +966,7 @@ test('refused handshakes double retry delays up to five minutes', async t => {
   };
   try {
     await writeFile(join(dir, `${port}.lock`), lockFile());
+    await settled();
     t.mock.timers.enable({ apis: ['setTimeout'] });
     link.start();
     await failed(1);

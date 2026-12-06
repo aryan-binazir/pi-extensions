@@ -147,6 +147,7 @@ class ViMode {
       keybindings?: { matches(data: string, id: string): boolean; getResolvedBindings(): Record<string, unknown> };
       renderTopBorder(width: number, hidden: number): string;
       renderBottomBorder(width: number, hidden: number): string;
+      tryTriggerAutocomplete?(explicitTab?: boolean): void;
     };
     this.tui = internal.tui;
     this.base = {
@@ -169,6 +170,9 @@ class ViMode {
       if (!this.disposed) this.tui.requestRender();
     };
     internal.renderBottomBorder = this.renderBottomBorder.bind(this);
+    const tryTriggerAutocomplete = internal.tryTriggerAutocomplete?.bind(editor);
+    if (tryTriggerAutocomplete)
+      internal.tryTriggerAutocomplete = explicitTab => { if (this.mode === "insert") tryTriggerAutocomplete(explicitTab); };
     markViEditor(editor);
     this.previousHardwareCursor = this.tui.getShowHardwareCursor();
     this.tui.setShowHardwareCursor(true);

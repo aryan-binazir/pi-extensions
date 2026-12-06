@@ -70,7 +70,7 @@ export function startPromotion(port: SessionPort, ui: PromotionUI): Promotion | 
     takeQueue() {
       const texts = (messages: Message[]) => messages.filter(isUser).filter(message => !delivered || message !== selected).map(message => textParts(message).join(''));
       const result = { steering: texts(held.steer), followUp: texts(held.followUp) };
-      restored = true;
+      cancelled = restored = true;
       release();
       if (current()) ui.notify('Escape Continue: held queued text returned to Pi; normal dequeue/abort attachment handling applies.', 'info');
       return result;

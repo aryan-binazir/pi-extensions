@@ -90,9 +90,7 @@ function wireSession(session: AgentSession, layout: QueueLayout, state: Adapter)
       return abort();
     };
     session.clearQueue = () => {
-      const pending = state.active.get(session.sessionManager)?.pending;
-      pending?.cancel(false);
-      const held = pending?.takeQueue();
+      const held = state.active.get(session.sessionManager)?.pending?.takeQueue();
       const queued = clear();
       return held ? { steering: [...held.steering, ...queued.steering], followUp: [...held.followUp, ...queued.followUp] } : queued;
     };

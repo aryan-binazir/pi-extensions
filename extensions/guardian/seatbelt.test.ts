@@ -14,6 +14,8 @@ import {
 
 const darwin = { skip: process.platform !== 'darwin' && 'Seatbelt is macOS-only' };
 const isolatedWorkspace: SandboxPolicy = { mode: 'workspace-write', networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+const setuidPs = process.platform !== 'darwin' ? 'Seatbelt is macOS-only'
+  : spawnSync(MACOS_PATH_TO_SEATBELT_EXECUTABLE, ['-p', '(version 1)(allow default)', '/bin/ps']).status !== 0 && 'this macOS refuses setuid ps under any sandbox';
 
 function tempDir(t: test.TestContext, parent = tmpdir()): string {
   const dir = mkdtempSync(join(parent, 'guardian-seatbelt-'));
@@ -77,7 +79,7 @@ test('process information stays scoped to the same sandbox', () => {
   assert.ok(!policy.includes('(sysctl-name "kern.proc.all")'));
 });
 
-test('ps can inspect its shell and a child inside the same sandbox', darwin, t => {
+test('ps can inspect its shell and a child inside the same sandbox', { skip: setuidPs }, t => {
   const cwd = tempDir(t);
   const script = '/bin/ps -p "$$" -o pid=,comm= || exit; /bin/sleep 5 & child=$!; /bin/ps -p "$child" -o pid=,comm=; result=$?; kill "$child"; wait "$child" 2>/dev/null; exit "$result"';
   const result = run(createSeatbeltCommandArgs(['/bin/sh', '-c', script], isolatedWorkspace, cwd), cwd);

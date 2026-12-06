@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ const noTmux = spawnSync('tmux', ['-V']).status === 0 ? false : 'tmux is not ins
 const deck = { title: 'Deck', url: 'https://claude.ai/artifact/6NpfWe2dnXZorqLXk5wV7Z', updatedAt: '2026-10-17T21:42:45Z' };
 
 async function setup(t: TestContext, scenario: Record<string, unknown> = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'pi-claude-artifacts-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pi-claude-artifacts-')));
   const bin = join(root, 'bin'), cwd = join(root, 'project');
   await mkdir(bin); await mkdir(cwd);
   await writeFile(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${fakeClaude}" "$@"\n`); await chmod(join(bin, 'claude'), 0o755);

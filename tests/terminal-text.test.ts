@@ -44,6 +44,9 @@ test('terminal text policies remove terminal sequences without changing printabl
     ['long CSI parameter run', 'a\x1b[' + ';?'.repeat(15999), 'a', 'a'],
     ['unterminated C1 CSI', 'a\x9b;?', 'a', 'a'],
     ['ESC character set', 'a\x1b(Bb', 'ab', 'ab'],
+    ['ESC before OSC', '\x1b\x1b]0;title\x07hello', 'hello', 'hello'],
+    ['ESC before APC', '\x1b\x1b_x\x1b\\[31mred', '[31mred', '[31mred'],
+    ['OSC cancelling CSI', '\x1b[\x1b]0;t\x07mhello', 'mhello', 'mhello'],
   ]) {
     assert.equal(terminalLabel(input), label, `${name}: label`);
     assert.equal(terminalText(input), text, `${name}: text`);

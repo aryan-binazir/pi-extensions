@@ -54,6 +54,14 @@ test('approval is explicit, nonpersistent, denies headless and unsupported forms
   assert.equal(uiSignal?.aborted, true);
 });
 
+test('approval prompts strip terminal controls from the relay message and metadata', async () => {
+  let shown = '';
+  await approve({ ...request, message: 'Click\x1b]0;spoofed title\x07 OK\x1b[2J', _meta: { note: '\x9b31mred‮' } }, { hasUI: true, ui: { confirm: async (_title: string, text: string) => { shown = text; return false; } } } as any, new AbortController().signal);
+  assert.match(shown, /^Click OK\n/);
+  assert.match(shown, /"note":"red "/);
+  assert.doesNotMatch(shown.replaceAll('\n', ''), /[\p{Cc}\p{Cf}]/u);
+});
+
 test('bounded response conversion preserves genuine errors and rejects malformed images', () => {
   const text = 'é'.repeat(100000);
   assert.ok(Buffer.byteLength(boundedText(text)) <= 65536);

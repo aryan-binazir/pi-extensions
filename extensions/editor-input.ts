@@ -44,6 +44,7 @@ type Prototype = {
   setCustomEditorComponent: Replace;
   showExtensionCustom: Show;
   bindCurrentSessionExtensions(this: Host): Promise<void>;
+  setupExtensionShortcuts(this: Host, runner: unknown): void;
 };
 type WiredEditor = Editor & { [editorInput]?: Input };
 
@@ -233,6 +234,12 @@ export function installEditorInput(): State {
     prototype.bindCurrentSessionExtensions = async function () {
       shared.attach(this, shared);
       await bind.call(this);
+      shared.attach(this, shared);
+    };
+    // A /reload that loads the first of these extensions has already entered the unpatched bind path.
+    const setupShortcuts = prototype.setupExtensionShortcuts;
+    if (typeof setupShortcuts === 'function') prototype.setupExtensionShortcuts = function (runner) {
+      setupShortcuts.call(this, runner);
       shared.attach(this, shared);
     };
   }

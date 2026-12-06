@@ -1470,6 +1470,26 @@ test('programmatic abort cancels a held promotion and uses stock queue-to-editor
   assert.equal(h.session.pendingMessageCount, 0);
 });
 
+test('clearing the queue during a promotion reports only that the held text returned to Pi', async t => {
+  const first = deferred(), release = deferred();
+  t.after(() => release.resolve());
+  const h = await fixture(t);
+  h.provider.setResponses([h.blocked(first, release)]);
+  const running = h.session.prompt('Original');
+  await first.promise;
+  await h.session.followUp('Next');
+  h.app.editor.handleInput('\x1b');
+  h.notices.length = 0;
+  assert.deepEqual(h.session.clearQueue(), { steering: [], followUp: ['Next'] });
+  assert.equal(h.notices.length, 1, h.notices.join('\n'));
+  assert.match(h.notices[0], /returned to Pi/);
+  release.resolve();
+  await running;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.notices.length, 1, h.notices.join('\n'));
+  assert.equal(h.provider.state.callCount, 1);
+});
+
 test('stock dequeue sees held messages and does not duplicate them after cancellation settles', async t => {
   const h = await fixture(t);
   const first = deferred(), release = deferred();

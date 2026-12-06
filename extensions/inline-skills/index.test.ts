@@ -264,6 +264,16 @@ test("vi normal-mode commands do not open the menu", async () => {
   assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap"], "insert-mode backspace does");
 });
 
+test("vi normal-mode undo that restores the token does not open the menu", async () => {
+  const h = host({ vi: true });
+  await h.type("use /roc");
+  await h.press("\x1b");
+  await h.press("X");
+  await h.press("u");
+  assert.equal(h.editor.getText(), "use /roc");
+  assert.deepEqual(h.menu(), []);
+});
+
 test("vi normal-mode Ctrl+W does not open the menu", async () => {
   const h = host({ vi: true });
   await h.type("use /rocxxx");

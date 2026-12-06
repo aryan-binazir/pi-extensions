@@ -31,7 +31,7 @@ const installed = Symbol.for('pi-interactive:escape-continue-adapter');
 const wrapped = Symbol.for('pi-interactive:escape-continue-handler');
 const checkpointed = Symbol.for('pi-interactive:escape-continue-preflight');
 const intercepted = Symbol.for('pi-interactive:escape-continue-queue');
-type Prototype = { handleEvent(this: Host, event: AgentSessionEvent): Promise<void>; bindCurrentSessionExtensions(this: Host): Promise<void>; shutdown(this: Host, options?: { fromSignal?: boolean }): Promise<void>; handleReloadCommand(this: Host): Promise<void>; [installed]?: Adapter };
+type Prototype = { handleEvent(this: Host, event: AgentSessionEvent): Promise<void>; bindCurrentSessionExtensions(this: Host): Promise<void>; setupExtensionShortcuts(this: Host, runner: unknown): void; shutdown(this: Host, options?: { fromSignal?: boolean }): Promise<void>; handleReloadCommand(this: Host): Promise<void>; [installed]?: Adapter };
 
 // Pi's extension context exposes neither prepared queue contents nor queue removal.
 function queueLayout(session: AgentSession): QueueLayout | undefined {
@@ -90,9 +90,7 @@ function wireSession(session: AgentSession, layout: QueueLayout, state: Adapter)
       return abort();
     };
     session.clearQueue = () => {
-      const pending = state.active.get(session.sessionManager)?.pending;
-      pending?.cancel(false);
-      const held = pending?.takeQueue();
+      const held = state.active.get(session.sessionManager)?.pending?.takeQueue();
       const queued = clear();
       return held ? { steering: [...held.steering, ...queued.steering], followUp: [...held.followUp, ...queued.followUp] } : queued;
     };
@@ -258,6 +256,12 @@ export function install(): Adapter {
     if (shared.supported) prototype.bindCurrentSessionExtensions = async function () {
       await bind.call(this);
       shared.attach(this, shared);
+    };
+    // A /reload that first loads this extension has already entered the unpatched bind path.
+    const setupShortcuts = prototype.setupExtensionShortcuts;
+    if (typeof setupShortcuts === 'function') prototype.setupExtensionShortcuts = function (runner) {
+      setupShortcuts.call(this, runner);
+      if (shared.supported) shared.attach(this, shared);
     };
     Object.defineProperty(prototype, installed, { value: shared });
   }

@@ -71,6 +71,7 @@ extension. They are separate setup steps. See [complete setup](docs/agent-setup.
 | [Guardian](docs/guardian.md) | Reviews commands and file changes before running them on the host with your existing environment and credentials. Includes `.rules` command rules, a configurable Claude or GPT reviewer, and optional OS sandboxing. `/guardian` switches it off or on for the session. |
 | [Footer](docs/agent-setup.md#footer) | Replaces Pi's footer: directory, branch and clickable GitHub PR link, session, token/cost/context usage, model, Guardian status, and other extensions' statuses. |
 | [Claude artifacts](docs/claude-artifacts.md) | Optional. Publishes, updates, reads and lists claude.ai artifacts through a hidden interactive Claude Code on your claude.ai login. Publish and update need approval in Pi. |
+| Herdr sessions | Optional; select it with `pi config`. In a [Herdr app](https://github.com/aryan-binazir/herdr-triage/blob/main/docs/app.md) terminal, writes the running Pi's session file and command line (without `--api-key`) to `herdr-sessions/<pid>.json` in the agent directory, so herdr-triage can close, reopen and read a Pi thread. Removed when the session ends; nothing is written outside Herdr. |
 | [Neovim IDE](docs/nvim-ide.md) | Connects to claudecode.nvim: bounded request snapshots, reliable editor sends, editor tools, and coalesced live follow with reconnect replay. |
 
 See [session and editor behavior](docs/extension-behavior.md)

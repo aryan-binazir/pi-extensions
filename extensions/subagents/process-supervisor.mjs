@@ -78,4 +78,4 @@ child.on('exit', code => {
   signalGroup('SIGTERM');
   escalation ??= setTimeout(() => finish(childCode), 2000);
 });
-child.on('close', code => finish(code ?? childCode ?? 1));
+child.on('close', code => finish(code < 0 ? 127 : code ?? childCode ?? 1));

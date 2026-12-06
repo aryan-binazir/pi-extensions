@@ -1,5 +1,6 @@
-// $'...' escapes outside this map become NUL, which no Bash argument can contain, so hooks can refuse what they cannot decode.
+// $'...' escapes outside this map become one NUL each, which no Bash argument can contain, so hooks can refuse what they cannot decode.
 const ansiEscapes: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+const numericEscape = /x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[^']/y;
 
 function commands(source: string): string[][] {
   const result: string[][] = [];
@@ -9,7 +10,9 @@ function commands(source: string): string[][] {
   for (let i = 0; i < source.length; i++) {
     const char = source[i], next = source[i + 1];
     if (quote === '$') {
-      if (char === "'") quote = ''; else if (char !== '\\') word += char; else { word += ansiEscapes[next] ?? '\0'; i++; }
+      if (char === "'") quote = ''; else if (char !== '\\') word += char;
+      else if (next in ansiEscapes) { word += ansiEscapes[next]; i++; }
+      else { numericEscape.lastIndex = i + 1; word += '\0'; i = numericEscape.test(source) ? numericEscape.lastIndex - 1 : i + 1; }
       continue;
     }
     if (char === '\\' && quote !== "'" && next !== undefined) {

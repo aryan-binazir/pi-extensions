@@ -245,6 +245,22 @@ test('refresh coalesces while keeping the link, including a trigger during an in
   f.footer.dispose();
 });
 
+test('a failed refresh keeps the last known PR and only a no-PR answer clears it', async () => {
+  let answer: () => Promise<Partial<ExecResult>> = async () => ({ stdout: prJson() });
+  const f = fixture(async () => ({ stdout: '', stderr: '', code: 0, killed: false, ...await answer() }));
+  f.footer.render(140); await advance();
+  assert.equal(pathRow(f), '/workspace/project (main) #42 • Task');
+  for (const failure of [async () => ({ killed: true }), async () => ({ code: 1, stderr: 'error connecting to api.github.com' }), () => Promise.reject(new Error('exec failed'))]) {
+    answer = failure;
+    f.prs!.refresh(); await advance();
+    assert.equal(pathRow(f), '/workspace/project (main) #42 • Task', String(failure));
+  }
+  answer = async () => ({ code: 1, stderr: 'no pull requests found for branch "main"' });
+  f.prs!.refresh(); await advance();
+  assert.equal(pathRow(f), '/workspace/project (main) • Task');
+  f.footer.dispose();
+});
+
 test('disposing cancels scheduled lookups and running lookups survive a replacement footer', async () => {
   const gh = fakeGh(), cancelled = fixture(gh.exec);
   cancelled.footer.render(140); cancelled.footer.dispose(); await advance();

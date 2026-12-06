@@ -260,6 +260,8 @@ export default function questionnaire(pi: ExtensionAPI) {
                 } else {
                   const q = params.questions[tab];
                   if (!q) {
+                    if (matchesKey(data, "up")) selected++;
+                    if (matchesKey(data, "down")) selected = Math.max(0, selected - 1);
                     if (
                       matchesKey(data, "enter") &&
                       answers.size === params.questions.length
@@ -370,7 +372,8 @@ export default function questionnaire(pi: ExtensionAPI) {
                   promptRows[last] = `${truncateToWidth(promptRows[last], Math.max(0, w - indicator.length), "")}${indicator}`;
                 }
                 const available = Math.max(1, budget - promptRows.length);
-                const start = Math.max(0, Math.min(focusRow, content.length - available));
+                if (!view) selected = Math.min(selected, Math.max(0, content.length - available));
+                const start = Math.max(0, Math.min(focusRow, content.length - available) - (view ? 0 : selected));
                 let body = content.slice(start, start + available);
                 if (editing) {
                   const editorBody = editorRows.length > available ? editorRows.slice(1, -1) : editorRows;

@@ -28,7 +28,7 @@ export default function footer(pi: ExtensionAPI): void {
     context = undefined; previous = undefined; prs = undefined;
   };
 
-  pi.events.on(GUARDIAN_STATUS_EVENT, data => {
+  const unsubscribe = pi.events.on(GUARDIAN_STATUS_EVENT, data => {
     const text = (data as { text?: unknown } | undefined)?.text;
     if (typeof text !== 'string') return;
     guardianStatus = text;
@@ -51,7 +51,7 @@ export default function footer(pi: ExtensionAPI): void {
   const adopt = (_event: unknown, ctx: ExtensionContext) => { if (context) context = ctx; };
   pi.on('model_select', adopt);
   pi.on('agent_start', adopt);
-  pi.on('session_shutdown', event => { stop(event); });
+  pi.on('session_shutdown', event => { stop(event); unsubscribe(); });
   pi.on('agent_end', () => { prs?.refresh(false); });
   pi.on('tool_result', event => {
     if (isBashToolResult(event) && changesPullRequest(String(event.input.command ?? ''))) prs?.refresh();

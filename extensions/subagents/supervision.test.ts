@@ -5,6 +5,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { SubagentRegistry } from './registry.ts';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -88,4 +89,29 @@ test('a supervised child stops when its owning process is abruptly killed', {tim
     }
     await rm(cwd, {recursive: true, force: true});
   }
+});
+
+const supervisor = fileURLToPath(new URL('./process-supervisor.mjs', import.meta.url));
+
+test('a backward clock step before launch keeps the supervised timeout within its maximum', {timeout: 10000}, async () => {
+  const now = Date.now;
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => {
+    Date.now = () => now() - 5000;
+    return {command: process.execPath, supervised: true, args: [supervisor, process.execPath, '-e', `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:process.env.PI_SUBAGENT_TIMEOUT_MS}]}}))`]};
+  }});
+  try {
+    const value = await (await registry.spawn({task: 'clock step', cwd: tmpdir()})).done;
+    assert.equal(value.status, 'succeeded', value.stderr);
+    assert.equal(value.output, '3600000');
+  } finally { Date.now = now; await registry.shutdown(); }
+});
+
+test('a supervised child that cannot launch reports a launch failure exit code', {timeout: 10000}, async () => {
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, supervised: true, args: [supervisor, join(tmpdir(), 'missing-pi-binary')]})});
+  try {
+    const value = await (await registry.spawn({task: 'missing binary', cwd: tmpdir()})).done;
+    assert.equal(value.status, 'failed');
+    assert.equal(value.error, 'Child exited with code 127');
+    assert.match(value.stderr, /Subagent launch failed: .*ENOENT/);
+  } finally { await registry.shutdown(); }
 });

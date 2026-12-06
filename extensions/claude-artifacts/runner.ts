@@ -80,8 +80,8 @@ export async function publishPage(path: string, { approve, signal, title, update
 }
 
 async function stage(path: string): Promise<Staged> {
-  if (!/\.html?$/i.test(path)) throw new Error(`Only an .html or .htm page can be published: ${path}`);
   const source = await realpath(path);
+  if (!/\.html?$/i.test(source)) throw new Error(`Only an .html or .htm page can be published: ${path}`);
   const content = await readPage(source);
   const root = helperRoot();
   await mkdir(root, { recursive: true, mode: 0o700 });

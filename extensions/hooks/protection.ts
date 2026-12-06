@@ -6,11 +6,13 @@ import { invocations } from './shell.ts';
 import type { ToolCall } from './types.ts';
 
 const switchesFile = `${sep}personal-settings${sep}hooks.yaml`;
-const switchesName = /hooks\.yaml|personal-settings/;
+// A NUL is an undecodable $'...' escape, which stands for one unknown character.
+const switchesName = new RegExp(['hooks.yaml', 'personal-settings'].map(name => [...name].map(char => `[${char}\\0]`).join('')).join('|'), 'i');
 const substitution = /`|\$\(|[<>]\(/;
 const proseOptions: Record<string, string[]> = { git: ['-m', '--message'], gh: ['-b', '--body', '-t', '--title'] };
 const readOnlyCommands = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'stat', 'readlink', 'realpath', 'grep', 'cd', 'pwd', 'echo', 'true']);
 const readOnlyGit = new Set(['status', 'diff', 'log', 'show', 'add', 'commit', 'ls-files']);
+const gitMessageCommands = new Set(['commit', 'commit-tree', 'merge', 'notes', 'stash', 'tag']);
 const runsPrograms = (arg: string) => ['--pre', '--hostname-bin'].some(option => arg === option || arg.startsWith(`${option}=`));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -36,7 +38,9 @@ function safeGit(args: readonly string[]): boolean {
 }
 
 function isProse(name: string, args: readonly string[], i: number): boolean {
-  const options = proseOptions[basename(name)] ?? [];
+  const program = basename(name);
+  if (program === 'git' && !gitMessageCommands.has(args.find((arg, j) => !arg.startsWith('-') && !['-C', '-c'].includes(args[j - 1])) ?? '')) return false;
+  const options = proseOptions[program] ?? [];
   return options.includes(args[i - 1]) || options.some(option => option.startsWith('--') && args[i].startsWith(`${option}=`));
 }
 

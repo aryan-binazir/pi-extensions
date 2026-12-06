@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -61,6 +61,15 @@ test('publish refuses without an approval dialog and never starts Claude Code', 
   const { run, cwd, ctx, fakeLog } = await setup(t);
   await writeFile(join(cwd, 'q3.html'), page);
   await assert.rejects(run('claude_artifact_publish', { path: 'q3.html' }, { ...ctx, hasUI: false }), /approval/);
+  await assert.rejects(fakeLog(), /ENOENT/);
+});
+
+test('publish judges a symlinked page by the file it resolves to', async t => {
+  const { run, cwd, confirms, fakeLog } = await setup(t);
+  await writeFile(join(cwd, 'notes.txt'), 'private notes\n');
+  await symlink(join(cwd, 'notes.txt'), join(cwd, 'page.html'));
+  await assert.rejects(run('claude_artifact_publish', { path: 'page.html' }), /Only an \.html or \.htm page/);
+  assert.deepEqual(confirms, []);
   await assert.rejects(fakeLog(), /ENOENT/);
 });
 

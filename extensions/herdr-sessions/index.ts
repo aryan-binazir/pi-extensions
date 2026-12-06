@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 /**
@@ -19,15 +20,15 @@ export function processStart(pid:number):string|undefined {
  }catch{return undefined;}
 }
 
-/** Pi's command line as it was typed, without the key: the reader decides which options a resume keeps. */
+/**
+ * Pi's command line as it was typed, for the reader to decide which options a resume keeps. One that gives a key
+ * is told as that alone: which word is the key depends on how Pi reads the words before it, and the reader
+ * resumes no Pi started with one.
+ */
 export function commandLine(args:string[]):string[] {
- const words=['pi'];
- for(let i=0;i<args.length;i++){
-  const word=args[i];
-  if(word==='--api-key'&&i+1<args.length){words.push(word,'<redacted>');i++;}
-  else words.push(word.startsWith('--api-key=')?'--api-key=<redacted>':word);
- }
- return words;
+ const options=args.includes('--')?args.slice(0,args.indexOf('--')):args;
+ const keyed=options.some(word=>word==='--api-key'||word.startsWith('--api-key='));
+ return keyed?['pi','--api-key','<redacted>']:['pi',...args];
 }
 
 function alive(pid:number):boolean {
@@ -46,32 +47,35 @@ export default function herdrSessions(pi:ExtensionAPI,options:Options={}):void {
  const dir=join(options.agentDir??getAgentDir(),'herdr-sessions');
  const file=join(dir,`${process.pid}.json`);
  const argv=commandLine(options.args??process.argv.slice(2));
- let procStart:string|undefined,asked=false,written:string|undefined;
+ let procStart:string|undefined,asked=false;
  const name=(ctx:ExtensionContext)=>{
   if(!asked){procStart=(options.start??processStart)(process.pid);asked=true;}
   // An entry without its process's start is one no reader takes.
   if(!procStart)return;
+  // Pi never changes its working directory, so a file it names from there is still found from there.
   const sessionFile=ctx.sessionManager.getSessionFile();
   const entry=JSON.stringify({version:1,pid:process.pid,procStart,sessionId:ctx.sessionManager.getSessionId(),
-   sessionFile:sessionFile&&isAbsolute(sessionFile)?sessionFile:null,argv,cwd:ctx.sessionManager.getCwd()});
-  if(entry===written)return;
+   sessionFile:sessionFile?resolve(sessionFile):null,argv,cwd:ctx.sessionManager.getCwd()});
+  const temp=`${file}.${randomUUID()}.tmp`;
   try{
-   mkdirSync(dir,{recursive:true,mode:0o700});chmodSync(dir,0o700);
-   writeFileSync(`${file}.tmp`,entry,{mode:0o600});renameSync(`${file}.tmp`,file);
-   written=entry;
+   mkdirSync(dir,{recursive:true,mode:0o700});
+   if(!ownFolder())return;
+   writeFileSync(temp,entry,{mode:0o600,flag:'wx'});renameSync(temp,file);
   }catch{/* unwritten, the list asks before it closes this Pi */}
+  finally{try{rmSync(temp,{force:true});}catch{/* nothing of it was made */}}
  };
- const clear=()=>{written=undefined;try{rmSync(file,{force:true});}catch{/* a stale entry names a process that is gone */}};
+ // A link where the folder goes would have entries written and cleared somewhere else.
+ const ownFolder=()=>{try{return lstatSync(dir).isDirectory();}catch{return false;}};
+ const clear=()=>{try{if(ownFolder())rmSync(file,{force:true});}catch{/* a stale entry names a process that is gone */}};
  const prune=()=>{
-  try{
-   for(const entry of readdirSync(dir)){
-    const pid=/^(\d+)\.json$/.exec(entry)?.[1];
-    if(pid&&Number(pid)!==process.pid&&!alive(Number(pid)))rmSync(join(dir,entry),{force:true});
-   }
-  }catch{/* nothing kept yet */}
+  let entries:string[]=[];
+  try{if(ownFolder())entries=readdirSync(dir);}catch{/* a folder that cannot be listed holds nothing to clear */}
+  for(const entry of entries){
+   const pid=/^(\d+)\.json$/.exec(entry)?.[1];
+   try{if(pid&&Number(pid)!==process.pid&&!alive(Number(pid)))rmSync(join(dir,entry),{force:true});}
+   catch{/* left for a later Pi: readers take no entry of a process that is gone */}
+  }
  };
  pi.on('session_start',(_event,ctx)=>{prune();name(ctx);});
- pi.on('agent_start',(_event,ctx)=>{name(ctx);});
- pi.on('agent_settled',(_event,ctx)=>{name(ctx);});
  pi.on('session_shutdown',()=>{clear();});
 }

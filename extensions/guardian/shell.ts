@@ -181,10 +181,12 @@ export class Shell {
     });
   }
 
+  /** The script of `bash -lc script`, also with flags such as `-l -c` or `-c -e` and with positional parameters after the script. */
   extractBashCommand(command: readonly string[]): [shell: string, script: string] | undefined {
-    if (command.length !== 3) return undefined;
-    const [shell, flag, script] = command;
-    if (flag !== '-lc' && flag !== '-c') return undefined;
+    const [shell, ...args] = command;
+    const flags = args.findIndex(arg => !/^-[celuvx]+$/.test(arg));
+    const script = args[flags];
+    if (flags < 1 || script === undefined || !args.slice(0, flags).some(flag => flag.includes('c'))) return undefined;
     const type = detectShellType(shell);
     return type === 'zsh' || type === 'bash' || type === 'sh' ? [shell, script] : undefined;
   }
@@ -244,6 +246,8 @@ export class Shell {
         for (; index < command.length; index++) {
           const argument = command[index];
           if (argument === '--') { index++; break; }
+          if (argument === '-u' || argument === '--unset') { index++; continue; }
+          if (/^(-u|--unset=)./.test(argument)) continue;
           const name = argument.split('=', 1)[0];
           const assignment = argument.includes('=') && name !== '' && !name.startsWith('-');
           if (argument !== '-i' && argument !== '--ignore-environment' && !assignment) break;

@@ -140,6 +140,14 @@ test('extract bash command recognizes shells by name, path, and stem only with -
   assert.equal(shell.extractBashCommand(['bash', '-lc']), undefined);
 });
 
+test('extract bash command accepts flags before the script and positional parameters after it', () => {
+  assert.deepEqual(shell.extractBashCommand(['bash', '-l', '-c', 'ls']), ['bash', 'ls']);
+  assert.deepEqual(shell.extractBashCommand(['bash', '-c', '-eu', 'ls']), ['bash', 'ls']);
+  assert.deepEqual(shell.extractBashCommand(['bash', '-c', 'ls', '_', 'x']), ['bash', 'ls']);
+  assert.equal(shell.extractBashCommand(['bash', '-o', 'pipefail', '-c', 'ls']), undefined, 'options with values are not read');
+  assert.equal(shell.extractBashCommand(['bash', '-l', 'ls']), undefined);
+});
+
 test('rm -rf is dangerous', () => {
   assert.equal(shell.dangerousCommandMatch(['rm', '-rf', '/']), 'forced_rm');
 });
@@ -152,6 +160,8 @@ test('forced rm variants are dangerous', () => {
   for (const command of [
     ['/bin/rm', '-fr', '/tmp/example'], ['rm', '-r', '-f', '/tmp/example'], ['rm', '--force', '/tmp/example'],
     ['rm', '/tmp/example', '-f'], ['sudo', 'rm', '-rf', '/tmp/example'], ['env', 'TARGET=/tmp/example', 'rm', '-rf', '/tmp/example'],
+    ['env', '-u', 'FOO', 'rm', '-rf', '/tmp/example'], ['env', '--unset=FOO', 'rm', '-rf', '/tmp/example'],
+    ['bash', '-l', '-c', 'rm -rf /tmp/example'], ['bash', '-c', 'rm -rf /tmp/example', '_'],
   ]) {
     assert.equal(shell.dangerousCommandMatch(command), 'forced_rm', JSON.stringify(command));
   }

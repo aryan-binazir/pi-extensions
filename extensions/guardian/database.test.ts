@@ -161,12 +161,17 @@ test('libpq settings that apply whatever the host is called still count', () => 
   assert.equal(decide("psql -h localhost -c 'DROP TABLE customers'", { PGHOSTADDR: '203.0.113.10' }), 'forbidden', 'hostaddr is the network address');
   assert.equal(decide("psql -h localhost -c 'DROP TABLE customers'", { PGHOST: 'db.example.com' }), undefined, 'an explicit host overrides PGHOST');
   assert.equal(decide('env -u PGHOST psql -c "DROP TABLE t"', { PGHOST: 'db.example.com' }), undefined, 'env -u removes it');
+  assert.equal(decide('sudo -u PGHOST psql -c "DROP TABLE t"', { PGHOST: 'db.example.com' }), 'forbidden', 'sudo -u names a user, not a variable');
+  assert.equal(decide('PGHOST=db.example.com sudo -u PGHOST psql -c "DROP TABLE t"'), 'forbidden');
 });
 
 test('options are read the way getopt reads them', () => {
   assert.equal(decide("psql -h db.example.com -c 'SELECT 1' -qc 'DROP TABLE customers'"), 'forbidden', '-qc is -q then -c');
   assert.equal(decide("psql --frobnicate -h db.example.com -c 'SELECT 1'"), 'forbidden', 'an unknown option counts as hidden SQL');
-  assert.equal(decide("psql -h localhost --frobnicate -c 'DROP TABLE x'"), undefined, 'against a local target it runs');
+  assert.equal(decide("psql -h localhost --frobnicate -c 'DROP TABLE x'"), 'forbidden', 'an unknown option could name the target too');
+  assert.equal(decide("psql -h localhost --frobnicate -c 'SELECT 1'"), undefined, 'an unknown option on a harmless local statement is left alone');
+  assert.equal(decide("psql --ho=db.example.com -c 'DROP TABLE users'"), 'forbidden', 'getopt accepts --ho as an abbreviation of --host');
+  assert.equal(decide("MYSQL_HOST=db.example.com mysql --prompt -h localhost -e 'DROP TABLE users'"), 'forbidden', '--prompt takes -h as its value');
   assert.equal(decide('mysql -h127.0.0.1 -psecret -e "DROP DATABASE t"'), undefined, "mysql's -p takes only an attached value");
   assert.equal(decide("psql -X -1 -v ON_ERROR_STOP=1 -h db.example.com -c 'SELECT 1'"), undefined);
 });
@@ -261,6 +266,11 @@ test("the script's own positional parameters expand to nothing, and it has none 
     assert.equal(refusal(`psql -h localhost${parameter} -c 'DROP TABLE t'`), undefined, parameter);
   }
   assert.equal(refusal("psql -h localhost${@} -c 'DROP TABLE t'"), DATABASE_FORBIDDEN_REASON, 'a braced special parameter is unreadable');
+  for (const parameter of ['$_', '$!', '$-', '$0']) {
+    assert.equal(refusal(`: db.example.com; psql -h "${parameter}" -c 'DROP TABLE users'`), DATABASE_FORBIDDEN_REASON, `${parameter} is not empty`);
+  }
+  assert.notEqual(databaseRefusal(shell, ['bash', '-c', `psql "$1" -c 'DROP TABLE t'`, 'sh', 'postgres://db.example.com/app'], { HOME }), undefined,
+    'a shell given positional parameters has them');
   // `head -0` is not a line count Guardian allows, while `head -1` and `head -` are, so this tells a count of 0 from 1 or nothing.
   assert.match(refusal("psql -X -h localhost -c 'select 1' | head -$#") ?? '', /^`head -\$#` cannot share a script with a database client/);
   for (const count of ['1', '']) assert.equal(refusal(`psql -X -h localhost -c 'select 1' | head -${count}`), undefined, `head -${count}`);
@@ -295,6 +305,45 @@ test('a startup file that can connect elsewhere makes the target unproven unless
   assert.equal(decide(`psql -X -h localhost -c 'DROP TABLE t' > drop.log`), undefined, '-X makes it safe to log');
 });
 
+test('only real output redirections and writers count as writing files', () => {
+  for (const script of [
+    `echo x > /tmp/home/.psqlrc; psql -h localhost -c 'DROP TABLE users'`,
+    `echo x &> /tmp/home/.psqlrc; psql -h localhost -c 'DROP TABLE users'`,
+    `echo x &>> /tmp/home/.psqlrc; psql -h localhost -c 'DROP TABLE users'`,
+    `psql -h localhost -c 'DROP TABLE t' >| drop.log`,
+    `psql -h localhost -c 'DROP TABLE t' >& drop.log`,
+    `timeout 5 git log --output=/tmp/home/.psqlrc; psql -h localhost -c 'DROP TABLE users'`,
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  for (const script of [
+    'psql -h localhost -c "DELETE FROM users WHERE id > 5"',
+    'psql -h localhost -c "DELETE FROM users WHERE id >= 5"',
+    `psql -h localhost -c "SELECT a->>'b' FROM t; TRUNCATE t"`,
+    `psql -h localhost -c 'DROP TABLE t' 2>&1`,
+  ]) {
+    assert.equal(decide(script), undefined, script);
+  }
+});
+
+test('statements fed to a client that reads standard input after its inline statement are hidden', () => {
+  for (const script of [
+    `echo 'db.users.drop()' | mongosh --host db.example.com --eval '1' --shell`,
+    `echo 'DROP TABLE x' | sqlcmd -S db.example.com -q 'select 1'`,
+    `sqlcmd -S db.example.com -q 'select 1' < wipe.sql`,
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  for (const script of [
+    `echo 'DROP TABLE x' | psql -h db.example.com -c 'select 1'`,
+    `echo 'DROP TABLE x' | mysql -h db.example.com -e 'select 1'`,
+    `echo 'DROP TABLE x' | sqlcmd -S db.example.com -Q 'select 1'`,
+    `sqlcmd -S db.example.com -q 'select 1'`,
+  ]) {
+    assert.equal(decide(script), undefined, script);
+  }
+});
+
 test('a script involving a client may only add read-only tools with allowed options', () => {
   for (const script of [
     `env -S"psql -h db.example.com -c 'DROP TABLE customers'"`,
@@ -303,6 +352,8 @@ test('a script involving a client may only add read-only tools with allowed opti
     'rg -z psql .',
     `git rebase --exec "psql -h db.example.com -c 'DROP TABLE t'" HEAD~1`,
     'git -c alias.x="!psql" x',
+    `git clone -c core.sshCommand='psql -h db.example.com -f x.sql' ssh://x/y`,
+    `git clone -ccore.sshCommand='psql -h db.example.com -f x.sql' ssh://x/y`,
     "npm test && psql -h localhost -c 'select 1'",
     "npx psql -h db.example.com -c 'DROP TABLE t'",
     'man -P psql ls',

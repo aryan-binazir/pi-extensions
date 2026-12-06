@@ -42,6 +42,8 @@ interface ClientSpec {
   subcommand?: string;
   /** A startup file that can connect elsewhere before the statements run, and the flag that skips it. */
   startup?: { skip: string[]; files: (home: string) => boolean; env?: string };
+  /** Options after which the client goes on to read statements from standard input, as `mongosh --shell`. */
+  readsInput?: string[];
 }
 
 const hasFile = (home: string, matches: (name: string) => boolean) => {
@@ -84,7 +86,7 @@ const CLIENTS: Record<string, ClientSpec> = {
     ...options('flag', '-B', '--batch', '-N', '--skip-column-names', '-s', '--silent', '-t', '--table', '-E', '--vertical', '-r', '--raw', '-v', '--verbose'),
   } },
   mongosh: { defaultLocal: true, operands: 'connection', startup: { skip: ['--norc', '--nodb'], files: home => existsSync(join(home, '.mongoshrc.js')) },
-    options: {
+    readsInput: ['--shell'], options: {
     ...options('host', '--host'), ...options('sql', '--eval'), ...options('file', '-f', '--file'),
     ...options('value', '--port', '-u', '--username', '-p', '--password', '--authenticationDatabase'),
     ...options('flag', '--quiet', '--norc', '--nodb', '--shell', '--json', '--tls'),
@@ -93,7 +95,7 @@ const CLIENTS: Record<string, ClientSpec> = {
     ...options('host', '-h', '-s'), ...options('connection', '-u', '--uri'), ...options('file', '--eval', '-x'),
     ...options('value', '-p', '-a', '--user', '--pass', '-n', '-r', '-i'), ...options('flag', '--raw', '--no-raw', '--no-auth-warning', '--tls', '-c', '-e'),
   } },
-  sqlcmd: { env: ['SQLCMDSERVER'], defaultLocal: true, operands: 'ignore', options: {
+  sqlcmd: { env: ['SQLCMDSERVER'], defaultLocal: true, operands: 'ignore', readsInput: ['-q'], options: {
     ...options('host', '-S'), ...options('sql', '-Q', '-q'), ...options('file', '-i'), ...options('value', '-U', '-P', '-d'), ...options('flag', '-b', '-E', '-C'),
   } },
   'clickhouse-client': { env: ['CLICKHOUSE_HOST'], defaultLocal: false, operands: 'ignore', options: {
@@ -140,7 +142,6 @@ const programOf = (word: string) => word.replace(/^\\/, '').split('/').pop() ?? 
 /** Commands and redirections that write files, which could create a client's startup file before it runs. */
 const WRITERS = new Set(['tee', 'cp', 'mv', 'ln', 'install', 'rsync', 'dd', 'curl', 'wget', 'git', 'tar', 'unzip', 'sed', 'perl', 'python', 'python3',
   'node', 'ruby']);
-const OUTPUT_REDIRECT = /(^|[^<>&])>/;
 const mentionsClient = (text: string) => MENTION.test(text);
 /** A client name standing as a command inside text, as in `.shell psql -h …` or `\\! /usr/bin/psql`, not in `mysql.sock`. */
 const COMMAND_MENTION = new RegExp(`(^|[\\s;|&!('"\`/])(${[...Object.keys(CLIENTS), ...Object.keys(FRAMEWORK_WIPES)].join('|')})(\\s|$)`);
@@ -215,6 +216,8 @@ class Unreadable extends Error {}
 
 type Lookup = (name: string) => string | undefined;
 
+const SPECIAL_PARAMETERS: Record<string, string> = { '@': '', '*': '', '#': '0', '?': '0', $: '1' };
+
 interface Evaluated {
   argv: string[];
   /** Assignments before the command name, exported to it. */
@@ -236,8 +239,12 @@ function expansionValue(node: Node, lookup: Lookup): string {
   const name = named[0];
   if (!name) throw new Unreadable();
   // The script is evaluated without positional parameters: `$1`, `$@` and `$*` are empty and `$#` is 0.
-  if (/^\d+$/.test(name.text)) return '';
-  if (name.type === 'special_variable_name') return name.text === '#' ? '0' : name.text === '$' ? '1' : name.text === '?' ? '0' : '';
+  if (/^[1-9]\d*$/.test(name.text)) return '';
+  if (name.type === 'special_variable_name') {
+    const value = SPECIAL_PARAMETERS[name.text];
+    if (value === undefined) throw new Unreadable();
+    return value;
+  }
   const value = lookup(name.text);
   if (value === undefined) throw new Unreadable();
   return value;
@@ -279,16 +286,24 @@ function argumentValues(node: Node, lookup: Lookup): string[] {
   }
 }
 
-/** Every command of a script with its arguments as bash passes them, or undefined when the script cannot be evaluated exactly. */
-function evaluateScript(shell: Shell, script: string, lookup: Lookup): Evaluated[] | undefined {
+/**
+ * Every command of a script with its arguments as bash passes them, and whether a redirection writes a file; undefined
+ * when the script cannot be evaluated exactly.
+ */
+function evaluateScript(shell: Shell, script: string, lookup: Lookup): { commands: Evaluated[]; writes: boolean } | undefined {
   return shell.parseTree(script, root => {
     const commands: Evaluated[] = [];
+    let writes = false;
     // A redirection target is evaluated like an argument, so a substitution there is as unreadable as anywhere.
     const feeds = (redirect: Node): boolean => {
       switch (redirect.type) {
         case 'file_redirect': {
-          for (const target of redirect.namedChildren) if (target && target.type !== 'file_descriptor') argumentValues(target, lookup);
-          return redirect.children.some(token => !!token && !token.isNamed && token.type.startsWith('<'));
+          const targets = redirect.namedChildren.filter((target): target is Node => !!target && target.type !== 'file_descriptor');
+          for (const target of targets) argumentValues(target, lookup);
+          const operator = redirect.children.find(token => !!token && !token.isNamed)?.type ?? '';
+          // `>&2` and `2>&-` duplicate or close a descriptor; every other output redirection can create a file.
+          if (operator.includes('>') && operator !== '>&-' && !(operator === '>&' && targets[0]?.type === 'number')) writes = true;
+          return operator.startsWith('<');
         }
         case 'heredoc_redirect':
           if (redirect.descendantsOfType(['command_substitution', 'process_substitution', 'simple_expansion', 'expansion', 'arithmetic_expansion']).length) {
@@ -348,7 +363,7 @@ function evaluateScript(shell: Shell, script: string, lookup: Lookup): Evaluated
       if (error instanceof Unreadable) return undefined;
       throw error;
     }
-    return commands;
+    return { commands, writes };
   });
 }
 
@@ -370,14 +385,15 @@ interface StartupContext {
 }
 
 /** Reads a client's arguments as getopt does, including clustered short options such as `-qc`. */
-function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup, context: StartupContext): Invocation {
+function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup, context: StartupContext, fed: boolean): Invocation {
   if (spec.local) return { local: true, destructive: false, hidden: false };
   if (spec.subcommand) {
     if (args[0] !== spec.subcommand) return { local: true, destructive: false, hidden: false };
     args = args.slice(1);
   }
   const hosts: string[] = [], addresses: string[] = [], statements: string[] = [];
-  let service = false, hidden = !!spec.hidden, sawSql = false, operandsOnly = false, skipsStartup = false;
+  // An unknown option may carry statements or name the server, as `--ho` abbreviates `--host`.
+  let service = false, hidden = !!spec.hidden, sawSql = false, operandsOnly = false, skipsStartup = false, unknown = false;
   const apply = (kind: OptionKind, value: string) => {
     if (kind === 'host') hosts.push(...value.split(','));
     else if (kind === 'connection') {
@@ -397,7 +413,8 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
       const name = equals === -1 ? word : word.slice(0, equals);
       const kind = spec.options[name];
       if (spec.startup?.skip.includes(name)) skipsStartup = true;
-      if (kind === undefined) { hidden = true; continue; }
+      if (fed && spec.readsInput?.includes(name)) hidden = true;
+      if (kind === undefined) { unknown = true; continue; }
       if (kind === 'flag' || kind === 'optional') continue;
       apply(kind, equals === -1 ? args[++index] ?? '' : word.slice(equals + 1));
       continue;
@@ -406,7 +423,8 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
       for (let position = 1; position < word.length; position++) {
         const kind = spec.options[`-${word[position]}`];
         if (spec.startup?.skip.includes(`-${word[position]}`)) skipsStartup = true;
-        if (kind === undefined) { hidden = true; break; }
+        if (fed && spec.readsInput?.includes(`-${word[position]}`)) hidden = true;
+        if (kind === undefined) { unknown = true; break; }
         if (kind === 'flag') continue;
         const attached = word.slice(position + 1);
         if (kind === 'optional') break;
@@ -440,8 +458,8 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
   const chosenHome = lookup('HOME');
   const startup = !!spec.startup && !skipsStartup && ((spec.startup.env !== undefined && lookup(spec.startup.env) !== undefined)
     || (chosenHome !== undefined && chosenHome !== context.root('HOME')) || context.writes || spec.startup.files(chosenHome ?? homedir()));
-  const local = !service && !retargets && !startup && (targets.length ? targets.every(isLocalHost) : spec.defaultLocal);
-  return { local, destructive, hidden: hidden || retargets };
+  const local = !(unknown && destructive) && !service && !retargets && !startup && (targets.length ? targets.every(isLocalHost) : spec.defaultLocal);
+  return { local, destructive, hidden: hidden || retargets || unknown };
 }
 
 /** A wrapper's options, as its manual lists them; anything else makes the wrapped command unreadable. */
@@ -493,7 +511,7 @@ function unwrap(argv: readonly string[], env: Map<string, string>): Unwrapped | 
     if (has(spec.shell, word)) return { argv: argv.slice(index + 1) };
     if (has(spec.valued, word)) {
       const value = argv[++index] ?? '';
-      if (word === '-u' || word === '--unset') env.set(value, '');
+      if (spec.assignments && (word === '-u' || word === '--unset')) env.set(value, '');
       continue;
     }
     const equals = word.indexOf('=');
@@ -567,7 +585,7 @@ READERS.fgrep = READERS.grep;
 const GIT_READS = new Set(['log', 'show', 'diff', 'status', 'grep', 'blame', 'ls-files', 'rev-parse', 'branch', 'shortlog', 'commit', 'add', 'restore',
   'switch', 'checkout', 'stash', 'fetch', 'pull', 'push', 'tag', 'remote', 'reset', 'rm', 'mv', 'init', 'clone', 'describe', 'revert', 'cherry-pick']);
 const GIT_RUNS = new Set(['--ext-diff', '--textconv', '-O', '--open-files-in-pager', '--exec', '-x', '--upload-pack', '--receive-pack', '-u',
-  '--config', '--template']);
+  '-c', '--config', '--template']);
 /** Package managers, and the subcommands that only install, remove or describe packages by name. */
 const PACKAGE_MANAGERS: Record<string, Set<string>> = {
   brew: new Set(['install', 'uninstall', 'remove', 'upgrade', 'info', 'search', 'list', 'reinstall']),
@@ -590,7 +608,9 @@ function readsOnly(argv: readonly string[]): boolean {
   const args = argv.slice(1);
   if (program === 'git') {
     // `git -c …` sets configuration that can start programs, so the subcommand must come first.
-    return GIT_READS.has(args[0] ?? '') && !args.some(arg => GIT_RUNS.has(arg.split('=')[0]));
+    // Short options cluster and take attached values, as `-qccore.sshCommand=…`, so any letter of a cluster counts.
+    return GIT_READS.has(args[0] ?? '') && !args.some(arg => GIT_RUNS.has(arg.split('=')[0])
+      || (/^-[^-]/.test(arg) && [...arg.slice(1)].some(letter => GIT_RUNS.has(`-${letter}`))));
   }
   if (PACKAGE_MANAGERS[program]) {
     const subcommand = args.find(arg => !arg.startsWith('-'));
@@ -666,16 +686,19 @@ const involvesClient = (commands: readonly Evaluated[]) => commands.some(command
 const companionReason = (command: Evaluated) =>
   `\`${command.asWritten}\` cannot share a script with a database client, because Guardian cannot judge it there; this cannot be approved. Run it as a separate command.`;
 
-function refusal(commands: readonly Evaluated[], root: Lookup, script: string): string | undefined {
-  const context: StartupContext = { root, writes: OUTPUT_REDIRECT.test(script) || commands.some(command => WRITERS.has(programOf(command.argv[0] ?? ''))) };
-  let companion: string | undefined;
-  for (const command of commands) {
-    if (changesLaterCommands(command.argv)) { companion ??= companionReason(command); continue; }
+function refusal(commands: readonly Evaluated[], root: Lookup, redirectsWrite: boolean): string | undefined {
+  const unwrapped = commands.map(command => {
     const env = new Map(command.env);
     let argv = command.argv;
     let wrapped: Unwrapped | undefined = unwrap(argv, env);
     for (; wrapped && wrapped !== 'unknown'; wrapped = unwrap(argv, env)) argv = wrapped.argv;
-    if (wrapped === 'unknown') { companion ??= companionReason(command); continue; }
+    return { command, env, argv: wrapped === 'unknown' ? undefined : argv };
+  });
+  const context: StartupContext = { root, writes: redirectsWrite || unwrapped.some(({ argv }) => WRITERS.has(programOf(argv?.[0] ?? ''))) };
+  let companion: string | undefined;
+  for (const { command, env, argv } of unwrapped) {
+    if (changesLaterCommands(command.argv)) { companion ??= companionReason(command); continue; }
+    if (!argv) { companion ??= companionReason(command); continue; }
     if (!argv.length) continue;
     // Assignments reach the command they prefix; `env -i` drops the rest.
     const lookup: Lookup = name => env.has(name) ? env.get(name) || undefined : env.has('\0cleared') ? undefined : root(name);
@@ -693,7 +716,7 @@ function refusal(commands: readonly Evaluated[], root: Lookup, script: string): 
     if (spec) {
       // A client can run another one it names, as `sqlite3 db ".shell psql …"` or mysql's `system psql …`.
       if (argv.slice(1).some(arg => COMMAND_MENTION.test(arg))) return DATABASE_FORBIDDEN_REASON;
-      const invocation = analyzeClient(spec, argv.slice(1), lookup, context);
+      const invocation = analyzeClient(spec, argv.slice(1), lookup, context, command.fed);
       if (!invocation.local && (invocation.destructive || invocation.hidden)) return DATABASE_FORBIDDEN_REASON;
       continue;
     }
@@ -710,10 +733,11 @@ function refusal(commands: readonly Evaluated[], root: Lookup, script: string): 
  * client are left alone.
  */
 export function databaseRefusal(shell: Shell, command: readonly string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const script = shell.extractBashCommand(command)?.[1] ?? command.join(' ');
+  // Only the plain form has no positional parameters, which the script is evaluated without.
+  const script = (command.length === 3 ? shell.extractBashCommand(command)?.[1] : undefined) ?? command.join(' ');
   const root: Lookup = name => env[name];
-  const commands = evaluateScript(shell, script, root);
-  if (!commands) return mentionsClient(script) ? DATABASE_FORBIDDEN_REASON : undefined;
-  if (!involvesClient(commands)) return undefined;
-  return refusal(commands, root, script);
+  const evaluated = evaluateScript(shell, script, root);
+  if (!evaluated) return mentionsClient(script) ? DATABASE_FORBIDDEN_REASON : undefined;
+  if (!involvesClient(evaluated.commands)) return undefined;
+  return refusal(evaluated.commands, root, evaluated.writes);
 }

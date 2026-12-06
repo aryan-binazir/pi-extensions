@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 
@@ -21,13 +21,12 @@ export function processStart(pid:number):string|undefined {
 }
 
 /**
- * Pi's command line as it was typed, for the reader to decide which options a resume keeps. One that gives a key
- * is told as that alone: which word is the key depends on how Pi reads the words before it, and the reader
- * resumes no Pi started with one.
+ * Pi's command line as it was typed, for the reader to decide which options a resume keeps. One with the key
+ * option anywhere in it is told as that alone: which word is the key, and whether a `--` before it ends the
+ * options, depends on how Pi reads the words before it, and the reader resumes no Pi started with a key.
  */
 export function commandLine(args:string[]):string[] {
- const options=args.includes('--')?args.slice(0,args.indexOf('--')):args;
- const keyed=options.some(word=>word==='--api-key'||word.startsWith('--api-key='));
+ const keyed=args.some(word=>word==='--api-key'||word.startsWith('--api-key='));
  return keyed?['pi','--api-key','<redacted>']:['pi',...args];
 }
 
@@ -35,7 +34,7 @@ function alive(pid:number):boolean {
  try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==='EPERM';}
 }
 
-export interface Options { agentDir?:string; env?:NodeJS.ProcessEnv; args?:string[]; start?:(pid:number)=>string|undefined }
+export interface Options { agentDir?:string; env?:NodeJS.ProcessEnv; args?:string[]; start?:(pid:number)=>string|undefined; temp?:()=>string }
 
 /**
  * Pi names no session by its process, and renames the process so its command line cannot be read. In a Herdr app
@@ -56,13 +55,16 @@ export default function herdrSessions(pi:ExtensionAPI,options:Options={}):void {
   const sessionFile=ctx.sessionManager.getSessionFile();
   const entry=JSON.stringify({version:1,pid:process.pid,procStart,sessionId:ctx.sessionManager.getSessionId(),
    sessionFile:sessionFile?resolve(sessionFile):null,argv,cwd:ctx.sessionManager.getCwd()});
-  const temp=`${file}.${randomUUID()}.tmp`;
+  const temp=`${file}.${(options.temp??randomUUID)()}.tmp`;
+  let made=false;
   try{
    mkdirSync(dir,{recursive:true,mode:0o700});
    if(!ownFolder())return;
-   writeFileSync(temp,entry,{mode:0o600,flag:'wx'});renameSync(temp,file);
+   chmodSync(dir,0o700);
+   writeFileSync(temp,entry,{mode:0o600,flag:'wx'});made=true;
+   renameSync(temp,file);made=false;
   }catch{/* unwritten, the list asks before it closes this Pi */}
-  finally{try{rmSync(temp,{force:true});}catch{/* nothing of it was made */}}
+  finally{if(made)try{rmSync(temp,{force:true});}catch{/* left: it holds what the entry would */}}
  };
  // A link where the folder goes would have entries written and cleared somewhere else.
  const ownFolder=()=>{try{return lstatSync(dir).isDirectory();}catch{return false;}};

@@ -89,6 +89,23 @@ test('an entry is never written through something left in its way',async t=>{
  await linked.fire('session_start',linked.session('s1','/agent/sessions/a/2026_s1.jsonl'));
  assert.deepEqual(readdirSync(elsewhere),[`${gone}.json`],'a link where its folder goes is neither written through nor cleared');
  assert.equal(statSync(elsewhere).mode&0o777,0o755);
+
+ const open=harness(t);
+ mkdirSync(join(open.dir,'herdr-sessions'),{mode:0o755});chmodSync(join(open.dir,'herdr-sessions'),0o755);
+ await open.fire('session_start',open.session('s1','/agent/sessions/a/2026_s1.jsonl'));
+ assert.equal(statSync(join(open.dir,'herdr-sessions')).mode&0o777,0o700,'a folder already there is made private before an entry goes in');
+ assert.equal(existsSync(open.entry),true);
+});
+
+test('nothing in a linked folder is removed for an entry that was never written',async t=>{
+ const at=harness(t,{temp:()=>'fixed'});
+ const elsewhere=join(at.dir,'elsewhere');
+ mkdirSync(elsewhere);
+ const theirs=join(elsewhere,`${process.pid}.json.fixed.tmp`);
+ writeFileSync(theirs,'theirs');
+ symlinkSync(elsewhere,join(at.dir,'herdr-sessions'));
+ await at.fire('session_start',at.session('s1','/agent/sessions/a/2026_s1.jsonl'));
+ assert.equal(readFileSync(theirs,'utf8'),'theirs');
 });
 
 test('a key on the command line is never written',()=>{
@@ -98,6 +115,9 @@ test('a key on the command line is never written',()=>{
  assert.deepEqual(commandLine(['--model','x','--api-key=sk-2']),keyed);
  assert.deepEqual(commandLine(['--name','--api-key','--api-key','sk-3']),keyed);
  assert.deepEqual(commandLine(['--api-key']),keyed);
+ // Pi takes `--` as a value too, so words after one are not known to be past the options.
+ assert.deepEqual(commandLine(['--name','--','--api-key','sk-4']),keyed);
+ assert.deepEqual(commandLine(['--agent-dir','--','--api-key=sk-5']),keyed);
  assert.deepEqual(commandLine(['--model','x','--','say --no-api-key']),['pi','--model','x','--','say --no-api-key']);
  assert.deepEqual(commandLine([]),['pi']);
 });

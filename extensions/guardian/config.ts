@@ -1,7 +1,7 @@
 // Guardian's user preferences, named after the Codex settings they mirror (`approval_policy`, `approvals_reviewer`,
 // `[auto_review]`, `sandbox_mode`, `[sandbox_workspace_write]`; openai/codex @ ce0323f, Apache-2.0). Codex picks its
 // reviewer from a model catalog; here a GPT or other model in Pi's registry reviews, or Claude through `claude -p`.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ThinkingLevel } from '@earendil-works/pi-ai';
@@ -115,20 +115,24 @@ function policyText(section: Record<string, unknown>, name: 'policy' | 'extraPol
   if (inline !== undefined) return text(inline, `autoReview.${name}`, '');
   if (file === undefined) return undefined;
   const path = resolve(configDir, text(file, `autoReview.${name}File`, ''));
+  let contents: string;
   try {
-    return readFileSync(path, 'utf8');
+    contents = readFileSync(path, 'utf8');
   } catch (error) {
     throw new Error(`autoReview.${name}File: cannot read ${path}: ${(error as Error).message}`);
   }
+  // An empty tenant policy would replace the built-in one with nothing.
+  if (name === 'policy' && !contents.trim()) throw new Error(`autoReview.policyFile: ${path} is empty`);
+  return contents;
 }
 
-/** Reads Guardian's config file; a missing file means the defaults. */
+/** Reads Guardian's config file; only an absent file means the defaults, not a dangling link or an unreadable path. */
 export function loadGuardianConfig(path: string): GuardianConfig {
-  if (!existsSync(path)) return DEFAULT_GUARDIAN_CONFIG;
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return DEFAULT_GUARDIAN_CONFIG;
     throw new Error(`Invalid ${path}: ${(error as Error).message}`);
   }
   const config = object(raw, 'config');

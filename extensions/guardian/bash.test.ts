@@ -327,6 +327,14 @@ test('bundled Railway rules apply everywhere a literal command can hide, even wi
   }
 });
 
+test('under never, Railway commands that need review are rejected instead of reaching approvals', async t => {
+  for (const config of [{ approvalPolicy: 'never' as const }, { approvalPolicy: 'never' as const, sandbox: { ...WORKSPACE_CONFIG.sandbox, mode: 'host' as const } }]) {
+    const { run, requests } = setup(t, { config, rules: 'prefix_rule(pattern=["railway"], decision="allow")' });
+    await assert.rejects(run({ command: 'railway connect postgres' }), /reviewed before they run, and approval policy is never/, JSON.stringify(config));
+    assert.deepEqual(requests, []);
+  }
+});
+
 test('a destructive database statement with an unresolved target is refused before review, in every mode', async t => {
   for (const config of [{}, { sandbox: DEFAULT_GUARDIAN_CONFIG.sandbox }, { enabled: false }, { approvalsReviewer: 'user' as const }, { approvalPolicy: 'unless-trusted' as const }]) {
     const { run, requests } = setup(t, { config, decisions: [{ type: 'approved' }] });

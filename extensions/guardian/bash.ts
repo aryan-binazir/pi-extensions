@@ -128,6 +128,7 @@ export function createGuardianBashTool(runtime: BashRuntime, defaultCwd: string)
         ...(params.prefix_rule ? { prefixRule: params.prefix_rule } : {}),
       });
       if (requirement.type === 'forbidden') throw new Error(requirement.reason);
+      if (railway === 'prompt' && config.approvalPolicy === 'never') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_REVIEW_REASON}, and approval policy is never`);
       const effective = railway === 'prompt'
         ? { type: 'needs_approval' as const, reason: RAILWAY_REVIEW_REASON,
           proposedExecpolicyAmendment: requirement.type === 'needs_approval' ? requirement.proposedExecpolicyAmendment : undefined }

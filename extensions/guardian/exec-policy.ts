@@ -1,6 +1,6 @@
 // Ported from openai/codex codex-rs/core/src/exec_policy.rs @ ce0323f (Apache-2.0); see docs/licenses/README.md.
 // POSIX only: the Windows sandbox, PowerShell lowering, and requirements overlays have no counterpart here.
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type Decision, type Evaluation, type HeuristicsFallback, Policy, PolicyParser, type RuleMatch } from './rules.ts';
 import type { DangerousCommandMatch, Shell } from './shell.ts';
@@ -11,7 +11,7 @@ export const REJECT_SANDBOX_APPROVAL_REASON = 'approval required by policy, but 
 export const REJECT_RULES_APPROVAL_REASON = 'approval required by policy rule, but AskForApproval::Granular.rules is false';
 const RULE_EXTENSION = '.rules';
 
-export const BANNED_PREFIX_SUGGESTIONS: readonly (readonly string[])[] = [
+const BANNED_PREFIX_SUGGESTIONS: readonly (readonly string[])[] = [
   ['/bin/bash'], ['/bin/bash', '-c'], ['/bin/bash', '-lc'], ['/bin/sh'], ['/bin/sh', '-c'], ['/bin/sh', '-lc'],
   ['/bin/zsh'], ['/bin/zsh', '-c'], ['/bin/zsh', '-lc'], ['Rscript'], ['bash'], ['bash', '-c'], ['bash', '-lc'],
   ['bun'], ['bun', '-e'], ['bun', 'run'], ['cmd'], ['cmd', '/c'], ['cmd', '/k'], ['cmd.exe'], ['cmd.exe', '/c'], ['cmd.exe', '/k'],
@@ -51,8 +51,6 @@ export interface UnmatchedCommandContext {
 }
 
 const isPolicyMatch = (rule: RuleMatch) => rule.type === 'prefix';
-const sameTokens = (left: readonly string[], right: readonly string[]) =>
-  left.length === right.length && left.every((token, index) => token === right[index]);
 
 /** Loads every `*.rules` file from each directory in order; a missing directory contributes nothing. */
 export async function loadExecPolicy(rulesDirs: readonly string[]): Promise<Policy> {
@@ -64,13 +62,28 @@ export async function loadExecPolicy(rulesDirs: readonly string[]): Promise<Poli
 }
 
 async function collectPolicyFiles(dir: string): Promise<string[]> {
+  let entries;
   try {
-    const entries = await readdir(dir, { withFileTypes: true });
-    return entries.filter(entry => entry.isFile() && entry.name.endsWith(RULE_EXTENSION)).map(entry => join(dir, entry.name)).sort();
+    entries = await readdir(dir, { withFileTypes: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (!entry.name.endsWith(RULE_EXTENSION)) continue;
+    const path = join(dir, entry.name);
+    // `stat` follows the link, so a dangling one fails the load instead of silently dropping its rules.
+    if (entry.isFile() || (entry.isSymbolicLink() && (await stat(path)).isFile())) files.push(path);
+  }
+  return files.sort();
+}
+
+/** Codex's banned suggestions, matched on the executable's basename so `/usr/bin/python3 -c` is refused like `python3 -c`. */
+export function isBannedPrefixSuggestion(prefix: readonly string[]): boolean {
+  const name = (token: string) => token.split('/').pop();
+  return BANNED_PREFIX_SUGGESTIONS.some(banned => banned.length === prefix.length
+    && banned.every((token, index) => index === 0 ? name(token) === name(prefix[0]) : token === prefix[index]));
 }
 
 /** Plain commands from a word-only `bash -lc` script; otherwise the original argv as one command. */
@@ -156,7 +169,7 @@ export function deriveRequestedExecpolicyAmendmentFromPrefixRule(
   fallback: HeuristicsFallback,
 ): string[] | undefined {
   if (!prefixRule?.length) return undefined;
-  if (BANNED_PREFIX_SUGGESTIONS.some(banned => sameTokens(banned, prefixRule))) return undefined;
+  if (isBannedPrefixSuggestion(prefixRule)) return undefined;
   // A rule already matched; another one might conflict or not apply.
   if (matchedRules.some(isPolicyMatch)) return undefined;
   return prefixRuleWouldApproveAllCommands(policy, prefixRule, commands, fallback) ? [...prefixRule] : undefined;

@@ -155,6 +155,10 @@ test('package runners persist as in Codex, and only Codex\'s banned forms are re
     assert.deepEqual(persistableAmendment(shell, prefix), prefix);
   }
   for (const prefix of [['npm', 'run'], ['pnpm', 'run'], ['yarn', 'run'], ['bun']]) assert.equal(persistableAmendment(shell, prefix), undefined, prefix.join(' '));
+  for (const prefix of [['/usr/bin/python3', '-c'], ['/bin/rm'], ['/opt/homebrew/bin/bash', '-lc'], ['/usr/local/bin/npm', 'run']]) {
+    assert.equal(persistableAmendment(shell, prefix), undefined, prefix.join(' '));
+  }
+  assert.deepEqual(persistableAmendment(shell, ['/usr/local/bin/npm', 'test']), ['/usr/local/bin/npm', 'test']);
 });
 
 test('the text layer is blunt: any script naming Railway beside a destructive word is refused', () => {

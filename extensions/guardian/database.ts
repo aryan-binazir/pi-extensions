@@ -458,7 +458,7 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
   const chosenHome = lookup('HOME');
   const startup = !!spec.startup && !skipsStartup && ((spec.startup.env !== undefined && lookup(spec.startup.env) !== undefined)
     || (chosenHome !== undefined && chosenHome !== context.root('HOME')) || context.writes || spec.startup.files(chosenHome ?? homedir()));
-  const local = !unknown && !service && !retargets && !startup && (targets.length ? targets.every(isLocalHost) : spec.defaultLocal);
+  const local = !(unknown && destructive) && !service && !retargets && !startup && (targets.length ? targets.every(isLocalHost) : spec.defaultLocal);
   return { local, destructive, hidden: hidden || retargets || unknown };
 }
 

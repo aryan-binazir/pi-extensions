@@ -169,6 +169,7 @@ test('options are read the way getopt reads them', () => {
   assert.equal(decide("psql -h db.example.com -c 'SELECT 1' -qc 'DROP TABLE customers'"), 'forbidden', '-qc is -q then -c');
   assert.equal(decide("psql --frobnicate -h db.example.com -c 'SELECT 1'"), 'forbidden', 'an unknown option counts as hidden SQL');
   assert.equal(decide("psql -h localhost --frobnicate -c 'DROP TABLE x'"), 'forbidden', 'an unknown option could name the target too');
+  assert.equal(decide("psql -h localhost --frobnicate -c 'SELECT 1'"), undefined, 'an unknown option on a harmless local statement is left alone');
   assert.equal(decide("psql --ho=db.example.com -c 'DROP TABLE users'"), 'forbidden', 'getopt accepts --ho as an abbreviation of --host');
   assert.equal(decide("MYSQL_HOST=db.example.com mysql --prompt -h localhost -e 'DROP TABLE users'"), 'forbidden', '--prompt takes -h as its value');
   assert.equal(decide('mysql -h127.0.0.1 -psecret -e "DROP DATABASE t"'), undefined, "mysql's -p takes only an attached value");

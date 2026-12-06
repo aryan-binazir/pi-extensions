@@ -6,11 +6,12 @@ import { invocations } from './shell.ts';
 import type { ToolCall } from './types.ts';
 
 const switchesFile = `${sep}personal-settings${sep}hooks.yaml`;
-const switchesName = /hooks\.yaml|personal-settings/;
+const switchesName = /hooks\.yaml|personal-settings/i;
 const substitution = /`|\$\(|[<>]\(/;
 const proseOptions: Record<string, string[]> = { git: ['-m', '--message'], gh: ['-b', '--body', '-t', '--title'] };
 const readOnlyCommands = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'stat', 'readlink', 'realpath', 'grep', 'cd', 'pwd', 'echo', 'true']);
 const readOnlyGit = new Set(['status', 'diff', 'log', 'show', 'add', 'commit', 'ls-files']);
+const gitMessageCommands = new Set(['commit', 'commit-tree', 'merge', 'notes', 'stash', 'tag']);
 const runsPrograms = (arg: string) => ['--pre', '--hostname-bin'].some(option => arg === option || arg.startsWith(`${option}=`));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -36,14 +37,17 @@ function safeGit(args: readonly string[]): boolean {
 }
 
 function isProse(name: string, args: readonly string[], i: number): boolean {
-  const options = proseOptions[basename(name)] ?? [];
+  const program = basename(name);
+  if (program === 'git' && !gitMessageCommands.has(args.find((arg, j) => !arg.startsWith('-') && !['-C', '-c'].includes(args[j - 1])) ?? '')) return false;
+  const options = proseOptions[program] ?? [];
   return options.includes(args[i - 1]) || options.some(option => option.startsWith('--') && args[i].startsWith(`${option}=`));
 }
 
 function mentionsSwitches(command: string): boolean {
   if (substitution.test(command) && switchesName.test(command.replace(/['"\\]/g, ''))) return true;
+  const mentions = (word: string) => switchesName.test(word) || word.includes('\0');
   return invocations(command).some(({ assignments, name, args }) =>
-    [...assignments, name].some(word => switchesName.test(word)) || args.some((arg, i) => switchesName.test(arg) && !isProse(name, args, i)));
+    [...assignments, name].some(mentions) || args.some((arg, i) => mentions(arg) && !isProse(name, args, i)));
 }
 
 function onlyReadsOrCommits(command: string): boolean {

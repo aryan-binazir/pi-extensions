@@ -96,8 +96,11 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     const previous = entry.pr;
     const args = ['pr', 'view', '--json', 'number,url,state,isDraft,headRefName', '--', branch];
     entry.pending = Promise.resolve().then(() => exec('gh', args, { cwd, signal, timeout: 10000 }))
-      .then(result => { entry.unavailable = !result.killed && ((result.code !== 0 && !result.stderr.trim()) || unavailable(result.stderr)); entry.pr = parse(result, branch); })
-      .catch(error => { entry.unavailable = unavailable(String(error)); entry.pr = undefined; })
+      .then(result => {
+        entry.unavailable = !result.killed && ((result.code !== 0 && !result.stderr.trim()) || unavailable(result.stderr));
+        if (!result.killed && (result.code === 0 || entry.unavailable || /no pull requests found/i.test(result.stderr))) entry.pr = parse(result, branch);
+      })
+      .catch(error => { entry.unavailable = unavailable(String(error)); })
       .then(() => {
         entry.completed = Date.now(); entry.pending = undefined; entry.controller = undefined;
         for (const listener of entry.listeners) listener(!same(previous, entry.pr));

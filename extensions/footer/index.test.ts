@@ -12,10 +12,9 @@ import { GUARDIAN_STATUS_EVENT } from '../guardian/config.ts';
 
 const GUARDIAN_INDEX = fileURLToPath(new URL('../guardian/index.ts', import.meta.url));
 
-function harness(exec?: ExtensionAPI['exec']) {
+function harness(exec?: ExtensionAPI['exec'], events = createEventBus()) {
   const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
   const statuses: (string | undefined)[] = [];
-  const events = createEventBus();
   statusExtension({
     on: (name: string, hook: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(name, hook),
     exec, events,
@@ -52,6 +51,19 @@ test('renders what its Guardian publishes, whichever session_start runs first, u
   const stopped = h.statuses.length;
   h.events.emit(GUARDIAN_STATUS_EVENT, { text: 'Auto: config error' });
   assert.equal(h.statuses.length, stopped, 'a stopped footer does not render');
+});
+
+test('shutdown releases the Guardian listener, since the event bus outlives /reload', async () => {
+  const bus = createEventBus();
+  let listeners = 0;
+  const h = harness(undefined, { ...bus, on: (channel, handler) => {
+    const off = bus.on(channel, handler); listeners++;
+    return () => { off(); listeners--; };
+  } });
+  await h.emit('session_start');
+  assert.equal(listeners, 1);
+  await h.emit('session_shutdown');
+  assert.equal(listeners, 0);
 });
 
 test('without Guardian the footer shows unavailable with no timer or watcher; headless mode renders nothing', async t => {

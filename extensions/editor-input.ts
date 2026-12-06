@@ -238,7 +238,7 @@ export function installEditorInput(): State {
     };
     // A /reload that loads the first of these extensions has already entered the unpatched bind path.
     const setupShortcuts = prototype.setupExtensionShortcuts;
-    prototype.setupExtensionShortcuts = function (runner) {
+    if (typeof setupShortcuts === 'function') prototype.setupExtensionShortcuts = function (runner) {
       setupShortcuts.call(this, runner);
       shared.attach(this, shared);
     };

@@ -68,6 +68,7 @@ export async function runReviewerTurn(turn: ReviewerTurn): Promise<ReviewOutcome
       if (!calls.length) {
         return assessmentOutcome(response.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''));
       }
+      if (round === MAX_REVIEWER_TOOL_ROUNDS) break;
       for (const call of calls) messages.push(await executeTool(call, turn, signal));
     }
     return { type: 'error', error: { type: 'session', message: `guardian review exceeded ${MAX_REVIEWER_TOOL_ROUNDS} tool rounds`, transient: false } };

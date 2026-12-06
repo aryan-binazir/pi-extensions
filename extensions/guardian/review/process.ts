@@ -90,8 +90,8 @@ class HeadTail {
   }
 
   text(): string {
-    const tail = Buffer.concat(this.tail).toString();
-    return this.omitted ? `${this.head.toString()}\n[... ${this.omitted} bytes omitted ...]\n${tail}` : `${this.head.toString()}${tail}`;
+    if (!this.omitted) return Buffer.concat([this.head, ...this.tail]).toString();
+    return `${this.head.toString()}\n[... ${this.omitted} bytes omitted ...]\n${Buffer.concat(this.tail).toString()}`;
   }
 }
 

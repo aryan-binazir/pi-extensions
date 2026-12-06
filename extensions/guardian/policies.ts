@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import { BANNED_PREFIX_SUGGESTIONS, loadExecPolicy } from './exec-policy.ts';
+import { isBannedPrefixSuggestion, loadExecPolicy } from './exec-policy.ts';
 import { invokesRailwayCli, railwayDecision, RAILWAY_EXTRA_POLICY } from './railway.ts';
 import { Policy } from './rules.ts';
 import type { Shell } from './shell.ts';
@@ -87,8 +87,7 @@ export async function extraPolicy(userExtraPolicy: string | undefined, bundledPa
 export function persistableAmendment(shell: Shell, prefix: readonly string[]): string[] | undefined {
   if (!prefix.length) return undefined;
   if (invokesRailwayCli(prefix) || railwayDecision(shell, [...prefix]) !== undefined) return undefined;
-  const sameTokens = (banned: readonly string[]) => banned.length === prefix.length && banned.every((token, index) => token === prefix[index]);
-  if (BANNED_PREFIX_SUGGESTIONS.some(sameTokens)) return undefined;
+  if (isBannedPrefixSuggestion(prefix)) return undefined;
   // A wrapper prefix allows every command it can carry, so it is never a reusable rule.
   if (WRAPPER_PREFIXES.has(prefix[0].split('/').pop() ?? prefix[0])) return undefined;
   return [...prefix];

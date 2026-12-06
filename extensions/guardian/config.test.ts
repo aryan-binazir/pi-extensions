@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -68,6 +68,18 @@ test('policy text can come from files relative to the config directory', t => {
   assert.deepEqual(loadGuardianConfig(join(dir, 'config.json')).autoReview, { policy: 'My tenant policy.\n', extraPolicy: 'Extra.\n', failureFallback: 'user' });
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoReview: { policy: 'inline', policyFile: 'policy.md' } }));
   assert.throws(() => loadGuardianConfig(join(dir, 'config.json')), /autoReview\.policy and autoReview\.policyFile/);
+  writeFileSync(join(dir, 'policy.md'), ' \n');
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoReview: { policyFile: 'policy.md' } }));
+  assert.throws(() => loadGuardianConfig(join(dir, 'config.json')), /autoReview\.policyFile: .*policy\.md is empty/);
+});
+
+test('only an absent config file means the defaults; an unreadable one is an error', t => {
+  const dir = configDir(t);
+  symlinkSync(join(dir, 'missing.json'), join(dir, 'config.json'));
+  assert.throws(() => loadGuardianConfig(join(dir, 'config.json')), /config\.json/);
+  writeFileSync(join(dir, 'file'), '');
+  assert.throws(() => loadGuardianConfig(join(dir, 'file', 'config.json')), /ENOTDIR/);
+  assert.deepEqual(loadGuardianConfig(join(dir, 'absent', 'config.json')), DEFAULT_GUARDIAN_CONFIG);
 });
 
 test('Codex\'s `untrusted` value selects the unless-trusted policy', t => {

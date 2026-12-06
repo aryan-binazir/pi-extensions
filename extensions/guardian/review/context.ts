@@ -76,9 +76,11 @@ function renderRoleLines(role: 'user' | 'assistant', text: string): string {
 
 const RAW_JSON_LINE_BREAKS = /[\u0085\u2028\u2029]/g;
 
+const escapeRawLineBreaks = (json: string): string =>
+  json.replace(RAW_JSON_LINE_BREAKS, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 /** One-line JSON: no content, however it is encoded, can start a new line, record or section. */
-export const jsonLine = (value: unknown): string =>
-  JSON.stringify(value).replace(RAW_JSON_LINE_BREAKS, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+export const jsonLine = (value: unknown): string => escapeRawLineBreaks(JSON.stringify(value));
 
 /** Hosts bound verified answers before Codex collects them; the newest are kept within this budget. */
 const MAX_VERIFIED_ANSWERS_TOKENS = 8_000;
@@ -264,7 +266,7 @@ export function renderPlannedAction(action: PlannedAction): string[] {
     ...(action.reason === undefined ? [] : ['Retry reason (JSON string):\n', `${jsonLine(action.reason)}\n\n`]),
     'Assess the exact planned action below. Use read-only tool checks when local state matters.\n',
     'Planned action JSON:\n',
-    `${action.json}\n`,
+    `${escapeRawLineBreaks(action.json)}\n`,
     '>>> APPROVAL REQUEST END\n',
   ];
 }

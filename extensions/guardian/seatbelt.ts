@@ -122,15 +122,15 @@ export interface WritableRoot {
 
 /** Codex's legacy workspace-write roots with their read-only carveouts, as resolved on macOS. */
 export function workspaceWriteRoots(policy: SandboxPolicy, cwd: string, env: NodeJS.ProcessEnv): WritableRoot[] {
-  const cwdRoot = normalizeSystemAliases(cwd);
-  const extraRoots = (policy.writableRoots ?? []).map(root => normalizeSystemAliases(root));
+  const cwdRoot = normalizeSystemAliases(resolve(cwd));
+  const extraRoots = (policy.writableRoots ?? []).map(root => normalizeSystemAliases(resolve(root)));
   const tmpdir = env.TMPDIR;
   const writeEntries = [
     cwdRoot,
     ...(!policy.excludeSlashTmp && isDir('/tmp') ? [normalizeSystemAliases('/tmp')] : []),
-    ...(!policy.excludeTmpdirEnvVar && tmpdir && isAbsolute(tmpdir) ? [normalizeSystemAliases(tmpdir)] : []),
+    ...(!policy.excludeTmpdirEnvVar && tmpdir && isAbsolute(tmpdir) ? [normalizeSystemAliases(resolve(tmpdir))] : []),
     ...extraRoots,
-  ].map(root => (root.length > 1 ? root.replace(/\/+$/, '') : root));
+  ];
 
   // Symbolic project-root metadata entries first, then explicit carveouts in Codex's entry order.
   const nonWriteEntries = PROTECTED_METADATA_PATH_NAMES.map(name => join(cwdRoot, name));
@@ -200,7 +200,8 @@ function buildWritePolicy(roots: WritableRoot[]): { policy: string; params: [str
       }
     });
     for (const name of PROTECTED_METADATA_PATH_NAMES) {
-      requireParts.push(`(require-not (regex #"${protectedMetadataNameRegex(root, name).replaceAll('"', '\\"')}"))`);
+      // A `#"..."` raw string cannot contain `"`, so the regex goes in an ordinary escaped string.
+      requireParts.push(`(require-not (regex "${protectedMetadataNameRegex(root, name).replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"))`);
     }
     components.push(`(require-all ${requireParts.join(' ')} )`);
   });

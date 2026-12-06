@@ -1,7 +1,7 @@
 // Ported from openai/codex codex-rs/core/src/exec_policy_tests.rs @ ce0323f (Apache-2.0); see docs/licenses/README.md.
 // Config-layer, Windows/PowerShell, managed-profile, and additional-permissions cases have no counterpart here.
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -74,6 +74,20 @@ test('loads policies from multiple rules dirs in order with file names in errors
   assert.equal(policy.check(['git', 'push'], () => 'allow').decision, 'forbidden');
   await writeFile(join(user, 'broken.rules'), 'prefix_rule(');
   await assert.rejects(loadExecPolicy([shared, user]), /broken\.rules/);
+});
+
+test('symlinked rules files load, and a dangling one fails the load instead of being skipped', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'guardian-exec-policy-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const rules = join(home, 'rules');
+  await mkdir(rules);
+  await mkdir(join(home, 'dir.rules'));
+  await writeFile(join(home, 'shared.rules'), 'prefix_rule(pattern=["rm"], decision="forbidden")');
+  await symlink(join(home, 'shared.rules'), join(rules, 'linked.rules'));
+  await symlink(join(home, 'dir.rules'), join(rules, 'dir.rules'));
+  assert.equal((await loadExecPolicy([rules])).check(['rm'], () => 'allow').decision, 'forbidden');
+  await symlink(join(home, 'missing.rules'), join(rules, 'dangling.rules'));
+  await assert.rejects(loadExecPolicy([rules]), /dangling\.rules/);
 });
 
 test('evaluates bash lc inner commands', () => {
@@ -278,7 +292,8 @@ test('derive requested execpolicy amendment', () => {
   for (const prefix of [['py'], ['py', '-3'], ['pythonw'], ['pyw'], ['pypy'], ['pypy3'],
     ['bash', '-lc'], ['sh', '-c'], ['sh', '-lc'], ['zsh', '-lc'], ['/bin/bash', '-lc'], ['/bin/zsh', '-lc'],
     ['pwsh'], ['pwsh', '-Command'], ['pwsh', '-c'], ['pwsh', '-ec'], ['powershell'], ['powershell', '-Command'],
-    ['powershell', '-c'], ['powershell.exe'], ['powershell.exe', '-Command'], ['powershell.exe', '-c']]) {
+    ['powershell', '-c'], ['powershell.exe'], ['powershell.exe', '-Command'], ['powershell.exe', '-c'],
+    ['/usr/bin/python3', '-c'], ['/bin/rm'], ['/opt/homebrew/bin/bash', '-lc'], ['/usr/bin/env']]) {
     assert.equal(deriveForTest(prefix, []), undefined, JSON.stringify(prefix));
   }
   assert.deepEqual(deriveForTest(['python', '-c', "print('hi')"], []), ['python', '-c', "print('hi')"]);

@@ -198,6 +198,19 @@ test('existing metadata directories are bound read-only', t => {
   assert.ok(indexOfWindow(args.args, ['--bind', dir, dir]) < indexOfWindow(args.args, ['--ro-bind', join(dir, '.git'), join(dir, '.git')]));
 });
 
+test('writable roots spelled with extra separators or dot-dot still bind their metadata read-only', t => {
+  const dir = tempDir(t);
+  const cwd = join(dir, 'cwd'), extra = join(dir, 'extra');
+  mkdirSync(cwd);
+  mkdirSync(join(extra, '.git'), { recursive: true });
+  writeFileSync(join(extra, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  for (const spelling of [`/${extra}`, `${cwd}/../extra/`]) {
+    const args = createFilesystemArgs(workspaceWriteRoots({ ...isolated, writableRoots: [spelling] }, cwd, {}), options(dir));
+    assert.ok(hasWindow(args.args, ['--bind', extra, extra]), spelling);
+    assert.ok(hasWindow(args.args, ['--ro-bind', join(extra, '.git'), join(extra, '.git')]), spelling);
+  }
+});
+
 test('missing writable roots are skipped', t => {
   const dir = tempDir(t);
   const existing = join(dir, 'existing'), missing = join(dir, 'missing');

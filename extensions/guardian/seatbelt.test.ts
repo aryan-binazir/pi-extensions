@@ -41,10 +41,11 @@ function assertSeatbeltDenied(stderr: string, path: string): void {
 
 function protectedMetadataNameRequirements(root: string): string {
   const trimmed = root.length > 1 ? root.replace(/\/+$/, '') : root;
-  const escaped = seatbeltRegexEscape(trimmed);
-  return PROTECTED_METADATA_PATH_NAMES.map(name => escaped === '/'
-    ? `(require-not (regex #"^/${seatbeltRegexEscape(name)}(/.*)?$"))`
-    : `(require-not (regex #"^${escaped}/${seatbeltRegexEscape(name)}(/.*)?$"))`).join(' ');
+  const escaped = seatbeltRegexEscape(trimmed).replaceAll('\\', '\\\\');
+  const name = (metadata: string) => seatbeltRegexEscape(metadata).replaceAll('\\', '\\\\');
+  return PROTECTED_METADATA_PATH_NAMES.map(metadata => escaped === '/'
+    ? `(require-not (regex "^/${name(metadata)}(/.*)?$"))`
+    : `(require-not (regex "^${escaped}/${name(metadata)}(/.*)?$"))`).join(' ');
 }
 
 function populateTmpdir(tmp: string) {
@@ -189,6 +190,35 @@ test('seatbelt protects writable root created as directory', darwin, t => {
   assert.ok(!output.success);
   assert.ok(lstatSync(writableRoot).isDirectory());
   assert.equal(readFileSync(progress, 'utf8'), 'ok');
+});
+
+test('writable roots spelled with extra separators or dot-dot keep their carveouts', darwin, t => {
+  const tmp = realpathSync(tempDir(t));
+  const cwd = join(tmp, 'cwd'), extra = join(tmp, 'extra');
+  mkdirSync(cwd);
+  mkdirSync(join(extra, '.git'), { recursive: true });
+  writeFileSync(join(extra, '.git', 'config'), 'original');
+  for (const spelling of [`/${extra}`, `${cwd}/../extra/`]) {
+    const output = run(createSeatbeltCommandArgs(['/bin/sh', '-c', 'printf ran > "$1/probe" && printf changed > "$1/.git/config"', 'sh', extra],
+      { ...isolatedWorkspace, writableRoots: [spelling] }, cwd), cwd);
+    assert.equal(readFileSync(join(extra, 'probe'), 'utf8'), 'ran', spelling);
+    assert.ok(!output.success && output.stderr.includes('Operation not permitted'), `${spelling}: ${output.stderr}`);
+    assert.equal(readFileSync(join(extra, '.git', 'config'), 'utf8'), 'original', spelling);
+    rmSync(join(extra, 'probe'));
+  }
+});
+
+test('a writable root whose path contains a double quote still runs and protects its metadata', darwin, t => {
+  const tmp = realpathSync(tempDir(t));
+  const cwd = join(tmp, 'cwd'), extra = join(tmp, 'q"x.y');
+  mkdirSync(cwd);
+  mkdirSync(extra);
+  // A missing `.pi` in an extra root is protected only by the metadata-name regex.
+  const output = run(createSeatbeltCommandArgs(['/bin/sh', '-c', 'printf ran > "$1/probe" && mkdir "$1/.pi"', 'sh', extra],
+    { ...isolatedWorkspace, writableRoots: [extra] }, cwd), cwd);
+  assert.equal(readFileSync(join(extra, 'probe'), 'utf8'), 'ran', output.stderr);
+  assert.ok(!output.success && output.stderr.includes('Operation not permitted'), output.stderr);
+  assert.ok(!existsSync(join(extra, '.pi')));
 });
 
 test('seatbelt protects .aws in extra writable home', darwin, t => {

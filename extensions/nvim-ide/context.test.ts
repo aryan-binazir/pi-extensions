@@ -101,7 +101,8 @@ test('ambient context is keyed by file and selection, and a selection the budget
   assert.deepEqual(await editorContext(at(40), [], [], first.ambient), { omittedReferences: 0 });
   assert.notEqual((await editorContext(at(40, '/h.ts'), [], [], first.ambient)).ambient, first.ambient);
   assert.deepEqual(await editorContext(connected, []), { omittedReferences: 0 }, 'a connected editor with no file says nothing');
-  assert.match((await editorContext(connected, [], [], first.ambient)).text!, /^<editor_context>\nNo active editor file is known; the earlier active file and selection no longer apply\.\n/);
+  assert.deepEqual(await editorContext(connected, [], [], first.ambient), { omittedReferences: 0 }, 'a relinked editor that has not reported a selection yet retracts nothing');
+  assert.deepEqual(await editorContext({ connected: false, mentions: 0 }, [], [], first.ambient), { text: '<editor_context>\nThe editor is disconnected; the earlier active file and selection no longer apply.\n</editor_context>', ambient: '', omittedReferences: 0 });
 
   const held: LinkState = { ...connected, selection: { filePath: '/selection.ts', text: 'AMBIENT'.repeat(7000), start: { line: 0, character: 0 }, end: { line: 0, character: 49000 }, isEmpty: false } };
   const whole = await editorContext(held, []);

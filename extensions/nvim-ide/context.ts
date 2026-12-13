@@ -108,7 +108,8 @@ export async function editorContext(state: LinkState, mentions: MentionContent[]
   const sel = state.selection;
   let ambient = ambientKey(sel);
   const fresh = sel && ambient !== delivered ? sel : undefined;
-  const stale = !sel && delivered ? `${state.connected ? 'No active editor file is known' : 'The editor is disconnected'}; the earlier active file and selection no longer apply.` : undefined;
+  // A link that just (re)connected has no selection until the editor reports one, so only a disconnect retracts context.
+  const stale = !sel && !state.connected && delivered ? 'The editor is disconnected; the earlier active file and selection no longer apply.' : undefined;
   const cursorLine = fresh?.isEmpty ? clipped(`Active file: ${pathText(fresh.filePath)} (no selection)`, maxHeaderChars) : undefined;
   if (!mentions.length && !notices.length) {
     const line = stale ?? cursorLine;

@@ -26,7 +26,8 @@ On a submitted turn, the extension returns one hidden `nvim-ide:editor-context` 
 - A cursor move within the same file sends nothing; the cursor line is not part of the context. `nvim_context` returns the live position.
 - A new active file, or a new, changed or released selection, is sent once. A held selection is not repeated on later turns or alongside a send.
 - A turn with nothing new sends no message. After compaction, a fork or tree navigation, the comparison uses the context the model actually has, so missing context is sent again.
-- When the editor disconnects or no file is known after context was delivered, one line says the earlier file and selection no longer apply.
+- When the editor is disconnected after context was delivered, one line says the earlier file and selection no longer apply. A link that has just connected, for example after `/reload` or a resume, knows no selection until Neovim reports one; it sends nothing and retracts nothing in the meantime.
+- A session saved before this change still holds an `editor_context` prompt section; its first turn removes that section, one last system-prompt change.
 - Only a message that states the file or selection counts as delivering it; a send-only message that outlives it through compaction does not.
 - A cursor-only message is the wrapper and one `Active file: <path> (no selection)` line. The heading and reference-data sentence appear whenever a body, send or notice is present.
 

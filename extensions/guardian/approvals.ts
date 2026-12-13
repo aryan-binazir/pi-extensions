@@ -236,15 +236,15 @@ export class Approvals {
       record({ decider: 'policy', verdict: 'rejected', rationale: NO_INTERACTIVE_USER, failureKind: 'no_interactive_user' });
       return { type: 'rejected', message: NO_INTERACTIVE_USER };
     }
-    const always = request.amendment && `Yes, and don't ask again for commands that start with \`${request.amendment.join(' ')}\``;
-    const options = always ? [YES, always, NO] : [YES, NO];
-    const actionJson = request.audit && formatActionPretty(request.action);
-    const actionDisplay = actionJson && actionJson.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => {
+    const visible = (text: string) => text.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => {
       const code = char.codePointAt(0)!.toString(16);
       return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, '0')}`;
     });
-    const title = [request.justification ?? 'Allow this action?', request.summary,
-      ...(actionJson ? [`Complete action (${Buffer.byteLength(actionJson)} bytes):`, actionDisplay, request.summary] : []), request.reason].filter(Boolean).join('\n');
+    const always = request.amendment && visible(`Yes, and don't ask again for commands that start with \`${request.amendment.join(' ')}\``);
+    const options = always ? [YES, always, NO] : [YES, NO];
+    const actionJson = request.audit && formatActionPretty(request.action);
+    const title = visible([request.justification ?? 'Allow this action?', request.summary,
+      ...(actionJson ? [`Complete action (${Buffer.byteLength(actionJson)} bytes):`, actionJson, request.summary] : []), request.reason].filter(Boolean).join('\n'));
     const choice = await ctx.ui.select(title, options, { signal });
     if (cancelled()) {
       record({ decider: 'user', verdict: 'aborted', rationale: APPROVAL_CANCELLED });

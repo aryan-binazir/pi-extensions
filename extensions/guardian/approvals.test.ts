@@ -125,6 +125,20 @@ test('the user prompt offers Codex choices, including persisting the proposed pr
   assert.deepEqual(await headless.approvals.request(request, headless.ctx), { type: 'rejected', message: 'approval required, but no interactive user is available to approve it' });
 });
 
+test('the shell and file approval prompt shows control characters from the agent as escapes', async () => {
+  const command = 'rm -rf build \u001b[1A\u001b[2K\rls -la';
+  const h = harness([], { approvalsReviewer: 'user' }, { choice: "Yes, and don't ask again" });
+  const decision = await h.approvals.request({ action: { tool: 'bash', command: ['bash', '-lc', command] }, summary: command,
+    justification: 'Clean up?\u001b[2K', reason: 'policy\u009b1A\u202e', amendment: ['rm', '\u001b[1A'] }, h.ctx);
+  const [title, options] = h.prompts[0];
+  assert.equal(title, 'Clean up?\\u001b[2K\nrm -rf build \\u001b[1A\\u001b[2K\\u000dls -la\npolicy\\u009b1A\\u202e');
+  assert.equal(options[1], "Yes, and don't ask again for commands that start with `rm \\u001b[1A`");
+  assert.deepEqual(decision, { type: 'approved', persist: ['rm', '\u001b[1A'] }, 'the escaped label still selects the unescaped rule');
+  const multiline = harness([], { approvalsReviewer: 'user' }, { choice: 'Yes, proceed' });
+  await multiline.approvals.request({ ...request, summary: 'echo one\necho two' }, multiline.ctx);
+  assert.equal(multiline.prompts[0][0], 'Allow this action?\necho one\necho two', 'line breaks in a command stay line breaks');
+});
+
 test('manual approval text matches Codex GuardianApprovedAction', () => {
   assert.equal(manualApprovalMessage('{"a":1}'), `${MANUAL_APPROVAL_DEVELOPER_PREFIX}\n\nTreat this as approval to perform that exact action in the same context in which it was originally requested.\nDo not assume this also authorizes similar operations with different payloads.\n\nApproved action:\n{"a":1}`);
   assert.equal(formatActionPretty({ b: { d: 1, c: [{ f: 1, e: 2 }] }, a: null }), '{\n  "a": null,\n  "b": {\n    "c": [\n      {\n        "e": 2,\n        "f": 1\n      }\n    ],\n    "d": 1\n  }\n}');

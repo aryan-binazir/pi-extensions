@@ -57,3 +57,14 @@ test('appended rules parse back to the same prefix, including escaped tokens', a
   assert.deepEqual(parser.build().check([...prefix, 'more'], () => 'prompt').matchedRules,
     [{ type: 'prefix', matchedPrefix: prefix, decision: 'allow' }]);
 });
+
+test('refuses a prefix the rules parser could not load back', async t => {
+  const path = await policyPath(t);
+  await appendAllowPrefixRule(path, ['ls']);
+  for (const token of ['\ud83d', 'half \udc00 pair']) {
+    await assert.rejects(appendAllowPrefixRule(path, ['echo', token]), /well-formed Unicode/);
+  }
+  const contents = await readFile(path, 'utf8');
+  assert.equal(contents, 'prefix_rule(pattern=["ls"], decision="allow")\n');
+  new PolicyParser().parse('default.rules', contents);
+});

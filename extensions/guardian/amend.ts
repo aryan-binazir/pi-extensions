@@ -6,6 +6,7 @@ import { dirname } from 'node:path';
 
 export async function appendAllowPrefixRule(policyPath: string, prefix: readonly string[]): Promise<void> {
   if (!prefix.length) throw new Error('prefix rule requires at least one token');
+  if (prefix.some(token => /\p{Cs}/u.test(token))) throw new Error('prefix rule tokens must be well-formed Unicode');
   const pattern = `[${prefix.map(token => JSON.stringify(token)).join(', ')}]`;
   await appendRuleLine(policyPath, `prefix_rule(pattern=${pattern}, decision="allow")`);
 }

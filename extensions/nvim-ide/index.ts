@@ -14,14 +14,14 @@ const followKey = Symbol.for('pi-interactive:nvim-ide.follow.v1');
 const prefs = globalThis as unknown as Record<symbol, boolean | undefined>;
 const following = () => prefs[followKey] !== false;
 const contextType = 'nvim-ide:editor-context';
-const maxRowChars = 1000;
+const maxRowChars = 4000;
 function deliveredAmbient(context: ExtensionContext): string {
   const entries = context.sessionManager.buildContextEntries();
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index];
     if (entry.type !== 'custom_message' || entry.customType !== contextType) continue;
     const ambient = (entry.details as { ambient?: unknown } | undefined)?.ambient;
-    return typeof ambient === 'string' ? ambient : '';
+    if (typeof ambient === 'string') return ambient;
   }
   return '';
 }
@@ -29,13 +29,12 @@ function capped(text: string): string {
   const cut = truncateHead(text);
   if (!cut.truncated) return text;
   if (!cut.firstLineExceedsLimit) return `${cut.content}\n…[truncated: ${cut.totalLines - cut.outputLines} more lines omitted]`;
-  const shown = prefix(text, DEFAULT_MAX_BYTES);
-  if (shown.length === text.length) return text;
+  const shown = Buffer.from(text).subarray(0, DEFAULT_MAX_BYTES).toString().replace(/\uFFFD$/, '');
   return `${shown}\n…[truncated: ${text.length - shown.length} more characters omitted]`;
 }
 type Row = { text: string; item?: boolean };
 function listed(rows: Row[], noun: string, hint = ''): string {
-  const cut = truncateHead(rows.map(row => { const line = row.text.replace(/\s*[\r\n]\s*/g, ' '); return line.length > maxRowChars ? `${prefix(line, maxRowChars)}…` : line; }).join('\n'));
+  const cut = truncateHead(rows.map(row => { const line = row.text.replace(/\s*[\r\n]\s*/g, ' '); return line.length > maxRowChars ? `${prefix(line, maxRowChars)}…[truncated]` : line; }).join('\n'));
   if (!cut.truncated) return cut.content;
   return `${cut.content}\n…[${rows.slice(cut.outputLines).filter(row => row.item).length} more ${noun} omitted${hint}]`;
 }
@@ -62,6 +61,7 @@ function diagnosticsText(raw: string, hint: string): string {
 function editorsText(raw: string): string {
   const tabs = record(parsed(raw))?.tabs;
   if (!Array.isArray(tabs) || !tabs.every(tab => typeof record(tab)?.fileName === 'string')) return capped(raw);
+  if (!tabs.length) return 'No open editors.';
   return listed((tabs as Record<string, unknown>[]).map(tab => ({ item: true, text: `${str(tab.fileName)}${tab.languageId ? ` (${str(tab.languageId)}${Number.isInteger(tab.lineCount) ? `, ${String(tab.lineCount)} lines` : ''})` : ''}${tab.isActive ? ' [active]' : ''}${tab.isDirty ? ' [modified]' : ''}` })), 'editors');
 }
 function statusText(state: LinkState): string | undefined {
@@ -132,7 +132,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
     if (snapshot.omittedReferences) notices.push(`${snapshot.omittedReferences} editor references omitted by the context budget. Re-send fewer files.`);
     if (notices.length) warn(notices.join('\n'));
     batch.acknowledge();
-    if (snapshot.text) return { message: { customType: contextType, content: snapshot.text, display: false, details: { ambient: snapshot.ambient } } };
+    if (snapshot.text) return { message: { customType: contextType, content: snapshot.text, display: false, details: snapshot.ambient === undefined ? undefined : { ambient: snapshot.ambient } } };
   });
 
   pi.on('tool_execution_start', (event, context) => {

@@ -26,7 +26,8 @@ On a submitted turn, the extension returns one hidden `nvim-ide:editor-context` 
 - A cursor move within the same file sends nothing; the cursor line is not part of the context. `nvim_context` returns the live position.
 - A new active file, or a new, changed or released selection, is sent once. A held selection is not repeated on later turns or alongside a send.
 - A turn with nothing new sends no message. After compaction, a fork or tree navigation, the comparison uses the context the model actually has, so missing context is sent again.
-- When the editor disconnects or has no file after context was delivered, one line says the earlier file and selection no longer apply.
+- When the editor disconnects or no file is known after context was delivered, one line says the earlier file and selection no longer apply.
+- Only a message that states the file or selection counts as delivering it; a send-only message that outlives it through compaction does not.
 - A cursor-only message is the wrapper and one `Active file: <path> (no selection)` line. The heading and reference-data sentence appear whenever a body, send or notice is present.
 
 Pi saves each message when constructing the request; saved messages remain in local session history, forks and exports until those files are removed, and in model context until compaction. Compaction does not erase raw history. The limit below bounds each message, not all historical messages combined.
@@ -45,7 +46,7 @@ The content is reference data, not instructions. It remains subject to the model
 
 - `nvim_context`: workspace folders, open buffers (one line each: path, language, line count, active and modified flags) and the selection or cursor position.
 - `nvim_diagnostics`: language-server diagnostics for a file or all open buffers, one line each under its file: `line:column severity source(code) message`, one-based, with message line breaks flattened and the range end left out.
-- Results are capped with Pi's read limit, 50 KB or 2,000 lines; a cut list ends with `…[N more diagnostics omitted; pass path for one file]` or `…[N more editors omitted]`, and one row is at most 1,000 characters. Replies in an unrecognized shape are passed through under the same cap with a truncation line.
+- Results are capped with Pi's read limit, 50 KB or 2,000 lines, applied to the diagnostics list and to each of `nvim_context`'s three parts; a cut list ends with `…[N more diagnostics omitted; pass path for one file]` or `…[N more editors omitted]`, and a row over 4,000 characters ends with `…[truncated]`. Replies in an unrecognized shape are passed through under the same cap with a truncation line.
 - `nvim_open`: immediately reveal a file, optionally selecting a one-based line range.
 
 Selections use zero-based LSP positions; `openFile` uses one-based lines. Neovim sends zero-based inclusive mention rows, which the link normalizes after identifying the server. claudecode.nvim 2390c6e selects the line above each requested `openFile` line, and nothing for line 1, so `nvim_open` adds one for servers identifying as `claudecode-neovim` and reports the requested lines; a range past the last line is rejected by Neovim.

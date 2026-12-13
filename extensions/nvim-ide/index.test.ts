@@ -104,7 +104,7 @@ test('editor context is a per-turn message that is sent only when the file or se
     const turn = () => fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
     cursor(0);
     await until(() => status.at(-1) === 'Neovim ✓ a.ts:1');
-    assert.deepEqual(ctx.sessionManager.entries, [], 'unsubmitted editor notifications write nothing');
+    assert.equal(ctx.sessionManager.entries.length, 0, 'unsubmitted editor notifications write nothing');
     const first = await turn();
     assert.equal(first.context, `<editor_context>\nActive file: ${file} (no selection)\n</editor_context>`);
     assert.equal(first.forcedSystemPrompt, undefined);
@@ -125,6 +125,16 @@ test('editor context is a per-turn message that is sent only when the file or se
     assert.match(sent.context, /User sent from editor: .*a\.ts lines 1-1\n```\nline1\n```/);
     assert.doesNotMatch(sent.context, /Selected lines|Active file/, 'a send does not repeat the held selection');
     assert.equal(await turn(), undefined, 'the turn after a send repeats nothing');
+    const kept = ctx.sessionManager.entries.splice(0).at(-1);
+    ctx.sessionManager.entries.push(kept);
+    assert.match((await turn()).context, /Selected lines 2-2:/, 'a send that survives compaction does not stand in for the selection that was summarized away');
+
+    ide.broadcast('at_mentioned', { filePath: file, lineStart: 1, lineEnd: 1 });
+    await settle();
+    ctx.sessionManager.buildContextEntries = () => { throw new Error('request preparation failed'); };
+    await assert.rejects(turn(), /request preparation failed/);
+    ctx.sessionManager.buildContextEntries = () => ctx.sessionManager.entries;
+    assert.match((await turn()).context, /User sent from editor: .*a\.ts lines 2-2\n```\nline2\n```/, 'a failed preparation keeps the send for the next turn');
 
     cursor(0);
     await until(() => status.at(-1) === 'Neovim ✓ a.ts:1');
@@ -462,6 +472,12 @@ test('editor tool results are compact and capped with an explicit omission count
     const raw = await run('nvim_diagnostics');
     assert.ok(raw.length < 52000);
     assert.ok(raw.endsWith(`\n…[truncated: ${200000 - 51200} more characters omitted]`), 'an unrecognized reply is still bounded');
+    reply = '語'.repeat(40000);
+    assert.ok(Buffer.byteLength(await run('nvim_diagnostics')) <= 51 * 1024, 'the bound is in bytes, not characters');
+    reply = JSON.stringify([{ uri: 'file:///work/a.ts', diagnostics: [{ ...diagnostic(0), message: 'm'.repeat(5000) }] }]);
+    assert.match(await run('nvim_diagnostics'), /m{3000}…\[truncated\]$/, 'a clipped row says so');
+    reply = JSON.stringify({ tabs: [] });
+    assert.ok((await run('nvim_context')).includes('Open editors:\nNo open editors.\n'));
 
     reply = JSON.stringify({ tabs: Array.from({ length: 2500 }, (_, index) => ({ uri: `file:///work/${index}.ts`, fileName: `/work/${index}.ts`, isActive: index === 0, isDirty: index === 1, languageId: 'typescript', lineCount: 10, label: `${index}.ts`, isPinned: false })) });
     const context = await run('nvim_context');

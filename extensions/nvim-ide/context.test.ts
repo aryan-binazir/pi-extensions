@@ -98,16 +98,16 @@ test('ambient context is keyed by file and selection, and a selection the budget
   const at = (line: number, filePath = '/g.ts'): LinkState => ({ ...connected, selection: { text: '', filePath, start: { line, character: 0 }, end: { line, character: 0 }, isEmpty: true } });
   const first = await editorContext(at(0), []);
   assert.equal(first.text, '<editor_context>\nActive file: /g.ts (no selection)\n</editor_context>');
-  assert.deepEqual(await editorContext(at(40), [], [], first.ambient), { ambient: first.ambient, omittedReferences: 0 });
+  assert.deepEqual(await editorContext(at(40), [], [], first.ambient), { omittedReferences: 0 });
   assert.notEqual((await editorContext(at(40, '/h.ts'), [], [], first.ambient)).ambient, first.ambient);
-  assert.deepEqual(await editorContext(connected, []), { ambient: '', omittedReferences: 0 }, 'a connected editor with no file says nothing');
-  assert.match((await editorContext(connected, [], [], first.ambient)).text!, /^<editor_context>\nThe editor has no active file; the earlier active file and selection no longer apply\.\n/);
+  assert.deepEqual(await editorContext(connected, []), { omittedReferences: 0 }, 'a connected editor with no file says nothing');
+  assert.match((await editorContext(connected, [], [], first.ambient)).text!, /^<editor_context>\nNo active editor file is known; the earlier active file and selection no longer apply\.\n/);
 
   const held: LinkState = { ...connected, selection: { filePath: '/selection.ts', text: 'AMBIENT'.repeat(7000), start: { line: 0, character: 0 }, end: { line: 0, character: 49000 }, isEmpty: false } };
   const whole = await editorContext(held, []);
   const sent = [{ mention: { filePath: '/sent.ts', lineStart: 1, lineEnd: 1 }, text: 'SENT'.repeat(25000) }];
   const withSend = await editorContext(held, sent, [], whole.ambient);
-  assert.equal(withSend.ambient, whole.ambient);
+  assert.equal(withSend.ambient, undefined, 'a message without the selection does not claim to carry it');
   assert.ok(!withSend.text!.includes('AMBIENT') && !withSend.text!.includes('Active file'));
   const squeezed = await editorContext(held, sent);
   assert.notEqual(squeezed.ambient, whole.ambient, 'a selection that did not fit is not recorded as delivered');

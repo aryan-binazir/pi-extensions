@@ -5,7 +5,7 @@ import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import {
-  type BwrapLauncher, bwrapHasUserNamespaceAccess, bwrapIdentity, findBwrapLauncher, isWsl1, launcherSummary, MISSING_BWRAP_WARNING, NO_BWRAP_WARNING,
+  type BwrapLauncher, bwrapHasUserNamespaceAccess, findBwrapLauncher, isWsl1, launcherSummary, MISSING_BWRAP_WARNING, NO_BWRAP_WARNING,
   USER_NAMESPACE_WARNING, WSL1_BWRAP_WARNING,
 } from './bwrap-launcher.ts';
 import { createBwrapCommandArgs, createProcPreflightArgs, FIRST_BIND_DATA_FD, isProcMountFailure, withAsPid1, withOptionsBeforeCommand } from './bwrap.ts';
@@ -113,38 +113,22 @@ const seatbeltSandbox: PlatformSandbox = {
   },
 };
 
-const PROC_MOUNTS = Symbol.for('pi-interactive:guardian.proc-mounts.v1');
-const procPreflights = new Map<string, Promise<boolean>>();
-
-/** The bubblewrap builds and network modes that mounted a fresh `/proc`, kept for the process across `/reload`. */
-function provenProcMounts(): Set<string> {
-  const registry = globalThis as unknown as Record<symbol, Set<string> | undefined>;
-  return registry[PROC_MOUNTS] ??= new Set();
-}
+const procMountSupport = new Map<string, Promise<boolean>>();
 
 /**
  * Whether bubblewrap may mount a fresh `/proc` here; some containers forbid it, and Codex then runs without one.
- * Codex probes before every command; Guardian probes once per bubblewrap build and network mode. Only a proven mount
- * outlives `/reload`: if the host forbids it later, bubblewrap refuses to start, whereas a kept refusal would go on
- * exposing the host's `/proc`. A preflight that failed for another reason proves nothing, so the next command probes.
+ * Codex probes before every command; Guardian probes once per bubblewrap and network mode.
  */
 function procMountSupported(program: string, networkMode: 'full-access' | 'isolated'): Promise<boolean> {
-  const identity = bwrapIdentity(program);
-  const key = `${identity}\0${networkMode}`;
-  if (!identity || provenProcMounts().has(key)) return Promise.resolve(true);
-  let supported = procPreflights.get(key);
+  const key = `${program}\0${networkMode}`;
+  let supported = procMountSupport.get(key);
   if (!supported) {
     let stderr = '';
     supported = runBounded(program, withAsPid1(createProcPreflightArgs(networkMode)), {
       cwd: '/', timeoutMs: PREFLIGHT_TIMEOUT_MS, maxBytes: 0,
       onData: (chunk, stream) => { if (stream === 'stderr') stderr += chunk.toString(); },
-    }).then(({ exitCode }) => {
-      if (isProcMountFailure(stderr)) return false;
-      if (exitCode === 0) provenProcMounts().add(key);
-      procPreflights.delete(key);
-      return true;
-    });
-    procPreflights.set(key, supported);
+    }).then(() => !isProcMountFailure(stderr));
+    procMountSupport.set(key, supported);
   }
   return supported;
 }

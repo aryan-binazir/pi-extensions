@@ -122,19 +122,15 @@ export interface BwrapCapabilities {
   supportsPerms: boolean;
 }
 
-const CAPABILITIES = Symbol.for('pi-interactive:guardian.bwrap-capabilities.v1');
-const unusable = new Set<string>();
+const capabilityCache = new Map<string, BwrapCapabilities | undefined>();
 const capabilityProbes = new Map<string, { controller: AbortController; result: Promise<BwrapCapabilities | undefined>; waiters: number }>();
 
-/** Names this build of the program at `path`, so a replaced binary is probed again; undefined when it is missing. */
-export function bwrapIdentity(path: string): string | undefined {
-  try { const info = statSync(path); return `${path}:${info.ino}:${info.mtimeMs}:${info.size}`; } catch { return undefined; }
-}
+const USABLE = Symbol.for('pi-interactive:guardian.usable-bwraps.v1');
 
-/** Usable builds, kept for the process so `/reload` does not ask again; plain data, as it outlives this module. */
-function knownCapabilities(): Map<string, BwrapCapabilities> {
-  const registry = globalThis as unknown as Record<symbol, Map<string, BwrapCapabilities> | undefined>;
-  return registry[CAPABILITIES] ??= new Map();
+/** Builds whose help listed everything Guardian needs, kept for the process; `/reload` asks any other one again. */
+function usableBuilds(): Set<string> {
+  const registry = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+  return registry[USABLE] ??= new Set();
 }
 
 /**
@@ -143,10 +139,10 @@ function knownCapabilities(): Map<string, BwrapCapabilities> {
  */
 export async function bwrapCapabilities(path: string, signal?: AbortSignal): Promise<BwrapCapabilities | undefined> {
   signal?.throwIfAborted();
-  const key = bwrapIdentity(path);
-  if (!key || unusable.has(key)) return undefined;
-  const known = knownCapabilities().get(key);
-  if (known) return known;
+  let key: string;
+  try { const info = statSync(path); key = `${path}:${info.ino}:${info.mtimeMs}:${info.size}`; } catch { return undefined; }
+  if (usableBuilds().has(key)) return { supportsPerms: true };
+  if (capabilityCache.has(key)) return capabilityCache.get(key);
   let probe = capabilityProbes.get(key);
   if (!probe) {
     const controller = new AbortController();
@@ -155,7 +151,7 @@ export async function bwrapCapabilities(path: string, signal?: AbortSignal): Pro
       const capabilities = result.spawnError || result.timedOut || result.aborted || !help.includes('--as-pid-1')
         ? undefined : { supportsPerms: help.includes('--perms') };
       if (!controller.signal.aborted) {
-        if (capabilities) knownCapabilities().set(key, capabilities); else unusable.add(key);
+        if (capabilities?.supportsPerms) usableBuilds().add(key); else capabilityCache.set(key, capabilities);
       }
       return capabilities;
     }).finally(() => { if (capabilityProbes.get(key)?.controller === controller) capabilityProbes.delete(key); });

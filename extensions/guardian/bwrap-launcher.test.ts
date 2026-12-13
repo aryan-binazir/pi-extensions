@@ -342,7 +342,7 @@ function dirname(path: string): string {
   return join(path, '..');
 }
 
-test('a reload reuses a usable bwrap without spawning it, but not a replaced, failed or abandoned one', async t => {
+test('a reload reuses a usable bwrap without spawning it, but not a replaced, unusable or abandoned one', async t => {
   const dir = tempDir(t), count = join(dir, 'count'), slow = join(dir, 'slow');
   const probes = () => { try { return readFileSync(count, 'utf8').length; } catch { return 0; } };
   const fresh = (round: number) => import(`./bwrap-launcher.ts?reload=${round}`) as Promise<typeof import('./bwrap-launcher.ts')>;
@@ -353,25 +353,28 @@ test('a reload reuses a usable bwrap without spawning it, but not a replaced, fa
   assert.deepEqual(await bwrapCapabilities(bwrap), { supportsPerms: true });
   assert.deepEqual(await (await fresh(1)).bwrapCapabilities(bwrap), { supportsPerms: true });
   assert.equal(probes(), 1, 'a second module instance does not spawn bwrap');
-  writeExecutable(bwrap, script("printf '%s\\n' --as-pid-1"));
-  assert.deepEqual(await (await fresh(2)).bwrapCapabilities(bwrap), { supportsPerms: false });
+  writeExecutable(bwrap, script(`${usable} --replaced`));
+  assert.deepEqual(await (await fresh(2)).bwrapCapabilities(bwrap), { supportsPerms: true });
   assert.equal(probes(), 2, 'a replaced binary is probed again');
 
-  const failing = writeFakeBwrap(join(dir, 'failing'), script('exit 1'));
-  assert.equal(await bwrapCapabilities(failing), undefined);
-  assert.equal(await bwrapCapabilities(failing), undefined);
-  assert.equal(probes(), 3, 'one module instance asks an unusable bwrap once');
-  assert.equal(await (await fresh(3)).bwrapCapabilities(failing), undefined);
-  assert.equal(probes(), 4, 'a reload asks it again');
+  let ran = probes();
+  for (const [name, body, expected] of [['failing', 'exit 1', undefined], ['no-perms', "printf '%s\\n' --as-pid-1", { supportsPerms: false }]] as const) {
+    const unusable = writeFakeBwrap(join(dir, name), script(body));
+    assert.deepEqual(await bwrapCapabilities(unusable), expected);
+    assert.deepEqual(await bwrapCapabilities(unusable), expected);
+    assert.equal(probes(), ran + 1, `one module instance asks a ${name} bwrap once`);
+    assert.deepEqual(await (await fresh(3)).bwrapCapabilities(unusable), expected);
+    assert.equal(probes(), ran += 2, `a reload asks a ${name} bwrap again`);
+  }
 
   writeFileSync(slow, '');
   const abandoned = writeFakeBwrap(join(dir, 'abandoned'), script(`${usable}\n[ ! -e '${slow}' ] || exec /bin/sleep 30`));
   const controller = new AbortController();
   const resolving = assert.rejects(bwrapCapabilities(abandoned, controller.signal), /owned cancellation/);
-  for (let attempt = 0; attempt < 200 && probes() < 5; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  for (let attempt = 0; attempt < 200 && probes() === ran; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
   controller.abort(new Error('owned cancellation'));
   await resolving;
   fs.rmSync(slow);
   assert.deepEqual(await (await fresh(4)).bwrapCapabilities(abandoned), { supportsPerms: true });
-  assert.equal(probes(), 6, 'an aborted probe left no answer behind');
+  assert.equal(probes(), ran + 2, 'an aborted probe left no answer behind');
 });

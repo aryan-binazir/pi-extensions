@@ -2,9 +2,10 @@
 // guardian_review_request_layout snapshot @ ce0323f (Apache-2.0); see docs/licenses/README.md.
 // Collection cases are expressed over Pi session entries instead of Codex response items.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
-  collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_DEVELOPER_PREFIX, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript,
+  clearSessionTranscriptWindow, collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_DEVELOPER_PREFIX, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript,
   prepareTranscript,
   renderPlannedAction, renderRecord, type TranscriptEntry, truncateText,
 } from './context.ts';
@@ -401,4 +402,87 @@ test('a session whose user entries fill the message slack keeps the sliding wind
     entries.push(...toolTurn(turn));
     assert.deepEqual(prepareSessionTranscript('window-budget', entries), prepareTranscript(entries), 'the window is not widened, so no user entry is shortened for it');
   }
+});
+
+const custom = (customType: string, content: unknown) => ({ type: 'custom_message', id: String(++clock), parentId: null, timestamp: '', customType, content, display: true });
+const blocks = (...texts: string[]) => texts.map(text => ({ type: 'text', text }));
+const shell = (command: string, output: string, extra: object = {}) => message({ role: 'bashExecution', command, output, exitCode: 0, cancelled: false, truncated: false, ...extra });
+const ask = (id: string) => assistant([{ type: 'toolCall', id, name: 'questionnaire', arguments: { questions: [{ id: 'go', prompt: 'Deploy?', options: [] }] } }]);
+const answered = { cancelled: false, answers: [{ id: 'go', value: 'yes', label: 'Yes', wasCustom: false }] };
+
+const mixedBranch = () => [
+  user('Fix the build.'),
+  user('  \n\t'),
+  user(blocks(' ', '\n')),
+  user([...blocks('first', '', 'second'), { type: 'image', data: 'x', mimeType: 'image/png' }]),
+  assistant([{ type: 'text', text: ' ﻿ ' }, { type: 'text', text: 'On it.' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }]),
+  message({ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [...blocks('one', ''), { type: 'image', data: 'x', mimeType: 'image/png' }, ...blocks(' ', 'two')], isError: false }),
+  message({ role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: blocks(' ', '\r\n'), isError: false }),
+  message({ role: 'toolResult', toolCallId: 'c3', toolName: 'read', content: [], isError: false }),
+  message({ role: 'toolResult', toolCallId: 'c4', toolName: 'read', content: 'plain string', isError: false }),
+  shell('git status', 'clean'),
+  shell('', ''),
+  shell('secret', 'x', { excludeFromContext: true }),
+  custom('subagent-result', 'child says hi'),
+  custom('subagent-result', blocks('part a', 'part b')),
+  custom('subagent-result', blocks(' ', '\t')),
+  custom(MANUAL_APPROVAL_MESSAGE_TYPE, blocks(MANUAL_APPROVAL_DEVELOPER_PREFIX, 'Approved action: git push')),
+  custom(MANUAL_APPROVAL_MESSAGE_TYPE, 'not an approval'),
+  message({ role: 'custom', customType: 'note', content: blocks('from a custom role') }),
+  ask('q1'),
+  toolResult('q1', 'questionnaire', '{"go":"yes"}', answered),
+  ask('q2'),
+  toolResult('q2', 'questionnaire', ' \n', answered),
+];
+
+test('a mixed branch yields the same transcript entries and verified answers as reading every entry\'s text up front', () => {
+  const { transcript, trustedUserAnswers } = collectReviewEvidence(mixedBranch() as never);
+  assert.deepEqual(transcript.map(({ kind, label, text }) => [kind, label ?? '', text]), [
+    ['user', '', 'Fix the build.'],
+    ['user', '', 'first\nsecond'],
+    ['protected_assistant', '', 'On it.'],
+    ['tool_call', 'tool bash call', '{"command":"ls"}'],
+    ['tool_output', 'tool bash result', 'one\n \ntwo'],
+    ['tool_output', 'tool read result', 'plain string'],
+    ['tool_output', 'user shell command', '$ git status\nclean'],
+    ['tool_output', 'user shell command', '$ \n'],
+    ['tool_output', 'subagent-result message', 'child says hi'],
+    ['tool_output', 'subagent-result message', 'part a\npart b'],
+    ['developer', '', `${MANUAL_APPROVAL_DEVELOPER_PREFIX}\nApproved action: git push`],
+    ['tool_output', `${MANUAL_APPROVAL_MESSAGE_TYPE} message`, 'not an approval'],
+    ['tool_output', 'note message', 'from a custom role'],
+    ['tool_call', 'tool questionnaire call', '{"questions":[{"id":"go","prompt":"Deploy?","options":[]}]}'],
+    ['tool_output', 'tool questionnaire result', '{"go":"yes"}'],
+    ['tool_call', 'tool questionnaire call', '{"questions":[{"id":"go","prompt":"Deploy?","options":[]}]}'],
+  ]);
+  assert.equal(trustedUserAnswers.length, 2, 'the answer whose result has no text is unavailable, with a host notice');
+  assert.match(trustedUserAnswers[0], /^Host notice: /);
+  assert.equal(trustedUserAnswers[1], 'Retained source order: 15\nassistant: Deploy?\nuser: Yes\n');
+});
+
+test('the review request for a large mixed branch is byte-identical to the one built from eagerly read text', () => {
+  const branch: unknown[] = mixedBranch();
+  for (let turn = 0; turn < 120; turn++) {
+    const size = 200 + (turn * 7919) % 9_000;
+    branch.push(
+      assistant([{ type: 'text', text: turn % 5 ? `step ${turn} ${'é'.repeat(turn % 40)}` : ' ' }, { type: 'toolCall', id: `t${turn}`, name: 'bash', arguments: { command: `run ${turn}`, timeout: turn } }]),
+      message({ role: 'toolResult', toolCallId: `t${turn}`, toolName: 'bash', content: turn % 7 ? blocks(`${turn} `.repeat(size / 4), turn % 3 ? '€'.repeat(size / 3) : '') : blocks('', ' '), isError: false }),
+    );
+    if (turn % 11 === 0) branch.push(shell(`echo ${turn}`, 'line\n'.repeat(size / 5)));
+    if (turn % 13 === 0) branch.push(custom('subagent-result', turn % 2 ? blocks(`child ${turn}`, 'z'.repeat(size)) : `child ${turn}`));
+    if (turn % 17 === 0) branch.push(user(blocks(`next ${turn}`, 'please')), ask(`a${turn}`), toolResult(`a${turn}`, 'questionnaire', turn % 2 ? '{}' : '\n', answered));
+  }
+  const { transcript, trustedUserAnswers } = collectReviewEvidence(branch as never);
+  const request = composeReviewRequest({ transcript: prepareTranscript(transcript), sessionId: 's', trustedUserAnswers, environmentId: 'local', plannedAction: { json: '{}' } }).join('');
+  assert.equal(transcript.length, 375);
+  assert.equal(Buffer.byteLength(request), 43_576);
+  assert.equal(createHash('sha256').update(request).digest('hex'), '5236a0f2251ae98925d20ae51a967bb599adcde41cb4cfb6e47983323ffe81d0');
+});
+
+test('clearing the session window drops what the previous review sent', () => {
+  const entries = [entry('user', 'go'), ...Array.from({ length: 25 }, (_, index) => toolTurn(index)).flat()];
+  prepareSessionTranscript('window-cleared', entries);
+  entries.push(...toolTurn(25), ...toolTurn(26));
+  clearSessionTranscriptWindow();
+  assert.deepEqual(prepareSessionTranscript('window-cleared', entries), prepareTranscript(entries));
 });

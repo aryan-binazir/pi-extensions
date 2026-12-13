@@ -73,6 +73,20 @@ type Content = string | readonly { type: string; text?: string }[] | undefined;
 const textOf = (content: Content) => typeof content === 'string' ? content
   : (content ?? []).flatMap(part => part.type === 'text' && part.text ? [part.text] : []).join('\n');
 
+const NON_WHITESPACE = /\S/;
+
+/** The length of `textOf(content)` without building it, or undefined when that text is blank. */
+function contentLength(content: Content): number | undefined {
+  if (typeof content === 'string') return NON_WHITESPACE.test(content) ? content.length : undefined;
+  let length = -1, blank = true;
+  for (const part of content ?? []) {
+    if (part.type !== 'text' || !part.text) continue;
+    length += part.text.length + 1;
+    blank &&= !NON_WHITESPACE.test(part.text);
+  }
+  return blank ? undefined : length;
+}
+
 interface QuestionnaireQuestion { id: string; prompt: string }
 interface QuestionnaireAnswer { id: string; value: string; label: string; wasCustom: boolean }
 
@@ -147,7 +161,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
     });
   };
   const push = (kind: TranscriptEntryKind, text: string, label?: string) => {
-    if (!text.trim()) return false;
+    if (!NON_WHITESPACE.test(text)) return false;
     if (kind === 'user' || kind === 'developer') transcript.push({ kind, text, ...(label ? { label } : {}) });
     else pushCapped(kind, label, text.length, () => text);
     return true;
@@ -157,10 +171,16 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
     for (const value of Object.values(args)) if (typeof value === 'string') stringsLength += value.length;
     pushCapped('tool_call', `tool ${name} call`, stringsLength, () => JSON.stringify(args));
   };
+  const pushContent = (kind: TranscriptEntryKind, content: Content, label: string) => {
+    const length = contentLength(content);
+    if (length === undefined) return false;
+    pushCapped(kind, label, length, () => textOf(content));
+    return true;
+  };
   const pushCustom = (customType: string, content: Content) => {
-    const text = textOf(content);
-    if (customType === MANUAL_APPROVAL_MESSAGE_TYPE && text.startsWith(MANUAL_APPROVAL_DEVELOPER_PREFIX)) push('developer', text);
-    else push('tool_output', text, `${customType} message`);
+    const approval = customType === MANUAL_APPROVAL_MESSAGE_TYPE ? textOf(content) : undefined;
+    if (approval?.startsWith(MANUAL_APPROVAL_DEVELOPER_PREFIX)) push('developer', approval);
+    else pushContent('tool_output', content, `${customType} message`);
   };
 
   for (const entry of entries) {
@@ -172,7 +192,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
     const message = entry.message as unknown as Record<string, unknown> & { role: string };
     switch (message.role) {
       case 'user':
-        if (options.delegated) push('assistant', textOf(message.content as Content), 'delegated task from the parent agent');
+        if (options.delegated) pushContent('assistant', message.content as Content, 'delegated task from the parent agent');
         else push('user', textOf(message.content as Content));
         break;
       case 'assistant':
@@ -188,7 +208,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
         break;
       case 'toolResult': {
         const toolName = String(message.toolName);
-        const pushed = push('tool_output', textOf(message.content as Content), `tool ${toolName} result`);
+        const pushed = pushContent('tool_output', message.content as Content, `tool ${toolName} result`);
         const questions = toolName === 'questionnaire' ? questionsByCallId.get(String(message.toolCallId)) : undefined;
         const answered = questions && questionnaireAnswers(message.details);
         if (!answered) break;
@@ -197,9 +217,12 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
         else answersComplete = false;
         break;
       }
-      case 'bashExecution':
-        if (!message.excludeFromContext) push('tool_output', `$ ${String(message.command)}\n${String(message.output)}`, 'user shell command');
+      case 'bashExecution': {
+        if (message.excludeFromContext) break;
+        const command = String(message.command), output = String(message.output);
+        pushCapped('tool_output', 'user shell command', command.length + output.length + 3, () => `$ ${command}\n${output}`);
         break;
+      }
       case 'custom':
         pushCustom(String(message.customType), message.content as Content);
         break;
@@ -320,6 +343,10 @@ export function prepareTranscript(entries: readonly TranscriptEntry[], retention
 }
 
 let sessionWindow: { sessionId: string; kept: ReadonlyMap<number, string> } | undefined;
+
+export function clearSessionTranscriptWindow(): void {
+  sessionWindow = undefined;
+}
 
 /**
  * `prepareTranscript` for one session's consecutive reviews. A window that slides on every review changes the

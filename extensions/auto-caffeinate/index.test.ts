@@ -296,6 +296,37 @@ test('active work re-reads power every 30 seconds while the watchdog checks the 
   await idle(30000);assert.equal(starts,2,'and the helper restarts after its backoff');assert.equal(reads,3);
  }finally{await keeper.shutdown();}
 });
+test('quiet watchdog ticks queue no check, and power reads, helper starts and releases keep their moments',async t=>{
+ t.mock.timers.enable({apis:['setInterval','Date']});
+ let power:'ac'|'battery'='ac',alive=false;const log:string[]=[],checks:number[]=[];
+ const until=async(time:number)=>{while(Date.now()<time){t.mock.timers.tick(2000);await new Promise<void>(resolve=>setImmediate(resolve));}};
+ const keeper=new PowerKeeper({power:async()=>{log.push(`${Date.now()}:read`);return power;},
+  start:()=>{log.push(`${Date.now()}:start`);alive=true;return {alive:()=>alive,stop:async()=>{log.push(`${Date.now()}:stop`);alive=false;}};}});
+ const check=keeper.check.bind(keeper);keeper.check=maxAge=>{checks.push(Date.now());return check(maxAge);};
+ try{
+  keeper.start();await keeper.setAgent(true);
+  await until(40000);power='battery';await until(100000);power='ac';await until(120000);
+  alive=false;await until(152000);
+  t.mock.timers.tick(1000);await keeper.setAgent(false);t.mock.timers.tick(1000);await new Promise<void>(resolve=>setImmediate(resolve));
+  await until(170000);
+  assert.deepEqual(log,['0:read','0:start','30000:read','60000:read','60000:stop','90000:read','120000:read','120000:start','150000:read','152000:start','158000:stop']);
+  assert.deepEqual(checks,[0,30000,60000,90000,120000,122000,150000,152000,153000,154000,156000,158000]);
+ }finally{await keeper.shutdown();}
+});
+test('a watchdog tick during an unfinished check still queues behind it',async t=>{
+ t.mock.timers.enable({apis:['setInterval','Date']});
+ let finish=(_power:'ac')=>{};const checks:number[]=[];
+ const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
+ const keeper=new PowerKeeper({power:()=>new Promise(resolve=>{finish=resolve;}),start:()=>({alive:()=>true,stop:async()=>{}})});
+ const check=keeper.check.bind(keeper);keeper.check=maxAge=>{checks.push(Date.now());return check(maxAge);};
+ try{
+  keeper.start();const started=keeper.setAgent(true);await settle();finish('ac');await started;
+  t.mock.timers.tick(4000);await settle();assert.deepEqual(checks,[0]);
+  const forced=keeper.check();await settle();t.mock.timers.tick(2000);await settle();
+  assert.deepEqual(checks,[0,4000,6000]);
+  finish('ac');await forced;
+ }finally{finish('ac');await keeper.shutdown();}
+});
 test('a failing helper cleanup never rejects a queued check or skips the next one',async()=>{
  let reads=0,broken=false;
  const keeper=new PowerKeeper({power:async()=>{reads++;return 'ac';},start:()=>({
@@ -304,6 +335,17 @@ test('a failing helper cleanup never rejects a queued check or skips the next on
   await keeper.setAgent(true);broken=true;
   await assert.doesNotReject(keeper.check());assert.equal(reads,2);
   broken=false;await keeper.check();assert.equal(reads,3);
+ }finally{broken=false;await keeper.shutdown();}
+});
+test('a helper whose liveness probe throws on a watchdog tick is released by a queued check',async t=>{
+ t.mock.timers.enable({apis:['setInterval','Date']});
+ let broken=false,stops=0;
+ const keeper=new PowerKeeper({power:async()=>'ac',start:()=>({
+  alive:()=>{if(broken)throw new Error('helper vanished');return true;},stop:async()=>{stops++;}})});
+ try{
+  keeper.start();await keeper.setAgent(true);broken=true;
+  t.mock.timers.tick(2000);await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(stops,1);
  }finally{broken=false;await keeper.shutdown();}
 });
 

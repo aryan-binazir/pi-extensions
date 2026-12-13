@@ -57,7 +57,7 @@ export function instructedPermissions(settings: GuardianConfig, sandboxAvailable
 
 export default async function guardian(pi: ExtensionAPI): Promise<void> {
   // Pi awaits each extension's factory in turn, so the bubblewrap probe runs beside the rest of startup instead.
-  const detecting = detectPlatformSandbox();
+  const detecting = Promise.resolve().then(detectPlatformSandbox);
   detecting.catch(() => {});
   let sandbox: PlatformSandbox | undefined, sandboxWarning: string | undefined, sandboxAvailable = false;
   let policies: LoadedPolicies;
@@ -250,6 +250,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     const loadsRules = !starting;
     auditSession = ctx.sessionManager;
     await started();
+    if (auditSession !== ctx.sessionManager) return;
     if (failure) {
       if (ctx.hasUI) ctx.ui.notify(failure, 'error');
       return;

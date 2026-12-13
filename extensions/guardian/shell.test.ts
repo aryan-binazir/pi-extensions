@@ -330,6 +330,49 @@ test('a command array that changed is walked again, and a walk cannot be changed
   assert.equal(shell.dangerousCommandMatch(command), 'forced_rm');
 });
 
+test('a tree scope parses each source once, keeps trees apart by source, and frees them all when it ends', t => {
+  interface Tree { delete(): void }
+  const parser = (shell as unknown as { parser: { parse?: (source: string) => Tree | null } }).parser;
+  const parse = parser.parse!;
+  const parsed: string[] = [], live = new Set<Tree>();
+  parser.parse = function (this: unknown, source: string) {
+    const tree = parse.call(this, source);
+    parsed.push(source);
+    if (!tree) return tree;
+    const free = tree.delete.bind(tree);
+    live.add(tree);
+    tree.delete = () => { assert.ok(live.delete(tree), 'a tree is freed once'); free(); };
+    return tree;
+  };
+  t.after(() => { delete parser.parse; });
+  const read = () => [parseSeq('ls -1'), parseSeq('pwd'), shell.parseTree('ls -1', root => root.text), shell.parseTree('pwd', root => root.text),
+    shell.expandLiteralCommands(['bash', '-lc', 'ls -1']), parseSeq('ls -1'), parseSeq('echo $('), shell.parseTree('echo $(', root => root.text)];
+  const unscoped = read();
+  assert.equal(parsed.length, 8);
+  assert.equal(live.size, 0);
+
+  parsed.length = 0;
+  const scoped = shell.withTreeScope(() => {
+    const first = read();
+    assert.deepEqual(parsed, ['ls -1', 'pwd', 'echo $(']);
+    assert.equal(live.size, 3);
+    assert.deepEqual(shell.withTreeScope(read), first, 'a scope inside another reads the same trees');
+    assert.equal(live.size, 3, 'and leaves them to the outer one');
+    return first;
+  });
+  assert.deepEqual(scoped, unscoped);
+  assert.deepEqual(parsed, ['ls -1', 'pwd', 'echo $(']);
+  assert.equal(live.size, 0);
+
+  assert.throws(() => shell.withTreeScope(() => { parseSeq('ls -2'); assert.equal(live.size, 1); throw new Error('refused'); }), /refused/);
+  assert.equal(live.size, 0, 'a scope that throws frees its trees');
+
+  parsed.length = 0;
+  assert.deepEqual([parseSeq('ls -1'), parseSeq('ls -1')], [[['ls', '-1']], [['ls', '-1']]]);
+  assert.deepEqual(parsed, ['ls -1', 'ls -1'], 'nothing is kept after a scope ends');
+  assert.equal(live.size, 0);
+});
+
 test('a reload reuses the bash grammar instead of loading another copy', async () => {
   // /reload evaluates the module again; the query string stands in for that here.
   const fresh = (round: number) => import(`./shell.ts?reload=${round}`) as Promise<typeof import('./shell.ts')>;

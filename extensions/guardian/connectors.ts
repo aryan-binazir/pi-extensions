@@ -28,7 +28,7 @@ export function createConnectorGate(deps: { config(): GuardianConfig; tools: Ext
       if (bytes > MAX_REVIEWED_ACTION_BYTES) return { block: true, reason: `Connector action is too large to review completely (${bytes} bytes, limit ${MAX_REVIEWED_ACTION_BYTES}). Split it into smaller calls.` };
       const summary = `Connector call: ${tool.name}`;
       const decision = await deps.approvals.request({
-        action, summary,
+        action, summary, toolCallId: event.toolCallId,
         audit: { action: { tool: 'connector', name: tool.name, toolCallId: event.toolCallId,
           ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
           argumentBytes: Buffer.byteLength(JSON.stringify(event.input)) }, summary },

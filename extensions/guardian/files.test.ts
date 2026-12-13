@@ -104,6 +104,7 @@ test('Pi path forms are gated at the path Pi resolved, including @ and file: pre
   }
   assert.deepEqual(requests.map(request => String((request.action.files as string[])[0]).slice(cwd.length)), ['/.git/config', '/.git/config', '/.git/config'],
     'the review names the exact file Pi resolved');
+  assert.deepEqual(requests.map(request => request.toolCallId), ['call-1', 'call-1', 'call-1']);
   assert.ok(!existsSync(join(cwd, '.git', 'config')));
 });
 

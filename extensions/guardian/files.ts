@@ -135,7 +135,7 @@ export interface FileRuntime {
   approvals: { request(request: ApprovalRequest, ctx: ApprovalContext, signal?: AbortSignal): Promise<ApprovalDecision> };
 }
 
-function createGate(runtime: FileRuntime, tool: 'write' | 'edit', input: Input, cwd: string, ctx: ApprovalContext, signal: AbortSignal | undefined): Gate {
+function createGate(runtime: FileRuntime, tool: 'write' | 'edit', toolCallId: string, input: Input, cwd: string, ctx: ApprovalContext, signal: AbortSignal | undefined): Gate {
   let approval: Promise<void> | undefined;
   return async (path: string): Promise<Mutation> => {
     const config = runtime.config();
@@ -147,6 +147,7 @@ function createGate(runtime: FileRuntime, tool: 'write' | 'edit', input: Input, 
         const decision = await runtime.approvals.request({
           action: fileChangeAction(tool, input, path, cwd, resolved), summary: `${tool} ${resolved === path ? path : `${path} → ${resolved}`}`,
           ...(reason ? { reason } : {}),
+          toolCallId,
         }, ctx, signal);
         if (decision.type !== 'approved') throw new Error(decision.message);
       })());
@@ -200,7 +201,7 @@ export function createGuardianFileTools(runtime: FileRuntime, defaultCwd: string
     ...(build(defaultCwd, async () => ({ write: async () => {} })) as AnyFileTool),
     async execute(toolCallId: string, params: Input, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ApprovalContext & { cwd?: string }) {
       const cwd = ctx?.cwd ?? defaultCwd;
-      const gated = build(cwd, createGate(runtime, name, params, cwd, ctx, signal)) as AnyFileTool;
+      const gated = build(cwd, createGate(runtime, name, toolCallId, params, cwd, ctx, signal)) as AnyFileTool;
       return (gated.execute as unknown as (...args: unknown[]) => unknown)(toolCallId, params, signal, onUpdate, ctx);
     },
   } as unknown as AnyFileTool);

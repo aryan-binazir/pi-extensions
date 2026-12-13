@@ -4,6 +4,7 @@
 // Codex's retained-instructions section, and compaction summaries are not duplicated. Codex's whole-request
 // admission (guardian-context/src/enforcement.rs) is reduced to a transcript budget: Pi does not know every
 // reviewer's input limit, so a fixed budget stands in for it, and older user entries yield first.
+import { isDeepStrictEqual } from 'node:util';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 
 export const AGENT_NAME = 'Pi';
@@ -144,6 +145,32 @@ export interface CollectOptions {
    * attributes to the agent: a delegated claim of approval must not become trusted user authorization.
    */
   delegated?: boolean;
+  /**
+   * The tool call under review. The planned action is always sent whole, so the call's own transcript record is
+   * left out when it would only repeat it; a call with an argument the planned action does not show keeps its record.
+   */
+  pendingCall?: PendingCall | undefined;
+}
+
+export interface PendingCall {
+  id: string;
+  action: Record<string, unknown>;
+}
+
+/**
+ * Whether the planned action shows every argument of the call: a connector's arguments as they are, and for the
+ * other tools each argument under its own key, with the command as the script's end behind a configured prefix
+ * and the path as the end of the path Pi resolved.
+ */
+function repeatsAction({ action }: PendingCall, args: Record<string, unknown>): boolean {
+  if (action.tool === 'connector') return isDeepStrictEqual(action.arguments, args);
+  return Object.entries(args).every(([key, value]) => {
+    if (value == null) return true;
+    const [shown, separator] = key === 'command' && Array.isArray(action.command) ? [action.command.at(-1), '\n']
+      : key === 'path' && Array.isArray(action.files) ? [action.files[0], '/'] : [action[key], undefined];
+    return isDeepStrictEqual(shown, value)
+      || (separator !== undefined && typeof shown === 'string' && typeof value === 'string' && shown.endsWith(`${separator}${value}`));
+  });
 }
 
 export function collectReviewEvidence(entries: readonly SessionEntry[], options: CollectOptions = {}): ReviewEvidence {
@@ -185,6 +212,13 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
     else pushContent('tool_output', content, `${customType} message`);
   };
 
+  // Only the newest assistant message can hold the call under review.
+  const { pendingCall } = options;
+  let pendingEntry: SessionEntry | undefined;
+  for (let index = entries.length - 1; pendingCall && !pendingEntry && index >= 0; index--) {
+    const entry = entries[index];
+    if (entry.type === 'message' && entry.message.role === 'assistant') pendingEntry = entry;
+  }
   for (const entry of entries) {
     if (entry.type === 'custom_message') {
       pushCustom(entry.customType, entry.content as Content);
@@ -205,6 +239,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
             const questions = (part.arguments as { questions?: QuestionnaireQuestion[] } | undefined)?.questions;
             if (Array.isArray(questions)) questionsByCallId.set(part.id ?? '', questions);
           }
+          if (pendingCall && entry === pendingEntry && part.id === pendingCall.id && repeatsAction(pendingCall, (part.arguments ?? {}) as Record<string, unknown>)) continue;
           pushToolCall(part.name, part.arguments ?? {});
         }
         break;

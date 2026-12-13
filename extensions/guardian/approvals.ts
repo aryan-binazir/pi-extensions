@@ -8,7 +8,7 @@ import { whileAwaitingUser } from '../prompt-wait.ts';
 import type { GuardianConfig } from './config.ts';
 import type { GuardianAssessment } from './review/assessment.ts';
 import { ReviewDenials } from './review/circuit-breaker.ts';
-import { MANUAL_APPROVAL_DEVELOPER_PREFIX, truncateText } from './review/context.ts';
+import { MANUAL_APPROVAL_DEVELOPER_PREFIX, type PendingCall, truncateText } from './review/context.ts';
 import { completeReview, type ReviewContextHashes, type ReviewError, type ReviewOutcome } from './review/outcome.ts';
 
 const MAX_APPROVAL_REASON_TOKENS = 512;
@@ -34,6 +34,8 @@ export interface ApprovalRequest {
   reason?: string;
   /** Prefix rule you may persist so similar commands skip approval. */
   amendment?: string[];
+  /** The tool call this action came from, so the reviewer is not sent the same call twice. */
+  toolCallId?: string;
 }
 
 export type ApprovalDecision =
@@ -72,6 +74,7 @@ type AuditRequest = Omit<ApprovalAuditEntry, keyof AuditDecision | 'version' | '
 export interface ReviewInput {
   actionJson: string;
   reason?: string;
+  pendingCall?: PendingCall;
 }
 
 export interface ApprovalContext {
@@ -180,7 +183,8 @@ export class Approvals {
     const reason = request.reason === undefined ? undefined : truncateText(request.reason, MAX_APPROVAL_REASON_TOKENS);
     let outcome: ReviewOutcome;
     try {
-      outcome = await this.deps.review({ actionJson, ...(reason === undefined ? {} : { reason }) }, ctx, signal);
+      outcome = await this.deps.review({ actionJson, ...(reason === undefined ? {} : { reason }),
+        ...(request.toolCallId === undefined ? {} : { pendingCall: { id: request.toolCallId, action: request.action } }) }, ctx, signal);
     } catch (error) {
       // A review that fails to start or clean up is a failed review, so it takes the same fallback.
       outcome = signal?.aborted ? { type: 'error', error: { type: 'cancelled' } }

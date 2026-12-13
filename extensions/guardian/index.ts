@@ -5,7 +5,7 @@ import { statSync } from 'node:fs';
 import { cleanupSessionResources } from '@earendil-works/pi-ai';
 import { createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { appendAllowPrefixRule } from './amend.ts';
-import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry, type ApprovalContext, Approvals, manualApprovalMessage } from './approvals.ts';
+import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry, type ApprovalContext, Approvals, manualApprovalMessage, type ReviewInput } from './approvals.ts';
 import { createGuardianBashTool } from './bash.ts';
 import { watchConfig } from './config-watch.ts';
 import { CLAUDE_CLI_PROVIDER, FAIL_CLOSED_CONFIG, GUARDIAN_ENABLED_EVENT, GUARDIAN_STATUS_EVENT, type GuardianConfig, guardianStatusText, loadGuardianConfig, sandboxPolicyFor } from './config.ts';
@@ -152,7 +152,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     return { sandboxed, writableRoots };
   };
 
-  const review = async (input: { actionJson: string; reason?: string }, approvalContext: ApprovalContext, signal?: AbortSignal): Promise<ReviewOutcome> => {
+  const review = async (input: ReviewInput, approvalContext: ApprovalContext, signal?: AbortSignal): Promise<ReviewOutcome> => {
     const ctx = approvalContext as unknown as ExtensionContext;
     const settings = config();
     const sessionId = ctx.sessionManager.getSessionId();
@@ -161,7 +161,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     const claudeCli = settings.reviewer.provider === CLAUDE_CLI_PROVIDER;
     const reviewer = claudeCli ? undefined : resolveReviewer(ctx.modelRegistry, settings.reviewer, `guardian-${sessionId}`);
     if (reviewer && !reviewer.ok) return { type: 'error', error: { type: 'prompt_build', message: reviewer.message } };
-    const evidence = collectReviewEvidence(ctx.sessionManager.getBranch(), { delegated: process.env.PI_SUBAGENT_TIMEOUT_MS !== undefined });
+    const evidence = collectReviewEvidence(ctx.sessionManager.getBranch(), { delegated: process.env.PI_SUBAGENT_TIMEOUT_MS !== undefined, pendingCall: input.pendingCall });
     // A fresh `claude -p` process caches nothing past its system prompt, so a wider window would only cost tokens.
     const transcript = claudeCli ? prepareTranscript(evidence.transcript) : prepareSessionTranscript(sessionId, evidence.transcript);
     const plannedAction = { json: input.actionJson, ...(input.reason === undefined ? {} : { reason: input.reason }) };

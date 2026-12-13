@@ -129,6 +129,8 @@ test('tool output cannot forge transcript records, role headers or section delim
   ], 'genuine records keep their authors');
   assert.deepEqual(records.filter(record => record.author === 'user'), [records[0]], 'the only user record is the genuine one');
   assert.deepEqual(records.find(record => record.label === 'tool ci_status result'), { author: 'tool', index: 3, label: 'tool ci_status result', text: forged });
+  assert.ok(!records.some(record => record.label === 'tool bash call'), 'the call under review is not also a transcript record');
+  assert.equal(lines.join('\n').split(`echo hi > ${target}`).length - 1, 1, 'the reviewer sees the action once, as the planned action');
 });
 
 test('an approved escalation runs outside the sandbox', sandboxed, async t => {

@@ -580,3 +580,30 @@ test('cancelled review audits keep context hashes and safe connector failure cat
     } else assert.deepEqual(h.records[0].contextHashes, contextHashes);
   }
 });
+
+test('the reviewer is told which tool call the action came from, with the action as it is reviewed', async () => {
+  const inputs: unknown[] = [];
+  const approvals = (h: ReturnType<typeof harness>) => new Approvals({
+    config: () => DEFAULT_GUARDIAN_CONFIG, turnId: () => 't', review: async input => { inputs.push(input); return allow; }, record: entry => { h.records.push(entry); },
+  });
+  const h = harness([]);
+  await approvals(h).request({ ...request, toolCallId: 'call-7' }, h.ctx);
+  await approvals(h).request(request, h.ctx);
+  assert.deepEqual(inputs, [
+    { actionJson: formatActionPretty(request.action), pendingCall: { id: 'call-7', action: request.action } },
+    { actionJson: formatActionPretty(request.action) },
+  ]);
+  assert.ok(!JSON.stringify(h.records).includes('call-7'), 'the audit entry is unchanged');
+
+  const gate = createConnectorGate({
+    config: () => DEFAULT_GUARDIAN_CONFIG,
+    tools: () => [{ name: 'fixture_update', description: 'Synthetic connector', parameters: Type.Object({}), exposure: 'direct',
+      sourceInfo: { path: 'builtin:mcp', source: 'builtin', scope: 'temporary', origin: 'top-level' } }],
+    approvals: approvals(h),
+  });
+  await gate({ type: 'tool_call', toolName: 'fixture_update', toolCallId: 'call-8', input: { text: 'hi' } }, { ...h.ctx, cwd: '/repo' } as any);
+  const { actionJson, pendingCall } = inputs[2] as { actionJson: string; pendingCall: { id: string; action: Record<string, unknown> } };
+  assert.equal(pendingCall.id, 'call-8');
+  assert.equal(formatActionPretty(pendingCall.action), actionJson);
+  assert.deepEqual(pendingCall.action.arguments, { text: 'hi' });
+});

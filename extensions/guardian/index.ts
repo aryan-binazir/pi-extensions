@@ -99,7 +99,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     if (footerRead?.stamp !== stamp) {
       try { footerRead = { stamp, config: loadGuardianConfig(path) }; } catch { footerRead = { stamp }; }
     }
-    const text = footerRead.config ? guardianStatusText(withSession(footerRead.config), sandboxAvailable) : 'Auto: config error';
+    const text = sessionEnabled === false ? 'Auto: off' : footerRead.config ? guardianStatusText(withSession(footerRead.config), sandboxAvailable) : 'Auto: config error';
     if (text === published) return;
     published = text;
     pi.events.emit(GUARDIAN_STATUS_EVENT, { text });
@@ -291,7 +291,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       }
       if (action === 'reload') {
         await reloadPolicies();
-        cached = undefined;
+        cached = footerRead = undefined;
         reportedError = undefined;
         reportProblems(ctx);
         refreshStatus();

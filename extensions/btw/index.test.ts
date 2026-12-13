@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import btw from "./index.ts";
-import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, type TranscriptContext } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, registerSessionResourceCleanup, type TranscriptContext } from "@earendil-works/pi-ai";
 import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { initTheme, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { withPi } from "../../tests/pi-session.ts";
@@ -596,6 +596,70 @@ test("other providers retain uncached BTW requests and the system prompt cap", a
     assert.equal(h.requests[0].context.messages[0].content.startsWith(parentPrompt.slice(0, 96000) + "\n\n"), true);
   } finally {
     h.key("\u001b");await result;
+  }
+});
+
+async function overlayRequestOptions(h: ReturnType<typeof host>) {
+  const result = h.commands.btw.handler("Question", h.ctx);
+  await tick();
+  h.key("Followup");h.key("\r");await tick();
+  h.key("\u001b");await result;
+  return h.requests.splice(0).map(request => request.options);
+}
+
+for (const model of [
+  { id: "gpt-6.1-sol", provider: "openai-codex", api: "openai-codex-responses", maxTokens: 8192 },
+  { id: "chat-latest", provider: "openai", api: "openai-responses", maxTokens: 8192, compat: { supportsStrictMode: true } },
+]) {
+  test(`${model.api} BTW followups share one cached session, separate from the next overlay's`, async () => {
+    const h = host();
+    h.ctx.model = model;
+    const [first, followup] = await overlayRequestOptions(h);
+    assert.equal(first.cacheRetention, "short");
+    assert.equal(followup.cacheRetention, "short");
+    assert.match(first.sessionId, /^[0-9a-f-]{36}$/);
+    assert.equal(followup.sessionId, first.sessionId);
+    const [reopened] = await overlayRequestOptions(h);
+    assert.notEqual(reopened.sessionId, first.sessionId);
+  });
+}
+
+test("BTW keeps caching off for OpenAI models that bill cache writes, with one session per overlay", async () => {
+  const h = host();
+  h.ctx.model = { id: "gpt-6.1-sol", provider: "openai", api: "openai-responses", maxTokens: 8192,
+    compat: { supportsExplicitPromptCacheMode: true } };
+  const [first, followup] = await overlayRequestOptions(h);
+  assert.equal(first.cacheRetention, "none");
+  assert.equal(followup.cacheRetention, "none");
+  assert.equal(followup.sessionId, first.sessionId);
+});
+
+test("closing BTW releases the provider resources held for its session", async () => {
+  const cleaned: (string | undefined)[] = [];
+  const unregister = registerSessionResourceCleanup(sessionId => { cleaned.push(sessionId); });
+  try {
+    const h = host();
+    h.ctx.model = { id: "gpt-6.1-sol", provider: "openai-codex", api: "openai-codex-responses", maxTokens: 8192 };
+    const result = h.commands.btw.handler("Question", h.ctx);
+    await tick();
+    assert.deepEqual(cleaned, []);
+    h.key("\u001b");await result;
+    assert.deepEqual(cleaned, [h.requests[0].options.sessionId]);
+  } finally {
+    unregister();
+  }
+});
+
+test("BTW still closes when another session cleanup throws", async () => {
+  const unregister = registerSessionResourceCleanup(() => { throw new Error("cleanup failed"); });
+  try {
+    const h = host();
+    const result = h.commands.btw.handler("Question", h.ctx);
+    await tick();
+    h.key("\u001b");
+    await result;
+  } finally {
+    unregister();
   }
 });
 

@@ -228,8 +228,10 @@ export function createFilesystemArgs(writableRoots: readonly WritableRoot[], opt
     const registryMount = pathStartsWith(options.registryRoot, mountRoot) ? options.registryRoot
       : pathStartsWith(mountRoot, options.registryRoot) ? mountRoot : undefined;
     if (registryMount) {
-      mkdirSync(options.registryRoot, { recursive: true });
-      host.forget();
+      if (!host.lstat(options.registryRoot)?.isDirectory()) {
+        mkdirSync(options.registryRoot, { recursive: true });
+        host.forget();
+      }
       bwrap.args.push('--ro-bind', registryMount, registryMount);
     }
   }

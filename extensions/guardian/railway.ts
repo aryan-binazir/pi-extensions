@@ -105,7 +105,8 @@ export function railwayDecision(shell: Shell, command: readonly string[]): Railw
   let reachesData = false;
   // Read twice: with arguments that are not statically known dropped, so one in front of `railway` cannot hide it,
   // and with them kept as a placeholder, so one among Railway's own arguments is seen.
-  for (const candidate of [...shell.expandLiteralCommands(command), ...shell.expandLiteralCommands(command, NON_LITERAL)]) {
+  const dropped = shell.expandLiteralCommands(command), kept = shell.expandLiteralCommands(command, NON_LITERAL);
+  for (const candidate of kept === dropped ? dropped : [...dropped, ...kept]) {
     const operands = railwayOperands(candidate);
     if (!operands) continue;
     // An argument that expands, globs or decodes at run time may be the destructive verb.

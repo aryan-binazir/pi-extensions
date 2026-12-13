@@ -264,13 +264,13 @@ const WALKED_SCRIPTS = [
   "find . -name '*.rules' | xargs -I{} sh -c 'echo {}; head -5 {}'", 'echo "unterminated', `${Array.from({ length: 12 }, () => 'env').join(' ')} rm -rf build`,
 ];
 
-test('one command array is walked once for each placeholder and reads as a fresh array does', () => {
+test('one command array is walked at most once for each placeholder and reads as a fresh array does', () => {
   for (const script of WALKED_SCRIPTS) {
     const command = ['bash', '-lc', script];
     const fresh = () => ['bash', '-lc', script];
     assert.ok(countParses(() => shell.expandLiteralCommands(command)) > 0, script);
     assert.equal(countParses(() => { shell.expandLiteralCommands(command); shell.dangerousCommandMatch(command); }), 0, `${script}: walked again`);
-    assert.ok(countParses(() => shell.expandLiteralCommands(command, '$*')) > 0, `${script}: the placeholder walk is its own`);
+    shell.expandLiteralCommands(command, '$*');
     assert.equal(countParses(() => shell.expandLiteralCommands(command, '$*')), 0, script);
     assert.deepEqual(shell.expandLiteralCommands(command), shell.expandLiteralCommands(fresh()), script);
     assert.deepEqual(shell.expandLiteralCommands(command, '$*'), shell.expandLiteralCommands(fresh(), '$*'), script);
@@ -279,6 +279,35 @@ test('one command array is walked once for each placeholder and reads as a fresh
   }
   const command = ['bash', '-lc', 'railway volume "$ACTION" x'];
   assert.notDeepEqual(shell.expandLiteralCommands(command, ''), shell.expandLiteralCommands(command), 'an empty placeholder is not the same as none');
+});
+
+test('a placeholder walk is parsed again only when an argument is not statically known, and reads as a fresh parse does', () => {
+  const literal = [
+    'git status && rg -n foo extensions/', 'cd /tmp && sudo rm -rf build && timeout 5 bash -c "rm -f x"', 'railway volume delete pg-data > out.txt 2>&1',
+    'cat <<EOF > notes.txt\nrailway $(id) "$HOME"\nEOF', "cat <<'EOF' | tee out.txt\nrm -rf $x\nEOF", 'sort < in.txt >> out.txt', 'cat <<< "$x"', 'FOO=$(id) BAR="$x" env',
+    'rail\\\nway volume de\\\nlete x', String.raw`rail\way volume d\elete x`, "rail$'w'ay volume $'del\\x65te' x", 'echo "unterminated', '(cd /tmp; ls) & wait',
+    "find . -name '*.rules' | xargs -n1 sh -c 'echo x; head -5 y'", 'if true; then echo yes; fi; for f in a b; do echo f; done',
+    `${Array.from({ length: 12 }, () => 'env').join(' ')} rm -rf build`,
+  ];
+  const nonLiteral = [
+    'railway volume "$ACTION" x > out.txt', 'railway volume delet[e] $(id)', 'eval railway volume "$ACTION"', 'echo `id`', 'echo ~/x', 'ls *.ts', 'echo {a,b}',
+    'echo $((1 + 2))', 'diff <(ls a) <(ls b)', 'cat <<EOF\n$(railway volume "$ACTION")\nEOF', 'echo "$(railway connect "$DB")" > out.txt',
+    'timeout 5 bash -c "railway $1"', `sudo sh -c 'sh -c "rm $FLAGS build"'`, 'for f in *; do rm "$f"; done', 'git status && echo $HOME',
+    "find . -name '*.rules' | xargs -I{} sh -c 'echo {}; head -5 {}'",
+  ];
+  for (const [scripts, parsedAgain] of [[literal, false], [nonLiteral, true]] as const) {
+    for (const script of scripts) {
+      const plainFirst = ['bash', '-lc', script], placeholderFirst = ['bash', '-lc', script];
+      const plain = shell.expandLiteralCommands(plainFirst);
+      let reused: unknown, fresh: unknown;
+      assert.equal(countParses(() => { reused = shell.expandLiteralCommands(plainFirst, '$*'); }) > 0, parsedAgain, script);
+      assert.ok(countParses(() => { fresh = shell.expandLiteralCommands(placeholderFirst, '$*'); }) > 0, `${script}: a fresh array is parsed`);
+      assert.deepEqual(reused, fresh, script);
+      assert.equal(countParses(() => assert.deepEqual(shell.expandLiteralCommands(placeholderFirst), plain, script)) > 0, parsedAgain, `${script}: plain after placeholder`);
+      assert.equal(shell.dangerousCommandMatch(placeholderFirst), shell.dangerousCommandMatch(['bash', '-lc', script]), script);
+      assert.equal(reused === plain, !parsedAgain, script);
+    }
+  }
 });
 
 test('a command array that changed is walked again, and a walk cannot be changed by its reader', () => {

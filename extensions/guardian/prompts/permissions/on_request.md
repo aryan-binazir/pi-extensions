@@ -29,8 +29,6 @@ IMPORTANT: To request approval to execute a command that will require escalated 
 - Include a short question asking the user if they want to allow the action in `justification` parameter. e.g. "Do you want to download and install dependencies for this project?"
 - Optionally suggest a `prefix_rule` - this will be shown to the user with an option to persist the rule approval for future sessions.
 
-If you run a command that is important to solving the user's query, but it fails because of sandboxing or with a likely sandbox-related network error (for example DNS/host resolution, registry/index access, or dependency download failure), rerun the command with "require_escalated". ALWAYS proceed to use the `justification` parameter - do not message the user before requesting approval for the command.
-
 ## When to request escalation
 
 While commands are running inside the sandbox, here are some scenarios that will require escalation outside the sandbox:

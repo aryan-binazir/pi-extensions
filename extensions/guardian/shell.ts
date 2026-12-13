@@ -112,7 +112,7 @@ function parseLiteralShellWord(node: Node): string | undefined {
   }
 }
 
-function parseLiteralCommandFromNode(command: Node, nonLiteral?: string): string[] | undefined {
+function parseLiteralCommandFromNode(command: Node, nonLiteral?: string, onNonLiteral?: () => void): string[] | undefined {
   if (command.type !== 'command') return undefined;
   const words: string[] = [];
   let foundCommandName = false;
@@ -125,7 +125,11 @@ function parseLiteralCommandFromNode(command: Node, nonLiteral?: string): string
       words.push(parsed);
       foundCommandName = true;
     } else if (foundCommandName) {
-      const word = parseLiteralShellWord(child) ?? (child.type.endsWith('_redirect') ? undefined : nonLiteral);
+      let word = parseLiteralShellWord(child);
+      if (word === undefined && !child.type.endsWith('_redirect')) {
+        word = nonLiteral;
+        onNonLiteral?.();
+      }
       if (word !== undefined) words.push(word);
     }
   }
@@ -191,6 +195,8 @@ interface LiteralWalk {
   argv: readonly string[];
   commands: readonly (readonly string[])[];
   truncated: boolean;
+  /** Whether any argument was not statically known; without one, the walk is the same for every placeholder. */
+  hasNonLiteral: boolean;
 }
 
 export class Shell {
@@ -267,21 +273,21 @@ export class Shell {
   }
 
   /** With `nonLiteral`, an argument that is not statically known becomes that word instead of being dropped. */
-  private literalCommands(script: string, nonLiteral?: string): string[][] | undefined {
+  private literalCommands(script: string, nonLiteral?: string, onNonLiteral?: () => void): string[][] | undefined {
     // The grammar splits a word at a backslash-newline, which bash removes before it reads words, so `r\<newline>m` is
     // read both ways: joined, and as written in case the backslash ends a comment.
     const joined = script.replace(/\\\n/g, '');
-    const commands = [script, ...(joined === script ? [] : [joined])].map(source => this.literalCommandsOf(source, nonLiteral));
+    const commands = [script, ...(joined === script ? [] : [joined])].map(source => this.literalCommandsOf(source, nonLiteral, onNonLiteral));
     return commands.some(Boolean) ? commands.flatMap(found => found ?? []) : undefined;
   }
 
-  private literalCommandsOf(script: string, nonLiteral?: string): string[][] | undefined {
+  private literalCommandsOf(script: string, nonLiteral?: string, onNonLiteral?: () => void): string[][] | undefined {
     return this.withTree(script, root => {
       const commands: string[][] = [];
       const stack: Node[] = [root];
       for (let node = stack.pop(); node; node = stack.pop()) {
         if (node.type === 'command') {
-          const words = parseLiteralCommandFromNode(node, nonLiteral);
+          const words = parseLiteralCommandFromNode(node, nonLiteral, onNonLiteral);
           if (words) commands.push(words);
         }
         for (const child of node.namedChildren) if (child) stack.push(child);
@@ -307,11 +313,14 @@ export class Shell {
   private walkLiteralCommands(command: readonly string[], nonLiteral?: string): LiteralWalk {
     let walks = this.walks.get(command);
     if (!walks) this.walks.set(command, walks = new Map());
-    const known = walks.get(nonLiteral);
-    if (known && known.argv.length === command.length && known.argv.every((word, index) => word === command[index])) return known;
+    for (const [placeholder, known] of walks) {
+      if ((placeholder === nonLiteral || !known.hasNonLiteral) && known.argv.length === command.length && known.argv.every((word, index) => word === command[index])) return known;
+    }
     const commands: string[][] = [];
     const seen = new Set<string>();
     let truncated = false;
+    let hasNonLiteral = false;
+    const onNonLiteral = () => { hasNonLiteral = true; };
     const visit = (candidate: readonly string[], wrapperDepth: number, startsAnywhere: boolean): void => {
       if (!candidate.length) return;
       if (wrapperDepth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH) { truncated = true; return; }
@@ -322,7 +331,7 @@ export class Shell {
       const unwrapped = this.unwrapCommand(candidate) ?? carriedCommand(candidate);
       if (unwrapped) visit(unwrapped, wrapperDepth + 1, true);
       for (const script of new Set([this.extractBashCommand(candidate)?.[1], innerShellScript(candidate)])) {
-        for (const inner of script === undefined ? [] : this.literalCommands(script, nonLiteral) ?? []) visit(inner, wrapperDepth + 1, true);
+        for (const inner of script === undefined ? [] : this.literalCommands(script, nonLiteral, onNonLiteral) ?? []) visit(inner, wrapperDepth + 1, true);
       }
       // A candidate that is itself a wrapper's tail has had its own tails tried already.
       if (!startsAnywhere || !WRAPPER_PROGRAMS.has(programName(candidate) ?? '')) return;
@@ -339,7 +348,7 @@ export class Shell {
     };
     visit(command, 0, true);
     for (const found of commands) Object.freeze(found);
-    const walk = { argv: [...command], commands: Object.freeze(commands), truncated };
+    const walk = { argv: [...command], commands: Object.freeze(commands), truncated, hasNonLiteral };
     walks.set(nonLiteral, walk);
     return walk;
   }

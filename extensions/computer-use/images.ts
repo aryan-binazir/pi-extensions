@@ -1,5 +1,5 @@
-import type { ImageContent, ModelImageResizeOptions, TextContent } from '@earendil-works/pi-ai';
-import { formatDimensionNote, resizeImage } from '@earendil-works/pi-coding-agent';
+import type { ImageContent, ModelImageResizeOptions, TextContent, ToolResultMessage } from '@earendil-works/pi-ai';
+import { formatDimensionNote, resizeImage, type ContextEvent } from '@earendil-works/pi-coding-agent';
 import { getImageDimensions } from '@earendil-works/pi-tui';
 
 const omitted = '[Screenshot omitted: the image could not be processed within the model image limits, so it was not sent.]';
@@ -22,4 +22,17 @@ export async function boundImages(content: (TextContent | ImageContent)[], resiz
   }
   signal?.throwIfAborted();
   return bounded;
+}
+
+const keptScreenshots = 3, pruneBatch = 3;
+const pruned = '[Older screenshot removed from context; take a new one if needed.]';
+
+export function pruneScreenshots(messages: ContextEvent['messages']): void {
+  const shots = messages.filter((message): message is ToolResultMessage => message.role === 'toolResult' && message.toolName.startsWith('computer_'));
+  const images = shots.reduce((total, message) => total + message.content.filter(block => block.type === 'image').length, 0);
+  let drop = Math.floor((images - keptScreenshots) / pruneBatch) * pruneBatch;
+  for (const message of shots) {
+    if (drop <= 0) return;
+    message.content = message.content.map(block => block.type === 'image' && drop-- > 0 ? { type: 'text' as const, text: pruned } : block);
+  }
 }

@@ -1,12 +1,13 @@
 // Ported from openai/codex codex-rs/linux-sandbox/src/linux_run_main_tests.rs @ ce0323f (Apache-2.0); see
 // docs/licenses/README.md. Each test uses its own registry root instead of the shared one.
 import assert from 'node:assert/strict';
-import childProcess, { spawn } from 'node:child_process';
+import childProcess, { spawn, spawnSync } from 'node:child_process';
 import fs, { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   cleanupSyntheticMountTargets, existingTarget, hashPath, missingTarget, registerSyntheticMountTargets, shouldRemoveAfterBwrap,
   syntheticMountRegistryRoot,
@@ -322,6 +323,57 @@ test('the default registration cap reports registry lock context', registryTests
   } finally { await release(); }
 });
 
+const bun = process.platform === 'linux' && flock && spawnSync('bun', ['--version']).status === 0;
+
+test('under Bun the registry lock is flock(2) in-process, excludes other processes, and asks flock(1) when refused', { skip: !bun && 'Linux, flock and bun are required' }, t => {
+  const dir = tempDir(t), script = join(dir, 'lock.ts');
+  writeFileSync(script, `
+    import childProcess from 'node:child_process';
+    import fs from 'node:fs';
+    import { cleanupSyntheticMountTargets, missingTarget, registerSyntheticMountTargets } from ${JSON.stringify(fileURLToPath(new URL('./synthetic-mounts.ts', import.meta.url)))};
+    const [dir, flock] = process.argv.slice(2), registry = dir + '/registry', lock = registry + '/lock', target = missingTarget(dir + '/.codex', 'empty-directory');
+    let helpers = 0;
+    const proto = childProcess.ChildProcess.prototype, spawn = proto.spawn;
+    proto.spawn = function (options) { if (options.file === flock && options.args.includes('-n')) helpers++; return spawn.call(this, options); };
+    const helpersDuring = async run => { helpers = 0; const result = await run(); return [helpers, result]; };
+    const result = {};
+
+    const kill = process.kill;
+    process.kill = (pid, signal) => {
+      if (pid === 1 && signal === 0) result.otherProcessWhileHeld = childProcess.spawnSync(flock, ['--nonblock', lock, '/bin/true']).status;
+      return kill.call(process, pid, signal);
+    };
+    const registrations = await registerSyntheticMountTargets([target], registry);
+    fs.writeFileSync(registrations[0].markerDir + '/1', 'existing\\n');
+    [result.uncontendedHelpers] = await helpersDuring(async () => {
+      await cleanupSyntheticMountTargets(registrations, registry);
+      await cleanupSyntheticMountTargets(await registerSyntheticMountTargets([target], registry), registry);
+    });
+    process.kill = kill;
+    fs.rmSync(registrations[0].markerDir, { recursive: true });
+
+    const holder = childProcess.spawn(flock, ['--exclusive', lock, '/bin/sh', '-c', 'printf ready; cat >/dev/null'], { stdio: ['pipe', 'pipe', 'inherit'] });
+    await new Promise(resolve => holder.stdout.once('data', resolve));
+    [result.refusedHelpers, result.whileHeld] = await helpersDuring(() =>
+      registerSyntheticMountTargets([target], registry, { signal: AbortSignal.timeout(150) }).then(() => 'acquired', () => 'refused'));
+    result.registryWhileHeld = fs.readdirSync(registry);
+    holder.stdin.end();
+    await new Promise(resolve => holder.once('close', resolve));
+    [result.releasedHelpers] = await helpersDuring(async () => cleanupSyntheticMountTargets(await registerSyntheticMountTargets([target], registry), registry));
+    result.registryAfter = fs.readdirSync(registry);
+    console.log(JSON.stringify(result));
+  `);
+  const run = spawnSync('bun', [script, dir, flock as string], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout) as Record<string, unknown>;
+  assert.equal(result.uncontendedHelpers, 0, 'no flock(1) helper when flock(2) takes the lock');
+  assert.equal(result.otherProcessWhileHeld, 1, 'another process is refused during the critical section');
+  assert.equal(result.whileHeld, 'refused');
+  assert.ok((result.refusedHelpers as number) > 0, 'a refused flock(2) falls back to flock(1)');
+  assert.deepEqual(result.registryWhileHeld, ['lock']);
+  assert.equal(result.releasedHelpers, 0);
+  assert.deepEqual(result.registryAfter, ['lock']);
+});
 
 test('missing flock fails closed without leaking descriptors or registering targets', { skip: process.platform !== 'linux' }, async t => {
   const dir = tempDir(t), registry = join(dir, 'registry');

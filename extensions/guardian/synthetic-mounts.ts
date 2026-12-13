@@ -2,8 +2,9 @@
 // docs/licenses/README.md. Bubblewrap creates a missing mount target on the host before it masks it, for example an
 // empty `.codex` directory inside a writable workspace, and these are removed once no sandbox still masks them.
 // Guardian shares Codex's registry directory, marker format and lock file, so Guardian and Codex sandboxes running
-// at the same time see each other's placeholders. Codex takes the lock with flock(2); Node cannot, so Guardian has
-// util-linux's flock(1) lock a descriptor it opened, and retains that descriptor until the critical section finishes.
+// at the same time see each other's placeholders. Codex takes the lock with flock(2). Guardian does too where Bun's FFI
+// reaches libc, which is how Pi runs; Node cannot, so there util-linux's flock(1) locks a descriptor Guardian opened.
+// Either way Guardian retains that descriptor until the critical section finishes.
 import { spawn } from 'node:child_process';
 import { type BigIntStats, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -184,6 +185,23 @@ async function withFileLock<T>(registryRoot: string, critical: () => T, signal?:
   }
 }
 
+const LOCK_EX_NB = 2 | 4;
+let libc: { symbols: { flock(fd: number, operation: number): number } } | null | undefined;
+
+/** Only a zero return from flock(2) counts as locked; a refusal, an error or a missing FFI all leave it to flock(1). */
+function lockedInProcess(fd: number): boolean {
+  try {
+    if (libc === undefined) {
+      const ffi = process.getBuiltinModule?.('bun:ffi') as { dlopen(name: string, symbols: object): NonNullable<typeof libc> } | undefined;
+      libc = ffi?.dlopen('libc.so.6', { flock: { args: ['i32', 'i32'], returns: 'i32' } }) ?? null;
+    }
+    return libc?.symbols.flock(fd, LOCK_EX_NB) === 0;
+  } catch {
+    libc = null;
+    return false;
+  }
+}
+
 /**
  * flock(1) exits after locking inherited fd 3; the open file description retains the lock until we close it.
  * Only an absolute binary runs before sandbox construction, without a shell or PATH lookup.
@@ -198,6 +216,7 @@ async function acquireFileLock(lockPath: string, signal?: AbortSignal): Promise<
   try {
     for (;;) {
       signal?.throwIfAborted();
+      if (lockedInProcess(fd)) return release;
       const acquired = await new Promise<boolean>((resolve, reject) => {
         const child = spawn(flock, ['-x', '-n', '3'], { env: {}, stdio: ['ignore', 'ignore', 'pipe', fd] });
         let stderr = '', failure: Error | undefined;

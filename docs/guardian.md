@@ -155,9 +155,10 @@ Install bubblewrap with your package manager: `sudo apt install bubblewrap` on U
 later, `sudo pacman -S bubblewrap` on Arch. Ubuntu 22.04 ships bubblewrap 0.6, which is too old, so
 Guardian uses Codex's bundled copy there. `/guardian status` names the bubblewrap in use.
 
-When the parent runs Guardian, subagent children load it the way they load hooks, so a child cannot run
-what the parent would review, and a child refuses to start if Guardian is missing. A parent without
-Guardian starts children without it.
+When the parent runs Guardian, subagent children that can run commands, change files, call connector
+tools or load extra extensions load it the way they load hooks, so a child cannot run
+what the parent would review, and a child refuses to start if Guardian is missing. A child limited to
+Pi's `read`, `grep`, `find` and `ls` starts without it, as does any child of a parent without Guardian.
 
 If Guardian itself cannot start, for example because a bundled file is unreadable, it still replaces
 `bash`, `write` and `edit` with tools that refuse every call, and blocks review-required built-in MCP

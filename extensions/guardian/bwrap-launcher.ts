@@ -73,9 +73,13 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
-/** Every executable `program` on the search path, in order, as `which` finds them. */
-function whichAll(program: string, searchPaths: readonly string[], cwd: string): string[] {
-  return searchPaths.filter(Boolean).map(dir => resolve(cwd, dir, program)).filter(isExecutableFile);
+/** Each executable `program` on the search path, in order, as `which` finds them; a directory is read only when reached. */
+function* which(program: string, searchPaths: readonly string[], cwd: string): Generator<string> {
+  for (const dir of searchPaths) {
+    if (!dir) continue;
+    const candidate = resolve(cwd, dir, program);
+    if (isExecutableFile(candidate)) yield candidate;
+  }
 }
 
 /**
@@ -106,7 +110,7 @@ function replaceableBySandbox(path: string, cwd: string, writableRoots: readonly
  * a non-root cwd and candidates the sandboxed process could modify or replace.
  */
 export function findExecutableInSearchPaths(program: string, searchPaths: readonly string[], cwd: string, writableRoots: readonly WritableRoot[]): string | undefined {
-  for (const candidate of whichAll(program, searchPaths, cwd)) {
+  for (const candidate of which(program, searchPaths, cwd)) {
     let path: string;
     try { path = realpathSync(candidate); } catch { continue; }
     if (!replaceableBySandbox(path, cwd, writableRoots)) return path;
@@ -168,7 +172,7 @@ const TARGET_BY_ARCH: Partial<Record<NodeJS.Architecture, string>> = { x64: 'x86
 
 /** The native Codex executable behind `codex` on PATH, following the npm, pnpm and bun `codex.js` shim. */
 export function codexExecutable(searchPaths: readonly string[], cwd: string, arch: NodeJS.Architecture = process.arch): string | undefined {
-  const launcher = whichAll('codex', searchPaths, cwd)[0];
+  const [launcher] = which('codex', searchPaths, cwd);
   if (!launcher) return undefined;
   let real: string;
   try { real = realpathSync(launcher); } catch { return undefined; }

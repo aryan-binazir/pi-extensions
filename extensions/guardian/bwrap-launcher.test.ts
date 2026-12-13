@@ -2,7 +2,8 @@
 // codex-rs/linux-sandbox/tests/suite/bundled_bwrap.rs @ ce0323f (Apache-2.0); see docs/licenses/README.md. Fake
 // bubblewrap scripts stand in for the real one, so these run on every Unix platform.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -113,6 +114,30 @@ test('the first executable bwrap on the search path wins', t => {
   writeFileSync(join(first, 'bwrap'), 'not executable');
   const expected = writeFakeBwrap(second);
   assert.equal(findExecutableInSearchPaths('bwrap', [first, second], cwd, []), expected);
+});
+
+test('the search reads directories in order and stops at the first usable executable', t => {
+  const dir = tempDir(t);
+  const cwd = join(dir, 'cwd'), first = join(dir, 'first'), second = join(dir, 'second');
+  const replaceable = writeFakeBwrap(join(cwd, 'bin'));
+  const expected = writeFakeBwrap(first);
+  writeFakeBwrap(second);
+  writeExecutable(join(first, 'codex'));
+  writeExecutable(join(second, 'codex'));
+  const statted: string[] = [];
+  const original = fs.statSync as (...args: unknown[]) => unknown;
+  t.mock.method(fs, 'statSync', (path: string, ...rest: unknown[]) => {
+    statted.push(path);
+    return original(path, ...rest);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  assert.equal(findExecutableInSearchPaths('bwrap', ['', join(cwd, 'bin'), first, second], cwd, []), expected);
+  assert.deepEqual(statted.filter(path => path.endsWith('/bwrap')), [replaceable, expected]);
+  statted.length = 0;
+  assert.equal(codexExecutable([join(dir, 'absent'), first, second], cwd), join(first, 'codex'));
+  assert.deepEqual(statted, [join(dir, 'absent', 'codex'), join(first, 'codex')]);
 });
 
 test('a workspace-local bwrap is skipped', t => {

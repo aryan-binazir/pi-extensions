@@ -176,6 +176,47 @@ test('one mount plan reads each path once', t => {
   assert.deepEqual([...reads].filter(([, times]) => times > 1), []);
 });
 
+test('the plan is the same whether the registry is created or found, and a found registry costs no second read', t => {
+  const dir = tempDir(t);
+  const tmp = join(dir, 'tmp'), workspace = join(dir, 'ws', 'a', 'b'), registryRoot = join(tmp, 'registry');
+  mkdirSync(tmp);
+  mkdirSync(join(workspace, '.git'), { recursive: true });
+  mkdirSync(join(workspace, 'sub', '.codex'), { recursive: true });
+  const roots = [{ root: workspace, readOnlySubpaths: [join(workspace, 'sub', '.codex'), join(workspace, 'missing', 'deep')] }, { root: tmp, readOnlySubpaths: [] }];
+  const emptyDirectories = (parent: string) => ['.git', '.agents', '.codex', '.pi', '.aws'].flatMap(name => ['--perms', '555', '--tmpfs', join(parent, name), '--remount-ro', join(parent, name)]);
+  const expected = [
+    '--ro-bind', '/', '/', '--dev', '/dev',
+    '--bind', tmp, tmp, ...emptyDirectories(tmp), '--ro-bind', registryRoot, registryRoot,
+    '--bind', workspace, workspace, '--bind', join(workspace, 'sub'), join(workspace, 'sub'), ...emptyDirectories(workspace),
+    '--perms', '555', '--tmpfs', join(workspace, 'sub', '.codex'), '--remount-ro', join(workspace, 'sub', '.codex'),
+    '--ro-bind-data', '3', join(workspace, 'missing'),
+  ];
+  const created = createFilesystemArgs(roots, { registryRoot });
+  assert.deepEqual(created.args, expected);
+  assert.ok(existsSync(registryRoot), 'a missing registry is created');
+
+  const calls = new Map<string, number>();
+  for (const name of ['lstatSync', 'existsSync', 'realpathSync', 'mkdirSync'] as const) {
+    const original = fs[name] as (...args: unknown[]) => unknown;
+    t.mock.method(fs, name, (path: string, ...rest: unknown[]) => {
+      calls.set(`${name} ${path}`, (calls.get(`${name} ${path}`) ?? 0) + 1);
+      return original(path, ...rest);
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const found = createFilesystemArgs(roots, { registryRoot });
+  assert.deepEqual(found.args, expected);
+  assert.deepEqual(syntheticPaths(found), syntheticPaths(created));
+  assert.deepEqual([...calls].filter(([call, times]) => times > 1 || call.startsWith('mkdirSync')), []);
+});
+
+test('a registry path that is not a directory still fails the plan', t => {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, 'registry'), '');
+  assert.throws(() => createFilesystemArgs([{ root: dir, readOnlySubpaths: [] }], { registryRoot: join(dir, 'registry') }), /EEXIST/);
+});
+
 test('missing read-only subpaths use empty-file bind data and protected names use empty directories', t => {
   const dir = tempDir(t);
   const workspace = join(dir, 'workspace'), blocked = join(workspace, 'blocked'), secondBlocked = join(workspace, 'second-blocked');

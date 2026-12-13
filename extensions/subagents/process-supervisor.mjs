@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { fstatSync, writeSync } from 'node:fs';
 import { Socket } from 'node:net';
+import { constants } from 'node:os';
 
 const ownerPipeFd = 3;
 const childExitReportFd = 4;
@@ -72,9 +73,9 @@ child = spawn(process.argv[2], process.argv.slice(3), {
 child.stdout.pipe(process.stdout, {end: false});
 child.stderr.pipe(process.stderr, {end: false});
 child.on('error', error => { console.error(`Subagent launch failed: ${error.message}`); });
-child.on('exit', code => {
+child.on('exit', (code, signal) => {
   exited = true;
-  childCode = code ?? 1;
+  childCode = code ?? (signal ? 128 + constants.signals[signal] : 1);
   signalGroup('SIGTERM');
   escalation ??= setTimeout(() => finish(childCode), 2000);
 });

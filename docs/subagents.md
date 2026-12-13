@@ -41,7 +41,8 @@ including approval and queue time.
   completion or cancellation, and the panel vanishes when empty.
 - **Results.** Completion is pushed into the parent conversation; output and usage
   remain available through `subagent_status`, which inspects the registry.
-- **Cancellation.** `subagent_cancel` or `/subagents cancel ID` cancels one task.
+- **Cancellation.** `subagent_cancel` or `/subagents cancel ID` cancels one task;
+  the ID may be the panel's short ID or any unique prefix of the full one.
   `subagent_cancel` with `id: "all"`, or `/subagents cancel all`, stops current
   children and workflows without disabling future delegation. Aborting the parent
   turn also stops its children.

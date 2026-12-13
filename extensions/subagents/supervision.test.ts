@@ -115,3 +115,13 @@ test('a supervised child that cannot launch reports a launch failure exit code',
     assert.match(value.stderr, /Subagent launch failed: .*ENOENT/);
   } finally { await registry.shutdown(); }
 });
+
+test('a supervised child killed by a signal fails naming the signal', {timeout: 10000}, async () => {
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, supervised: true, args: [supervisor, process.execPath, '-e', `process.kill(process.pid, 'SIGSEGV'); setInterval(()=>{},1000)`]})});
+  try {
+    const value = await (await registry.spawn({task: 'segfault', cwd: tmpdir()})).done;
+    assert.equal(value.status, 'failed');
+    assert.equal(value.error, 'Child killed by SIGSEGV');
+    assert.equal(registry.hasActive(), false);
+  } finally { await registry.shutdown(); }
+});

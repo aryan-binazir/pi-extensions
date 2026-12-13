@@ -610,3 +610,31 @@ test('the active panel caps its height, lists running children first, and fits n
     await execute('subagent_cancel', {id: 'all'});
     assert.equal(panel, undefined);
   }));
+
+test('the short ID shown in the panel cancels its task, and an ambiguous prefix cancels nothing', async () =>
+  withHost({prefix: 'subagent-short-id-', pi: 'setInterval(()=>{},1000)'}, async ({ctx, execute, commands, shortcuts, widgets, uiNotices}) => {
+    const spawn = async (): Promise<string> => (await execute('subagent', {task: 'hold', preset: 'reader'})).details.id;
+    const status = async (id: string) => (await execute('subagent_status', {id})).details.status;
+    const viaCommand = await spawn(), viaTool = await spawn();
+    await shortcuts.get('alt+r').handler(ctx);
+    const shown = widgets.get('interactive-tools:subagents')!.slice(2, 4).map(row => /│ (\S+) · /.exec(row)![1]);
+    assert.deepEqual(shown, [viaCommand, viaTool].map(id => id.slice(0, 8)));
+    await commands.get('subagents').handler(`cancel ${shown[0]}`, ctx);
+    assert.equal(uiNotices.at(-1), 'Cancellation completed');
+    assert.equal(await status(viaCommand), 'cancelled');
+    assert.equal((await execute('subagent_cancel', {id: shown[1]})).details.cancelled, true);
+    assert.equal(await status(viaTool), 'cancelled');
+    assert.equal((await execute('subagent_cancel', {id: ''})).details.cancelled, false);
+
+    const ids: string[] = [];
+    for (let i = 0; i < 17; i++) ids.push(await spawn());
+    const shared = [...'0123456789abcdef'].find(digit => ids.filter(id => id.startsWith(digit)).length > 1)!;
+    const matching = ids.filter(id => id.startsWith(shared));
+    const refused = (await execute('subagent_cancel', {id: shared})).details;
+    assert.equal(refused.cancelled, false);
+    assert.match(refused.error, new RegExp(`matches ${matching.length} active tasks`));
+    await commands.get('subagents').handler(`cancel ${shared}`, ctx);
+    assert.match(uiNotices.at(-1)!, new RegExp(`matches ${matching.length} active tasks`));
+    for (const id of matching) assert.match(await status(id), /^(running|queued)$/);
+    assert.equal((await execute('subagent_cancel', {id: ids[0]})).details.cancelled, true, 'a full ID still cancels');
+  }));

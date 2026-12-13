@@ -12,7 +12,7 @@ import { createGuardianFileTools } from './files.ts';
 import { createConnectorGate } from './connectors.ts';
 import { permissionsInstructions, sandboxText } from './permissions.ts';
 import { defaultRulesPath, extraPolicy, guardianConfigPath, type LoadedPolicies, loadPolicies, persistableAmendment, retainPolicies, userRulesDir } from './policies.ts';
-import { collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_MESSAGE_TYPE, prepareTranscript, truncateText } from './review/context.ts';
+import { collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript, prepareTranscript, truncateText } from './review/context.ts';
 import { runClaudeCliReview } from './review/claude-cli.ts';
 import { resolveReviewer } from './review/model.ts';
 import { MAX_REVIEW_ATTEMPTS, REVIEW_TIMEOUT_MS, type ReviewOutcome, runWithRetry } from './review/outcome.ts';
@@ -138,7 +138,8 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     const reviewer = claudeCli ? undefined : resolveReviewer(ctx.modelRegistry, settings.reviewer, `guardian-${sessionId}`);
     if (reviewer && !reviewer.ok) return { type: 'error', error: { type: 'prompt_build', message: reviewer.message } };
     const evidence = collectReviewEvidence(ctx.sessionManager.getBranch(), { delegated: process.env.PI_SUBAGENT_TIMEOUT_MS !== undefined });
-    const transcript = prepareTranscript(evidence.transcript);
+    // A fresh `claude -p` process caches nothing past its system prompt, so a wider window would only cost tokens.
+    const transcript = claudeCli ? prepareTranscript(evidence.transcript) : prepareSessionTranscript(sessionId, evidence.transcript);
     const plannedAction = { json: input.actionJson, ...(input.reason === undefined ? {} : { reason: input.reason }) };
     const { sandboxed, writableRoots } = sandboxing(settings, ctx.cwd);
     const permissionContext = [

@@ -201,7 +201,11 @@ test('a PR Ar creates with ! or !! appears without waiting for the turn throttle
   const bang = (command: string, excludeFromContext = false) => h.emit('user_bash', ctx, { type: 'user_bash', command, excludeFromContext, cwd: '/workspace/bang-test' });
   assert.equal(await bang('git status'), undefined, 'Pi still runs the command itself');
   t.mock.timers.tick(1500); await new Promise(setImmediate);
-  assert.equal(asked, 1, 'read-only commands ask nothing');
+  assert.equal(await bang('gh pr view'), undefined);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  await h.emit('agent_end', ctx);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1, 'read-only commands ask nothing, now or after the turn');
   assert.equal(await bang('gh pr create --draft', true), undefined);
   t.mock.timers.tick(1500); await new Promise(setImmediate);
   assert.equal(asked, 2, 'Pi reports the command before running it, so this lookup can come too early');
@@ -256,6 +260,12 @@ test('no PR and merged or closed PRs are asked about again after ten minutes, or
   assert.equal(asked, 6, 'a PR created in the session appears without waiting ten minutes');
   assert.match(stripVTControlCharacters(footer.render(120)[0]), /\(quiet\) #9\s+Auto: unavailable$/);
   assert.equal(await turnAfter(61000), 7, 'an open PR keeps the one-minute lifetime');
+  answer = none;
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'git push' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 8);
+  assert.equal(await turnAfter(61000), 9, 'no PR right after a push is checked once more a minute later, for a create this file could not read');
+  assert.equal(await turnAfter(61000), 9, 'and then kept for ten minutes');
   footer.dispose?.();
   await h.emit('session_shutdown', ctx);
 });
@@ -266,12 +276,15 @@ test('mutation command words handle quoting, assignments, global flags and comma
   for (const command of [
     'git push', 'git pull', 'git switch main', 'git checkout main', 'git merge topic', 'git rebase main', 'git reset --hard', 'git branch topic',
     'gh pr create --draft', 'gh -R owner/repo pr edit --title x', 'gh --repo=owner/repo pr merge', 'gh pr -R owner/repo close 7',
-    'gh pr reopen 7', 'gh pr ready', 'gh pr checkout 7',
+    'gh pr reopen 7', 'gh pr ready', 'gh pr checkout 7', 'gh pr new --draft', 'gh pr co 7', 'gh pr $SUB', 'gh pr "$(echo create)"',
+    'url=$(gh pr create --draft)', 'url=`gh pr create`', '(gh pr close 3)', '{ gh pr create; }', 'if true; then gh pr merge; fi',
+    'for b in a; do git push; done', 'time gh pr create', '! git push',
     'cd sub && FOO=bar /usr/bin/git -C "folder with space" -c key=value push',
     'command git --no-pager push', 'env FLAG=value git pull', "'git' 'push'", 'git status; gh pr create --draft',
   ]) assert.equal(changesPullRequest(command), true, command);
   for (const command of ['git status', 'git diff', 'git log', 'git -c x=push status', 'echo "git push"', "printf '%s' 'gh pr create'", 'ls .github', 'echo digit', 'rg legit', '# git push',
-    'gh pr view', 'gh -R owner/repo pr view', 'gh pr checks --watch', 'gh pr list --state merged', 'gh pr status', 'gh pr diff', 'gh pr', 'gh pr view create']) {
+    'gh pr view', 'gh -R owner/repo pr view', 'gh pr checks --watch', 'gh pr list --state merged', 'gh pr status', 'gh pr diff', 'gh pr', 'gh pr view create',
+    'url=$(gh pr view --json url)', '(gh pr checks)', 'x=git push', 'echo then git push', 'gh pr comment -b x', 'gh pr update-branch']) {
     assert.equal(changesPullRequest(command), false, command);
   }
 });

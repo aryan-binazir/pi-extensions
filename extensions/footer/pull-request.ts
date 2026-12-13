@@ -35,33 +35,39 @@ const parse = (result: ExecResult, branch: string): PullRequest | undefined => {
   return { number: pr.number as number, url, state: pr.state as PullRequest['state'], isDraft: pr.isDraft };
 };
 
+const shellPrefix = /^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$\(|`|\()+/;
+/** Whether a command can change the branch or its PR. An unreadable gh pr subcommand counts as one. */
 export function changesPullRequest(command: string): boolean {
   return invocations(command).some(invocation => {
-    let name = basename(invocation.name), args = invocation.args;
-    if (name === 'command' || name === 'env') {
-      let i = 0;
-      while (args[i] === '--' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[i] ?? '')) i++;
-      name = basename(args[i] ?? ''); args = args.slice(i + 1);
-    }
+    // Also reads `url=$(gh pr create)`, `(gh ...)`, `{ gh ...; }`, `then gh ...` and `time gh ...`.
+    let args = [...invocation.assignments, invocation.name, ...invocation.args], i = 0;
+    while (['{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', '!', 'command', 'env', '--'].includes(args[i])
+      || (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[i] ?? '') && !shellPrefix.test(args[i]))) i++;
+    const name = basename((args[i] ?? '').replace(shellPrefix, ''));
     if (name !== 'git' && name !== 'gh') return false;
-    let i = 0;
+    args = args.slice(i + 1); i = 0;
     const word = () => {
       while (args[i]?.startsWith('-')) {
         const flag = args[i++];
         if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
         if (flag === '--') break;
       }
-      return args[i++];
+      return (args[i++] ?? '').replace(/[)`;]+$/, '');
     };
-    return name === 'gh' ? word() === 'pr' && ['create', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout'].includes(word())
-      : ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
+    if (name === 'git') return ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
+    if (word() !== 'pr') return false;
+    const sub = word();
+    return /[$`]/.test(sub) || ['create', 'new', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout', 'co'].includes(sub);
   });
 }
 
 interface CachedRequest {
   pr?: PullRequest;
   completed?: number;
-  /** The last lookup answered no PR or a merged or closed one, which rarely changes from outside the session. */
+  /**
+   * The last lookup found no PR or a merged or closed one without a command having asked for it. That
+   * rarely changes from outside the session, and a command this file cannot read is caught a turn later.
+   */
   settled?: boolean;
   unavailable?: boolean;
   pending?: Promise<void>;
@@ -97,6 +103,7 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     if (disposed || !target || offline()) return;
     const { cwd, branch, entry } = target;
     if (entry.pending) return;
+    const forced = entry.dirty;
     entry.dirty = false;
     const signal = (entry.controller = new AbortController()).signal;
     const previous = entry.pr;
@@ -106,7 +113,7 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
         entry.unavailable = !result.killed && ((result.code !== 0 && !result.stderr.trim()) || unavailable(result.stderr));
         const answered = !result.killed && (result.code === 0 || entry.unavailable || /no pull requests found/i.test(result.stderr));
         if (answered) entry.pr = parse(result, branch);
-        entry.settled = answered && entry.pr?.state !== 'OPEN';
+        entry.settled = answered && !forced && !entry.unavailable && entry.pr?.state !== 'OPEN';
       })
       .catch(error => { entry.unavailable = unavailable(String(error)); entry.settled = false; })
       .then(() => {

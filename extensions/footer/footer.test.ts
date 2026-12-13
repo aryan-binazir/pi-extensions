@@ -455,13 +455,13 @@ describe('PR lookup lifecycle', () => {
     }
     await advance();
     assert.equal(gh.calls.length, 1, 'a fresh negative answer is reusable');
-    for (const [wait, lookups] of [[60000, 1], [540000, 2]]) {
+    for (const [wait, lookups] of [[60000, 1], [540000, 2]]) { // the second pass is ten minutes after the answer
       await advance(wait);
       for (const branch of ['feature', 'other', 'main']) {
         f.changeBranch(branch); f.footer.render(140);
       }
       await advance();
-      assert.equal(gh.calls.length, lookups, 'a negative answer goes stale after ten minutes and gets one lookup');
+      assert.equal(gh.calls.length, lookups, 'a negative answer is reused for ten minutes, then gets one lookup');
     }
     assert.equal(gh.calls[1].args.at(-1), 'main');
     await gh.calls[1].answer({ code: 1, stderr: 'no pull requests found' });

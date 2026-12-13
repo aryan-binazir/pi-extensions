@@ -282,13 +282,15 @@ plain text. Inside tmux, also set `set -as terminal-features ',*:hyperlinks'`.
 
 The extension runs
 `gh pr view --json number,url,state,isDraft,headRefName -- <branch>` in the
-session directory whenever the footer's branch or directory changes, after
+session directory when the footer's branch or directory changes and its last
+answer has aged out, after
 agent Bash calls that can change the branch or its PR (`git push`, `pull`,
 `switch`, `checkout`, `merge`, `rebase`, `reset`, `branch`; `gh pr create`,
-`merge`, `close`, `reopen`, `ready`, `edit`, `checkout`), and after an agent
-turn once the last answer is a minute old, or ten minutes old when it was no
-PR or a merged or closed one; it does not poll. So a PR opened outside the
-session can take ten minutes to appear. Such a command Ar runs with `!` or
+`new`, `merge`, `close`, `reopen`, `ready`, `edit`, `checkout`, `co`), and
+after an agent turn once the last answer is a minute old, or ten minutes old
+when it was no PR or a merged or closed one; it does not poll. So a PR opened
+outside the session, or by a command the footer cannot read such as a script
+or `bash -c`, can take ten minutes to appear. Such a command Ar runs with `!` or
 `!!` updates the link as it starts and again after the next turn.
 Without a PR, `gh`, sign-in or network, the footer shows no link and no
 error. gh searches the repository it resolves as the base (it prefers an

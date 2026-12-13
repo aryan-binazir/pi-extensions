@@ -86,13 +86,15 @@ export default function inlineSkills(pi: ExtensionAPI): void {
         const after = editor.getCursor();
         if (after.line !== before.line || editor.isShowingAutocomplete()) return true;
         const edited = editor.getLines()[before.line] ?? "";
+        if (edited.length === text.length) return true;
+        const slash = inlineSlash(edited, after.line, after.col);
+        if (slash === undefined) return true;
         const backspace = getKeybindings().matches(data, "tui.editor.deleteCharBackward");
         const editedBeforeCursor = backspace
           ? after.col < before.col && edited === text.slice(0, after.col) + text.slice(before.col)
           : (decodeKittyPrintable(data) !== undefined || data.charCodeAt(0) >= 32)
             && after.col > before.col && edited === text.slice(0, before.col) + edited.slice(before.col, after.col) + text.slice(before.col);
-        const slash = editedBeforeCursor ? inlineSlash(edited, after.line, after.col) : undefined;
-        if (slash === undefined) return true;
+        if (!editedBeforeCursor) return true;
         lastMenuAt = { line: after.line, head: edited.slice(0, slash) };
         trigger.call(editor);
         return true;

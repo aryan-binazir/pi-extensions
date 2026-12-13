@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
@@ -20,6 +20,7 @@ interface WorkflowOptions {
   signal?: AbortSignal;
   timeout?: number;
 }
+const WORKER_MEMORY_CAP_MIB = 256;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const execFileAsync = promisify(execFile);
 // Pi may itself be a Bun executable. Probe Node independently and use the
@@ -143,6 +144,22 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
         catch {}
     };
     controller.signal.addEventListener('abort', stop, { once: true });
+    // --max-old-space-size leaves typed arrays unbounded, so the resident size is
+    // watched where /proc exists; elsewhere the read fails and nothing is enforced.
+    let memoryExceeded = false;
+    const checkMemory = () => {
+      if (worker.exitCode !== null || worker.signalCode !== null)
+        return;
+      let status: string;
+      try { status = readFileSync(`/proc/${worker.pid}/status`, 'utf8'); } catch { return; }
+      const kib = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, 'm').exec(status)?.[1] ?? 0);
+      if (kib('VmRSS') + kib('VmSwap') > WORKER_MEMORY_CAP_MIB * 1024) {
+        memoryExceeded = true;
+        stop();
+      }
+    };
+    const memoryWatch = setInterval(checkMemory, 100);
+    memoryWatch.unref();
     const activeStages = new Set<string>();
     const capabilities = async (message: Record<string, unknown>) => {
       if (controller.signal.aborted)
@@ -221,9 +238,12 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
       return await new Promise((resolveResult, reject) => {
         let settled = false;
         worker.on('error', reject);
-        worker.on('close', code => {
+        worker.on('close', (code, signal) => {
           if (!settled)
-            reject(persistenceError ?? new Error(controller.signal.aborted ? 'Workflow aborted or timed out' : `Workflow worker exited ${code}: ${workerError}`));
+            reject(persistenceError ?? new Error(memoryExceeded ? `Workflow worker exceeded its ${WORKER_MEMORY_CAP_MIB} MiB memory limit`
+              : controller.signal.aborted ? 'Workflow aborted or timed out'
+              : workerError.includes('heap out of memory') ? 'Workflow worker exceeded its 64 MiB JavaScript heap limit'
+              : `Workflow worker exited ${signal ?? code}${workerError && `: ${workerError}`}`));
         });
         worker.on('message', (incoming: unknown) => {
           if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming))
@@ -247,6 +267,7 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
           }
           if (message?.type !== 'request')
             return;
+          checkMemory();
           const request = (async () => {
             try {
               const value = await capabilities(message);
@@ -268,6 +289,7 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
       });
     }
     finally {
+      clearInterval(memoryWatch);
       controller.abort();
       stop();
       controller.signal.removeEventListener('abort', stop);

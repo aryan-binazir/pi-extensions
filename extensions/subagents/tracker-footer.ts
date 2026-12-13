@@ -1,4 +1,4 @@
-import { visibleWidth } from '@earendil-works/pi-tui';
+import { sliceByColumn, visibleWidth } from '@earendil-works/pi-tui';
 import { terminalText } from '../terminal-text.ts';
 
 export function trackerFooter(report: string, columns = 100): string | undefined {
@@ -24,5 +24,5 @@ export function trackerFooter(report: string, columns = 100): string | undefined
   }
   const trailingSeparatorOrLabel = /^(?:·|[-+])$|:$/;
   while (words.length && trailingSeparatorOrLabel.test(words.at(-1)!)) words.pop();
-  return words.length ? `${words.join(' ')}…` : '…';
+  return `${words.length ? words.join(' ') : sliceByColumn(text, 0, width - 1, true)}…`;
 }

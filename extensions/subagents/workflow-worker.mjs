@@ -54,7 +54,8 @@ process.on('message', message => {
       }
     });
     Promise.resolve().then(async()=>{${message.code}\nreturn await workflow(api);}).then(
-      value=>{__result={ok:true,value:value === undefined ? null : value};},
+      value=>{__result={ok:true,value:JSON.stringify(value) === undefined ? null : value};}
+    ).catch(
       error=>{__result={ok:false,error:String(error?.message ?? error)};}
     );
    `);

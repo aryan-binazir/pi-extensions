@@ -235,7 +235,7 @@ test('journal checkpoint stage cap rejects without poisoning later writes', asyn
 });
 
 for (const [label, corrupt, error] of [
-  ['malformed JSON', async (path: string) => writeFile(path, '{'), SyntaxError],
+  ['malformed JSON', async (path: string) => writeFile(path, '{'), /^Error: Invalid workflow journal stage .*\.json; delete it or change the workflow source/],
   ['invalid records', async (path: string) => writeFile(path, '{}'), /Invalid workflow journal/],
   ['oversized files', async (path: string) => writeFile(path, 'x'.repeat(1024 * 1024 + 1)), /journal exceeds limit/],
   ['non-regular files', async (path: string) => { await rm(path); await mkdir(path); }, /must be a regular file/],
@@ -439,4 +439,45 @@ test('journal retention expires stale journals even below the count limit', asyn
     await journal.close();
     assert.deepEqual(await readdir(directory), [recentIdentity]);
   } finally { await rm(directory, {recursive: true, force: true}); }
+});
+
+test('a truncated or empty journal stage fails closed naming the file and the way out', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'journal-truncated-'));
+  const identity = 'a'.repeat(64);
+  let journal: WorkflowJournal | undefined;
+  try {
+    journal = await WorkflowJournal.open(directory, identity);
+    await journal.checkpoint('checkpoint:one', 'value');
+    await journal.close();
+    const stage = join(directory, identity, (await readdir(join(directory, identity)))[0]);
+    const good = await readFile(stage, 'utf8');
+    for (const text of ['', good.slice(0, 30), '\x00\xff'.repeat(100)]) {
+      await writeFile(stage, text);
+      await assert.rejects(WorkflowJournal.open(directory, identity), {message: `Invalid workflow journal stage ${stage}; delete it or change the workflow source to start a fresh journal`});
+    }
+    await rm(stage);
+    journal = await WorkflowJournal.open(directory, identity);
+    assert.deepEqual(journal.keys, []);
+  } finally { await journal?.close(); await rm(directory, {recursive: true, force: true}); }
+});
+
+test('opening a journal removes stage temp files orphaned by a dead writer and keeps recent ones', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'journal-orphans-'));
+  const identity = 'a'.repeat(64), path = join(directory, identity);
+  let journal: WorkflowJournal | undefined;
+  try {
+    journal = await WorkflowJournal.open(directory, identity);
+    await journal.checkpoint('checkpoint:one', 1);
+    await journal.close();
+    const [stage] = await readdir(path);
+    const orphan = join(path, `${stage}.00000000-0000-0000-0000-000000000000.tmp`);
+    const recent = join(path, `${stage}.11111111-1111-1111-1111-111111111111.tmp`);
+    const foreign = join(path, 'notes.tmp');
+    for (const file of [orphan, recent, foreign]) await writeFile(file, 'x');
+    await age(orphan, 3 * hour);
+    await age(foreign, 3 * hour);
+    journal = await WorkflowJournal.open(directory, identity);
+    assert.deepEqual(journal.keys, ['checkpoint:one']);
+    assert.deepEqual((await readdir(path)).sort(), [stage, `${stage}.11111111-1111-1111-1111-111111111111.tmp`, 'notes.tmp'].sort());
+  } finally { await journal?.close(); await rm(directory, {recursive: true, force: true}); }
 });

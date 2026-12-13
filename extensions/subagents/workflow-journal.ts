@@ -154,13 +154,20 @@ export class WorkflowJournal {
         throw error;
     }
     const loaded: { key: string; stage: Stage; mtimeMs: number }[] = [];
+    const now = Date.now();
     for (const name of names) {
+      const path = resolve(this.path, name);
+      // Another Pi can be writing this journal; only a temp older than any run is orphaned.
+      if (/^[0-9a-f]{64}\.json\.[0-9a-f-]{36}\.tmp$/.test(name) && now - ((await lstat(path).catch(() => undefined))?.mtimeMs ?? now) > IDLE_MS)
+        await rm(path, { force: true }).catch(() => {});
       if (!/^[0-9a-f]{64}\.json$/.test(name))
         continue;
-      const { text, length, mtimeMs } = await readStage(resolve(this.path, name));
+      const { text, length, mtimeMs } = await readStage(path);
       if ((this.bytes += length) > JOURNAL_CAP)
         throw new Error('Workflow journal exceeds limit');
-      const record = JSON.parse(text);
+      let record;
+      try { record = JSON.parse(text); }
+      catch (error) { throw new Error(`Invalid workflow journal stage ${path}; delete it or change the workflow source to start a fresh journal`, {cause: error}); }
       if (!record || typeof record !== 'object' || record.version !== 2 || record.identity !== this.identity || typeof record.key !== 'string' || !/^(?:spawn|checkpoint):[a-zA-Z0-9_.-]{1,80}$/.test(record.key) || `${digest(record.key)}.json` !== name || typeof record.signature !== 'string')
         throw new Error('Invalid workflow journal');
       this.sizes.set(record.key, length);

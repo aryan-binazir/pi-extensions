@@ -210,7 +210,12 @@ The worker exposes `spawn(task, stage)`, `parallel(functions)`,
 `retry(attempts, function)`, `checkpoint(key, function)` and bounded
 `readFile(path, maxBytes)`. Every child uses the same validation and inherited
 policy as a direct subagent. The worker has a scrubbed environment, Node
-filesystem/process permissions, a memory limit and a wall-clock timeout.
+filesystem/process permissions, memory limits and a wall-clock timeout. Its
+JavaScript heap is limited to 64 MiB on every platform. On Linux the worker is
+also killed once its resident memory plus swap, typed arrays and buffers
+included, exceeds 256 MiB; this is checked on every capability call and about
+every 100 ms, so it can overshoot briefly. Other platforms enforce only the heap
+limit, which typed arrays and buffers do not count against.
 It exposes no host JavaScript objects as capabilities. This is not an OS sandbox;
 Node permissions do not enforce a network boundary.
 

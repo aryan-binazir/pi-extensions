@@ -383,10 +383,20 @@ function carriedCommand(command: readonly string[]): string[] | undefined {
 
 let loading: Promise<Shell> | undefined;
 
+// web-tree-sitter cannot unload a grammar, and /reload evaluates this module again, so the grammar is kept for the process.
+const grammarKey = Symbol.for('pi-interactive:guardian.bash-grammar.v1');
+
+function loadGrammar(): Promise<Language> {
+  const registry = globalThis as unknown as Record<symbol, Promise<Language> | undefined>;
+  return registry[grammarKey] ??= (async () => {
+    await Parser.init();
+    return Language.load(createRequire(import.meta.url).resolve('tree-sitter-bash/tree-sitter-bash.wasm'));
+  })().catch(error => { registry[grammarKey] = undefined; throw error; });
+}
+
 export function loadShell(): Promise<Shell> {
   return loading ??= (async () => {
-    await Parser.init();
-    const language = await Language.load(createRequire(import.meta.url).resolve('tree-sitter-bash/tree-sitter-bash.wasm'));
+    const language = await loadGrammar();
     const parser = new Parser();
     parser.setLanguage(language);
     return new Shell(parser);

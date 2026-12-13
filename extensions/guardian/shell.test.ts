@@ -248,3 +248,16 @@ test('expanded literal commands can keep a placeholder for arguments that are no
   assert.ok(expand("rail$'w'ay volume $'del\\x65te' x").includes('railway volume delete x'));
   assert.ok(expand('rail\\\nway volume de\\\nlete x').includes('railway volume delete x'));
 });
+
+test('a reload reuses the bash grammar instead of loading another copy', async () => {
+  // /reload evaluates the module again; the query string stands in for that here.
+  const fresh = (round: number) => import(`./shell.ts?reload=${round}`) as Promise<typeof import('./shell.ts')>;
+  await (await fresh(0)).loadShell();
+  const before = process.memoryUsage().arrayBuffers;
+  for (let round = 1; round <= 4; round++) {
+    const reloaded = await (await fresh(round)).loadShell();
+    assert.deepEqual(reloaded.extractBashCommand(['bash', '-lc', 'echo hi']), ['bash', 'echo hi']);
+  }
+  // One copy of the grammar is about 1.3 MB.
+  assert.ok(process.memoryUsage().arrayBuffers - before < 1024 * 1024);
+});

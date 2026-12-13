@@ -7,7 +7,7 @@ import { basename, isAbsolute } from 'node:path';
 import { thinkingLevel, thinkingPattern } from './thinking.ts';
 import { abortable } from './cancellation.ts';
 import { fileURLToPath } from 'node:url';
-import { TIMEOUT_BOUNDS, validateTimeout, type SelectionProvenance, type TaskSpec, type ValidTask } from './task.ts';
+import { READ_TOOLS, TIMEOUT_BOUNDS, validateTimeout, type SelectionProvenance, type TaskSpec, type ValidTask } from './task.ts';
 import type { DelegationAdmission } from './scope.ts';
 import type {Duplex} from 'node:stream';
 import {attachConnectorBridge, type ConnectorBridge} from './connector-bridge.ts';
@@ -74,6 +74,7 @@ interface RegistryOptions {
   notify?: (content: string, options: {triggerTurn: boolean; deliverAs: 'followUp' | 'nextTurn'}) => void;
 }
 const CAP = 64 * 1024;
+const STDERR_CAP = 8192;
 const RETAINED = 50;
 const ACTIVE_STATUS = new Set<TaskResult['status']>(['queued', 'running']);
 const HOOKS_EXTENSION = fileURLToPath(new URL('../hooks/index.ts', import.meta.url));
@@ -358,14 +359,14 @@ export class SubagentRegistry {
     this.running++;
     if (entry.writer) this.writers.add(entry.spec.cwd);
     entry.result.status = 'running';
-    const tail = (field: 'output' | 'stderr') => {
+    const tail = (field: 'output' | 'stderr', cap: number) => {
       let buffer = entry.result[field];
-      const trim = () => buffer.length > CAP ? (buffer = buffer.slice(-CAP)) : buffer;
+      const trim = () => buffer.length > cap ? (buffer = buffer.slice(-cap)) : buffer;
       Object.defineProperty(entry.result, field, {configurable: true, enumerable: true, get: trim, set: value => { buffer = value; }});
-      return (text: string) => { buffer += text; if (buffer.length > CAP * 2) trim(); };
+      return (text: string) => { buffer += text; if (buffer.length > cap * 2) trim(); };
     };
-    const appendOutput = tail('output');
-    const appendStderr = tail('stderr');
+    const appendOutput = tail('output', CAP);
+    const appendStderr = tail('stderr', STDERR_CAP);
     let pending = '';
     let pendingBytes = 0;
     let skipping = false;
@@ -513,7 +514,7 @@ export class SubagentRegistry {
     const heldRunSlot = Boolean(entry.process) || entry.result.status === 'failed';
     if (heldRunSlot) { this.running--; if (entry.writer) this.writers.delete(entry.spec.cwd); }
     entry.result.output = structuredClone(entry.result.output);
-    entry.result.stderr = structuredClone(entry.result.stderr.slice(-8192));
+    entry.result.stderr = structuredClone(entry.result.stderr.slice(-STDERR_CAP));
     entry.process = undefined;
     const snapshot = cloneResult(entry.result);
     try { this.emitActivity({tasks: 'completed'}); this.queueNotice(snapshot); } catch (error) { entry.result.notificationError = `Completion notification failed: ${String(error).slice(0,1000)}`; }
@@ -532,12 +533,17 @@ export class SubagentRegistry {
   }
 }
 
+/** Guardian reviews bash, write, edit and connector calls; with Pi's read tools alone it has nothing to review. Anything else keeps it. */
+function guardianGates(spec: ValidTask, connectors: boolean): boolean {
+  return connectors || spec.extensions.length > 0 || spec.tools.length === 0 || spec.tools.some(tool => !READ_TOOLS.includes(tool));
+}
+
 export function piInvocation(spec: ValidTask, connectors = false) {
   const args = ['--mode', 'json', '-p', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--tools', spec.tools.join(','), '--system-prompt', 'You are a delegated agent. Your only task context is the explicit brief below. Use only the configured tools and assigned workspace. Do not assume parent conversation context.'];
   if (spec.model) args.push('--model', spec.model, '--models', spec.model);
   if (spec.thinking) args.push('--thinking', spec.thinking);
   args.push('-e', spec.hooks);
-  if (spec.guardian) args.push('-e', spec.guardian);
+  if (spec.guardian && guardianGates(spec, connectors)) args.push('-e', spec.guardian);
   if (connectors) args.push('-e', fileURLToPath(new URL('./connector-bridge.ts', import.meta.url)));
   for (const extension of new Set(spec.extensions)) args.push('-e', extension);
   args.push('--', spec.task.startsWith('@') ? `\n${spec.task}` : spec.task);

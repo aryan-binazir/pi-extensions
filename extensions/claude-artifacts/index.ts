@@ -50,7 +50,7 @@ export default function claudeArtifacts(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: 'claude_artifact_update', label: 'Claude artifact update', executionMode: 'sequential',
-    description: 'Replace a claude.ai artifact with a local HTML page, after the user approves the exact file in Pi. Publishes only if the live artifact is still at base_version (the version your last publish, update or read returned). Otherwise the result has liveVersion and sourceFile (the live source): merge your page onto it and update again with base_version set to liveVersion.',
+    description: 'Replace a claude.ai artifact with a local HTML page, after the user approves the exact file in Pi. Publishes only if the live artifact is still at base_version (the version your last publish, update or read returned); otherwise nothing is published and the result gives liveVersion and sourceFile to merge and retry.',
     parameters: Type.Object({ path: pagePath, url: artifactUrl, base_version: Type.String({ minLength: 1, description: 'The version you built this page on.' }) }, { additionalProperties: false }),
     execute: (_id, params, signal, _update, ctx) => stopOnShutdown(signal, async signal => {
       const publication = await publishPage(resolveToolPath(params.path, ctx.cwd), {

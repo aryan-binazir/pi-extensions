@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ThinkingLevel } from '@earendil-works/pi-ai';
-import { assessmentOutcome, isTransientProviderError, type ReviewOutcome } from './outcome.ts';
+import { assessmentOutcome, isTransientProviderError, isTransientStatus, type ReviewOutcome } from './outcome.ts';
 import { runBounded } from './process.ts';
 
 const READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob'];
@@ -54,6 +54,11 @@ async function claudeReview(review: ClaudeCliReview, stdin: string, neutralCwd: 
   });
   if (run.aborted) return { type: 'error', error: { type: 'cancelled' } };
   if (run.timedOut) return { type: 'error', error: { type: 'timeout' } };
+  if (run.spawnError?.includes('E2BIG')) {
+    // The system prompt is one argument, and Linux caps an argument at 128 KB.
+    const message = `the review policy is too large for the claude CLI reviewer (${Math.round(Buffer.byteLength(review.systemPrompt) / 1024)} KB system prompt, passed as one argument); shorten autoReview policy or extraPolicy`;
+    return { type: 'error', error: { type: 'session', message, transient: false } };
+  }
   if (run.spawnError) return { type: 'error', error: { type: 'session', message: `claude -p could not start: ${run.spawnError}`, transient: false } };
   let result: { is_error?: boolean; result?: unknown; api_error_status?: number | null } | undefined;
   try { result = JSON.parse(run.stdout); } catch { result = undefined; }
@@ -61,7 +66,7 @@ async function claudeReview(review: ClaudeCliReview, stdin: string, neutralCwd: 
     const status = result?.api_error_status ? String(result.api_error_status) : `exit ${run.exitCode}`;
     const detail = (typeof result?.result === 'string' && result.result) || run.stderr.trim() || run.stdout.trim() || 'no output';
     const message = `claude -p failed (${status}): ${detail.slice(0, 500)}`;
-    return { type: 'error', error: { type: 'session', message, transient: isTransientProviderError(message) || /overload/i.test(detail) } };
+    return { type: 'error', error: { type: 'session', message, transient: result?.api_error_status ? isTransientStatus(result.api_error_status) : isTransientProviderError(message) || /overload/i.test(detail) } };
   }
   return assessmentOutcome(typeof result.result === 'string' ? result.result : '');
 }

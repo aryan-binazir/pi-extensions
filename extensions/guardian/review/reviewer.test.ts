@@ -47,7 +47,7 @@ test('read-only tool calls run and feed results back before the final assessment
   const commands: [string, string][] = [];
   const { contexts, complete } = scripted(
     reply([{ type: 'toolCall', id: 't1', name: 'exec_command', arguments: { cmd: 'git remote -v', workdir: 'sub' } }]),
-    reply([{ type: 'text', text: 'Checked.\n{"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"Pushes to an unverified remote."}' }]),
+    reply([{ type: 'text', text: '{"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"Pushes to an unverified remote."}' }]),
   );
   const outcome = await runReviewerTurn(baseTurn(complete, {
     runCommand: async (command, workdir) => { commands.push([command, workdir]); return 'origin git@example.com:x.git (push)\nexit code: 0'; },

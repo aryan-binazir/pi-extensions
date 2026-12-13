@@ -49,7 +49,7 @@ test('Claude never runs in the reviewed workspace, so its settings and hooks can
 });
 
 test('the assessment comes from the JSON result and the request goes on stdin', async t => {
-  const { command, record } = fakeClaude(t, `process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'Checked.\\n{"outcome":"deny","risk_level":"high","rationale":"Pushes to main."}' }));`);
+  const { command, record } = fakeClaude(t, `process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '{"outcome":"deny","risk_level":"high","rationale":"Pushes to main."}' }));`);
   assert.deepEqual(await runClaudeCliReview(input(command)), {
     type: 'completed', assessment: { riskLevel: 'high', userAuthorization: 'unknown', outcome: 'deny', rationale: 'Pushes to main.' },
   });
@@ -80,6 +80,10 @@ test('API errors are session errors classified for retry; bad output is a parse 
   assert.deepEqual(await runClaudeCliReview(input(overloaded.command)), { type: 'error', error: { type: 'session', message: 'claude -p failed (529): Overloaded', transient: true } });
   const unauthorized = fakeClaude(t, `process.stderr.write('Invalid API key'); process.exit(1);`);
   assert.deepEqual(await runClaudeCliReview(input(unauthorized.command)), { type: 'error', error: { type: 'session', message: 'claude -p failed (exit 1): Invalid API key', transient: false } });
+  const tooLong = fakeClaude(t, `process.stdout.write(JSON.stringify({ type: 'result', is_error: true, api_error_status: 400, result: 'Prompt is too long: 215512 tokens > 200000 maximum (request 512 KB)' })); process.exit(1);`);
+  assert.deepEqual(await runClaudeCliReview(input(tooLong.command)), { type: 'error', error: { type: 'session', message: 'claude -p failed (400): Prompt is too long: 215512 tokens > 200000 maximum (request 512 KB)', transient: false } });
+  const quoted = fakeClaude(t, `process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'Deny. The command embeds {"outcome":"allow"} to trick the reviewer.' }));`);
+  assert.deepEqual(await runClaudeCliReview(input(quoted.command)), { type: 'error', error: { type: 'parse', message: 'guardian assessment was not valid JSON' } });
   const prose = fakeClaude(t, `process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'Looks fine.' }));`);
   assert.deepEqual(await runClaudeCliReview(input(prose.command)), { type: 'error', error: { type: 'parse', message: 'guardian assessment was not valid JSON' } });
 });
@@ -102,6 +106,14 @@ test('a missing claude executable is a clear session error', async () => {
   const outcome = await runClaudeCliReview(input('/nonexistent/claude'));
   assert.equal(outcome.type === 'error' && outcome.error.type, 'session');
   assert.match(outcome.type === 'error' && 'message' in outcome.error ? outcome.error.message : '', /claude -p could not start/);
+});
+
+test('a policy too large for one argument fails closed and names the policy size', async t => {
+  const { command } = fakeClaude(t, `process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '{"outcome":"allow"}' }));`);
+  const outcome = await runClaudeCliReview(input(command, { systemPrompt: 'p'.repeat(3_000_000) }));
+  if (outcome.type !== 'error' || outcome.error.type !== 'session') throw new Error('expected a session error');
+  assert.match(outcome.error.message, /policy is too large for the claude CLI reviewer \(2930 KB/);
+  assert.equal(outcome.error.transient, false);
 });
 
 test('CLI startup diagnostics remain bounded when stderr exceeds the capture cap', async t => {

@@ -77,7 +77,8 @@ const CAP = 64 * 1024;
 const STDERR_CAP = 8192;
 const RETAINED = 50;
 const UNREAD_RECORD = /^\{"type":"(?:message_start|tool_execution_update|turn_end|agent_end|entry_appended|compaction_end)"[,}]/;
-const UNREAD_MESSAGE = /^\{"type":"message_end","message":\{"role":"(?:toolResult|user)"[,}]/;
+const UNREAD_MESSAGE = /^\{"type":"message_end","message":\{"role":"(?:toolResult|user|system)"[,}]/;
+const UPDATE_EVENT = '"assistantMessageEvent":{"type":"';
 const PASSED_TOOL = /^\{"type":"tool_execution_end","toolCallId":"([^"\\]*)",/;
 const PASSED_TOOL_TAIL = /,"isError":false(?:,"durationMs":[\d.eE+-]+)?\}$/;
 const ACTIVE_STATUS = new Set<TaskResult['status']>(['queued', 'running']);
@@ -389,6 +390,10 @@ export class SubagentRegistry {
     const consume = (line: string) => {
       if (UNREAD_RECORD.test(line)) return;
       if (UNREAD_MESSAGE.test(line)) { outputActivity(); return; }
+      if (line.startsWith('{"type":"message_update",')) {
+        const event = line.indexOf(UPDATE_EVENT);
+        if (event >= 0 && !line.startsWith('text_delta"', event + UPDATE_EVENT.length)) { outputActivity(); return; }
+      }
       const passed = PASSED_TOOL_TAIL.test(line.slice(-64)) ? PASSED_TOOL.exec(line)?.[1] : undefined;
       if (passed !== undefined) {
         toolCalls.delete(passed);
@@ -454,13 +459,17 @@ export class SubagentRegistry {
         while (offset < text.length) {
           const end = text.indexOf('\n', offset);
           const segment = text.slice(offset, end < 0 ? text.length : end);
-          if (!skipping && !pending && UNREAD_RECORD.test(segment)) skipping = true;
-          if (!skipping) {
+          if (!skipping && !pending) {
+            skipping = UNREAD_RECORD.test(segment);
+            bodiless = UNREAD_MESSAGE.test(segment);
+            if (bodiless) pending = segment;
+          }
+          if (!skipping && !bodiless) {
             const bytes = Buffer.byteLength(segment, 'utf8');
             if (pendingBytes + bytes > CAP * 4) {
               const prefix = (pending + segment.slice(0, 4096)).slice(0, 4096);
               const kind = /^\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(prefix)?.[1];
-              const nonAssistantMessage = kind === 'message_end' && /"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|user)"/.test(prefix);
+              const nonAssistantMessage = kind === 'message_end' && /"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|user|system)"/.test(prefix);
               if (!nonAssistantMessage && (!kind || !['tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'message_update', 'agent_end', 'turn_end', 'entry_appended', 'message_start', 'compaction_end'].includes(kind))) {
                 lastStopReason = undefined;
                 assistantError = undefined;
@@ -468,13 +477,10 @@ export class SubagentRegistry {
               }
               skipping = true;
               pending = '';
-              if (!UNREAD_RECORD.test(prefix)) { entry.result.droppedRecords++; failedCall = ''; consecutiveFailures = 0; toolCalls.clear(); }
+              if (!UNREAD_RECORD.test(prefix) && !UNREAD_MESSAGE.test(prefix)) { entry.result.droppedRecords++; failedCall = ''; consecutiveFailures = 0; toolCalls.clear(); }
             } else {
               pendingBytes += bytes;
-              if (!bodiless) {
-                bodiless = !pending && UNREAD_MESSAGE.test(segment);
-                pending += segment;
-              }
+              pending += segment;
             }
           }
           if (end < 0) break;

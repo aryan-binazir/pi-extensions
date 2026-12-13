@@ -84,18 +84,27 @@ test('an image whose header cannot be read or exceeds the decode limits is omitt
 
 test('an intact screenshot in the PNG form grim writes, within the limits, is returned unchanged without starting the decoder', async () => {
   const shots = [image(rgba(1280, 720, { idats: 5 })), image(png(40, 20))], before = decodes;
-  assert.deepEqual(await boundImages(shots), shots);
-  assert.deepEqual(await boundImages(shots, { maxWidth: 1280, maxHeight: 720 }), shots);
+  assert.deepEqual(await boundImages(shots, undefined, undefined, true), shots);
+  assert.deepEqual(await boundImages(shots, { maxWidth: 1280, maxHeight: 720 }, undefined, true), shots);
   assert.equal(decodes, before);
 });
 
-test('a truncated or corrupt in-limit PNG is still handed to the decoder and omitted', async () => {
+test('images that are not our own capture always go to the decoder, which omits a deflate stream zlib alone would accept', async () => {
+  const before = decodes, shot = image(png(40, 20));
+  assert.deepEqual(await boundImages([shot]), [shot]);
+  assert.equal(decodes - before, 1);
+  const zlibOnly = { type: 'image' as const, mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAG0lEQVR4AQAEAPv/AAoUHgXAAQUAAAAAoP+vAwBoAD0UpXOVAAAAAElFTkSuQmCC' };
+  const [block] = await boundImages([zlibOnly]);
+  assert.match(block.type === 'text' ? block.text : '', /Screenshot omitted/);
+});
+
+test('a truncated or corrupt in-limit capture is still handed to the decoder and omitted', async () => {
   const whole = rgba(64, 32, { idats: 2 }), badCrc = Buffer.from(whole), flipped = Buffer.from(whole);
   badCrc[badCrc.length - 20] ^= 1;
   flipped[45] ^= 4; flipped.writeUInt32BE(crc32(flipped.subarray(37, 41 + flipped.readUInt32BE(33))), 41 + flipped.readUInt32BE(33));
   const broken = { 'header only': pngHeader(64, 32), 'cut mid-IDAT': whole.subarray(0, 60), 'no IEND': whole.subarray(0, -12), 'bad CRC': badCrc, 'corrupt deflate stream, valid CRC': flipped, 'too few rows, valid CRCs': rgba(64, 32, { rows: 31 }), 'unknown filter type': rgba(64, 32, { filter: 9 }), 'malformed tRNS': rgba(64, 32, { extra: [chunk('tRNS', Buffer.from('x'))] }) };
   for (const [name, bytes] of Object.entries(broken)) {
-    const before = decodes, [block] = await boundImages([image(bytes)]);
+    const before = decodes, [block] = await boundImages([image(bytes)], undefined, undefined, true);
     assert.match(block.type === 'text' ? block.text : '', /Screenshot omitted/, name);
     assert.ok(decodes > before, `${name}: the decoder must make the call`);
   }
@@ -106,8 +115,8 @@ test('mislabelled images are omitted and images over the model limits still go t
   assert.equal(mislabelled.length, 2);
   assert.ok(mislabelled.every(block => block.type === 'text' && /Screenshot omitted/.test(block.text)));
 
-  for (const limits of [{ maxWidth: 39 }, { maxHeight: 19 }, { maxBytes: image(png(40, 20)).data.length }]) {
-    const before = decodes, [bounded] = await boundImages([image(png(40, 20))], limits);
+  for (const limits of [{ maxWidth: 39 }, { maxHeight: 19 }, { maxBytes: image(png(40, 20)).data.length }, { maxWidth: undefined }, { maxBytes: undefined }]) {
+    const before = decodes, [bounded] = await boundImages([image(png(40, 20))], limits, undefined, true);
     assert.ok(decodes > before, JSON.stringify(limits));
     assert.notDeepEqual(bounded, image(png(40, 20)), JSON.stringify(limits));
   }

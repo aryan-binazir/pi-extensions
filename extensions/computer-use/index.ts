@@ -90,7 +90,7 @@ export default function computerUse(pi: ExtensionAPI) {
     parameters: Type.Object({ output: Type.Optional(output) }, { additionalProperties: false }),
     async execute(_id, params, signal, _update, ctx) {
       const shot = await run({ action: 'screenshot', ...params }, signal);
-      return { ...shot, content: await boundImages(shot.content, ctx.model?.inputLimits?.images?.resize, signal) };
+      return { ...shot, content: await boundImages(shot.content, ctx.model?.inputLimits?.images?.resize, signal, true) };
     },
   });
   pi.registerTool({

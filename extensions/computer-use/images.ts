@@ -6,17 +6,17 @@ import { crc32, inflate, type InputType, type ZlibOptions } from 'node:zlib';
 
 const omitted = '[Screenshot omitted: the image could not be processed within the model image limits, so it was not sent.]';
 
-function decodable(image: ImageContent) {
+function decodableSize(image: ImageContent) {
   const size = getImageDimensions(image.data, image.mimeType);
-  return !!size && size.widthPx > 0 && size.heightPx > 0 && size.widthPx <= 32768 && size.heightPx <= 32768 && size.widthPx * size.heightPx <= 64_000_000;
+  return size && size.widthPx > 0 && size.heightPx > 0 && size.widthPx <= 32768 && size.heightPx <= 32768 && size.widthPx * size.heightPx <= 64_000_000 ? size : null;
 }
 
 const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const inflateInfo = promisify(inflate) as unknown as (data: InputType, options: ZlibOptions) => Promise<{ buffer: Buffer; engine: { bytesWritten: number } }>;
 
-// Stands in for the decoder only on the PNG subset grim writes: 8-bit RGB(A), not interlaced, IHDR/IDAT/IEND only.
-// Anything else returns null and goes to the decoder, so this must never accept a file the decoder rejects.
-async function intactPngSize(bytes: Buffer) {
+// Stands in for the decoder on the PNG subset grim writes: 8-bit RGB(A), not interlaced, IHDR/IDAT/IEND only.
+// zlib accepts a few crafted deflate streams the decoder rejects, so only our own captures may be checked this way.
+async function intactPng(bytes: Buffer) {
   if (bytes.length < 33 || !bytes.subarray(0, 8).equals(pngMagic)) return null;
   const idat: Buffer[] = [];
   let ended = false;
@@ -36,19 +36,19 @@ async function intactPngSize(bytes: Buffer) {
   const rows = await inflateInfo(data, { info: true, maxOutputLength: stride * height }).catch(() => null);
   if (!rows || rows.engine.bytesWritten !== data.length || rows.buffer.length !== stride * height) return null;
   for (let row = 0; row < rows.buffer.length; row += stride) if (rows.buffer[row] > 4) return null;
-  return { width, height };
+  return true;
 }
 
-export async function boundImages(content: (TextContent | ImageContent)[], resize?: ModelImageResizeOptions, signal?: AbortSignal): Promise<(TextContent | ImageContent)[]> {
+export async function boundImages(content: (TextContent | ImageContent)[], resize?: ModelImageResizeOptions, signal?: AbortSignal, ownCapture = false): Promise<(TextContent | ImageContent)[]> {
   const bounded: (TextContent | ImageContent)[] = [];
   for (const block of content) {
     if (block.type === 'text') { bounded.push(block); continue; }
     signal?.throwIfAborted();
-    if (!decodable(block)) { bounded.push({ type: 'text', text: omitted }); continue; }
-    const bytes = Buffer.from(block.data, 'base64');
-    if (block.mimeType === 'image/png' && Math.ceil(bytes.length / 3) * 4 < (resize?.maxBytes ?? 4.5 * 1024 * 1024)) {
-      const size = await intactPngSize(bytes);
-      if (size && size.width <= (resize?.maxWidth ?? 2000) && size.height <= (resize?.maxHeight ?? 2000)) { bounded.push({ type: 'image', data: bytes.toString('base64'), mimeType: block.mimeType }); continue; }
+    const size = decodableSize(block);
+    if (!size) { bounded.push({ type: 'text', text: omitted }); continue; }
+    const bytes = Buffer.from(block.data, 'base64'), limits = { maxWidth: 2000, maxHeight: 2000, maxBytes: 4.5 * 1024 * 1024, ...resize };
+    if (ownCapture && block.mimeType === 'image/png' && size.widthPx <= limits.maxWidth && size.heightPx <= limits.maxHeight && Math.ceil(bytes.length / 3) * 4 < limits.maxBytes && await intactPng(bytes)) {
+      bounded.push({ type: 'image', data: bytes.toString('base64'), mimeType: block.mimeType }); continue;
     }
     const resized = await resizeImage(bytes, block.mimeType, resize).catch(() => null);
     if (!resized) { bounded.push({ type: 'text', text: omitted }); continue; }

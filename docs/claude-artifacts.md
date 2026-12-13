@@ -23,7 +23,7 @@ steers it through Claude Code hooks. The design is recorded in [ADR 026](adr/026
 | `claude_artifact_publish` (`path`, optional `title`) | Required | New private artifact: URL, version, title, audience, warnings. The page's own `<title>` wins over `title`. |
 | `claude_artifact_update` (`path`, `url`, `base_version`) | Required | Replaces the artifact if it is still at `base_version`; otherwise publishes nothing and returns the live version and source. |
 | `claude_artifact_read` (`url`) | None | Title, live version, and a file holding the live source. |
-| `claude_artifact_list` | None | Your artifacts: title, URL, last update. |
+| `claude_artifact_list` | None | Your artifacts: title, URL, last update. At most 500, with a note counting the rest. |
 
 Only `.html` and `.htm` pages up to 10 MiB are accepted. Approval shows the file, the title or target artifact and
 base version, the SHA-256 and size of the staged copy, and its first 20 lines (at most 2,000 characters). Without a

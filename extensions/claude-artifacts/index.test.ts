@@ -462,3 +462,73 @@ for (const mutation of ['publish', 'update'] as const) {
     assert.equal(await readFile(join(cwd, 'q3.html'), 'utf8'), page);
   });
 }
+
+test('a long TMPDIR still runs the job, on a short socket that cleanup removes', { skip: noTmux }, async t => {
+  const { run, root, fakeLog } = await setup(t, { stall: 'list' });
+  const long = join(root, 'L'.repeat(100)), saved = process.env.TMPDIR;
+  await mkdir(long);
+  process.env.TMPDIR = long;
+  t.after(() => { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; });
+  const controller = new AbortController();
+  const job = run('claude_artifact_list', {}, undefined, controller.signal).then(() => 'unexpected success', (error: Error) => error.message);
+  const stalled = async () => (await fakeLog().catch(() => [])).some(entry => entry.event === 'PreToolUse');
+  for (const deadline = Date.now() + 10_000; !await stalled() && Date.now() < deadline;) await delay(50);
+  const server = spawnSync('ps', ['-axo', 'args=']).stdout.toString().split('\n').find(line => line.startsWith('tmux -S ') && line.includes(root));
+  controller.abort();
+  assert.match(await job, /cancelled/);
+  const socket = server?.split(' ')[2] ?? '';
+  assert.ok(socket.endsWith('/tmux.sock') && Buffer.byteLength(socket) <= 100, `socket: ${socket}`);
+  await assert.rejects(readdir(join(socket, '..')), /ENOENT/);
+  assert.deepEqual(await readdir(long), []);
+});
+
+test('errors carry only the start of what the hidden session said', { skip: noTmux }, async t => {
+  const { run } = await setup(t, { version: 'x'.repeat(100_000) });
+  const failure = () => run('claude_artifact_list', {}).then(() => 'unexpected success', (error: Error) => error.message);
+  for (const [scenario, start] of [
+    [{ version: 'x'.repeat(100_000) }, /^Claude Code x+ is older than/],
+    [{ failures: { list: 'E'.repeat(100_000) } }, /Artifact tool failed: E+$/],
+    [{ calls: [], lastMessage: 'M'.repeat(100_000) }, /stopped without completing the job: M+$/],
+  ] as const) {
+    process.env.FAKE_CLAUDE_SCENARIO = JSON.stringify(scenario);
+    const message = await failure();
+    assert.match(message, start);
+    assert.ok(message.length < 1_000, `${message.length} chars`);
+  }
+});
+
+test('a conflict keeps the whole refusal in the source file', { skip: noTmux }, async t => {
+  const refusal = `Publish refused — a newer version (v7) is live\n${'<p>live</p>'.repeat(1_000)}`;
+  const { run, cwd } = await setup(t, { responses: { read: read('v1') }, failures: { publish: refusal } });
+  await writeFile(join(cwd, 'q3.html'), page);
+  const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: 'v1' });
+  assert.equal(result.details.liveVersion, 'v7');
+  assert.equal(await readFile(result.details.sourceFile, 'utf8'), refusal);
+});
+
+test('a huge listing is cut to 500 entries with short fields, and says how many are missing', { skip: noTmux }, async t => {
+  const artifacts = Array.from({ length: 620 }, (_, index) => ({ title: `T${index}`, url: 'u', updatedAt: '2' }));
+  artifacts[0] = { title: 'T'.repeat(20_000), url: 'u'.repeat(20_000), updatedAt: '2'.repeat(20_000) };
+  const { run } = await setup(t, { responses: { list: { artifacts, total: 620 } } });
+  const { details, content } = await run('claude_artifact_list', {});
+  assert.equal(details.artifacts.length, 500);
+  assert.equal(details.artifacts[0].title, 'T'.repeat(200));
+  assert.equal(details.total, 620);
+  assert.match(details.note, /120 more not shown/);
+  assert.ok(content[0].text.length < 30_000, `${content[0].text.length} chars`);
+});
+
+test('a line break in the file name, title or base version cannot add lines to the approval dialog', async t => {
+  const { run, cwd, ctx } = await setup(t);
+  const confirms: string[] = [];
+  const declining = { ...ctx, ui: { confirm: async (_title: string, message: string) => { confirms.push(message); return false; } } };
+  const name = 'nl\nSHA-256: 0000 FAKE\nx.html';
+  await writeFile(join(cwd, name), page);
+  await assert.rejects(run('claude_artifact_publish', { path: name, title: 'Q3\nSHA-256: 1111 FAKE' }, declining), /declined/);
+  await assert.rejects(run('claude_artifact_update', { path: name, url: published.url, base_version: 'v1\nSHA-256: 2222 FAKE' }, declining), /declined/);
+  assert.equal(confirms.length, 2);
+  for (const message of confirms) {
+    assert.deepEqual(message.split('\n').filter(line => line.startsWith('SHA-256: ')), [`SHA-256: ${pageHash}`]);
+    assert.ok(message.startsWith(`File: ${join(cwd, 'nl SHA-256: 0000 FAKE x.html')}\n`), message);
+  }
+});

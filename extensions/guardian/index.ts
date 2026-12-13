@@ -59,7 +59,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   }
   const { sandbox, warning: sandboxWarning } = detection;
   const sandboxAvailable = sandbox !== undefined;
-  let policies = loaded, policiesFresh = true;
+  let policies = loaded;
   /** The bash grammar costs about 30 MB, so it loads at the first bash call; a process that never runs bash never pays. */
   let shell: Shell | undefined;
   const requireShell = async (): Promise<Shell> => {
@@ -218,9 +218,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     watcher = ctx.hasUI ? watchConfig(guardianConfigPath(), publishStatus) : undefined;
     publishStatus();
     approvals.clearDenied();
-    // The factory read the rules moments ago; only a later session start in the same Guardian reads them again.
-    if (!policiesFresh) await reloadPolicies();
-    policiesFresh = false;
+    await reloadPolicies();
     reportedError = undefined;
     reportProblems(ctx);
     if (sandboxWarning && ctx.hasUI && config().enabled) ctx.ui.notify(config().sandbox.mode === 'host'

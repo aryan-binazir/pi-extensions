@@ -19,7 +19,7 @@ import { MAX_REVIEW_ATTEMPTS, REVIEW_TIMEOUT_MS, type ReviewOutcome, runWithRetr
 import { buildReviewerPrompt, runReadOnlyCommand, runReviewerTurn } from './review/reviewer.ts';
 import { detectPlatformSandbox } from './sandbox.ts';
 import { workspaceWriteRoots } from './seatbelt.ts';
-import { loadShell } from './shell.ts';
+import { loadShell, type Shell } from './shell.ts';
 
 const REVIEW_STATUS_KEY = 'guardian-review';
 
@@ -51,15 +51,24 @@ export function instructedPermissions(settings: GuardianConfig, sandboxAvailable
 }
 
 export default async function guardian(pi: ExtensionAPI): Promise<void> {
-  let shell: Awaited<ReturnType<typeof loadShell>>, detection: Awaited<ReturnType<typeof detectPlatformSandbox>>, loaded: LoadedPolicies;
+  let detection: Awaited<ReturnType<typeof detectPlatformSandbox>>, loaded: LoadedPolicies;
   try {
-    [shell, detection, loaded] = await Promise.all([loadShell(), detectPlatformSandbox(), loadPolicies([userRulesDir()])]);
+    [detection, loaded] = await Promise.all([detectPlatformSandbox(), loadPolicies([userRulesDir()])]);
   } catch (error) {
     return registerFailClosed(pi, error);
   }
   const { sandbox, warning: sandboxWarning } = detection;
   const sandboxAvailable = sandbox !== undefined;
   let policies = loaded;
+  /** The bash grammar costs about 30 MB, so it loads at the first bash call; a process that never runs bash never pays. */
+  let shell: Shell | undefined;
+  const requireShell = async (): Promise<Shell> => {
+    try {
+      return shell ??= await loadShell();
+    } catch (error) {
+      throw new Error(`Guardian could not load its bash parser, so the command was not run: ${error instanceof Error ? error.message : String(error)}. Retry, or fix it and run /reload.`, { cause: error });
+    }
+  };
   let contextFiles: { path: string; content: string }[] = [];
   let turn = 0;
   let reviewStatusOwner: object | undefined;
@@ -186,15 +195,20 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       ...(settings.shellCommandPrefix === undefined ? {} : { commandPrefix: settings.shellCommandPrefix }),
     };
   };
-  pi.registerTool(createGuardianBashTool({
-    config, policy: () => policies.policy, shellSettings, shell, sandbox, approvals,
+  const bash = createGuardianBashTool({
+    config, policy: () => policies.policy, shellSettings, sandbox, approvals,
+    get shell(): Shell {
+      if (!shell) throw new Error('Guardian has not loaded its bash parser, so the command was not run');
+      return shell;
+    },
     persistAmendment: async prefix => {
-      const persistable = persistableAmendment(shell, prefix);
+      const persistable = persistableAmendment(await requireShell(), prefix);
       if (!persistable) return;
       await appendAllowPrefixRule(defaultRulesPath(), persistable);
       await reloadPolicies();
     },
-  }, process.cwd()));
+  }, process.cwd());
+  pi.registerTool({ ...bash, async execute(...args) { await requireShell(); return bash.execute(...args); } });
   for (const tool of createGuardianFileTools({ config, sandbox, approvals }, process.cwd())) pi.registerTool(tool);
 
   pi.on('session_start', async (_event, ctx) => {

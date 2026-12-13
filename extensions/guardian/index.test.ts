@@ -34,6 +34,37 @@ function reviewRequest(context: TranscriptContext) {
 
 const outsideDir = (t: test.TestContext) => canonicalTempDir(t, 'guardian-e2e-outside-');
 
+// Must stay first: it needs a process in which nothing has loaded the grammar yet.
+test('the bash grammar loads at the first bash call, and a failed load blocks the command until a later load succeeds', async t => {
+  const registry = globalThis as unknown as Record<symbol, Promise<unknown> | undefined>;
+  const grammarKey = Symbol.for('pi-interactive:guardian.bash-grammar.v1');
+  const target = join(outsideDir(t), 'ran.txt');
+  await withPi({ extensions: [guardian], responses: [
+    fauxAssistantMessage(fauxToolCall('bash', { command: `touch ${target}` })),
+    fauxAssistantMessage('Stopped.'),
+    fauxAssistantMessage(fauxToolCall('bash', { command: 'railway volume delete pg-data' })),
+    fauxAssistantMessage('Stopped.'),
+  ] }, async ({ session }) => {
+    assert.equal(registry[grammarKey], undefined, 'starting a session loads no grammar');
+    const failed = Promise.reject(new Error('synthetic grammar failure'));
+    failed.catch(() => {});
+    registry[grammarKey] = failed;
+    try {
+      await session.prompt('Go.');
+    } finally {
+      registry[grammarKey] = undefined;
+    }
+    const [blocked] = toolResults(session.messages);
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.content[0].text ?? '', /Guardian could not load its bash parser, so the command was not run: synthetic grammar failure/);
+    assert.ok(!existsSync(target));
+
+    await session.prompt('Again.');
+    assert.match(toolResults(session.messages)[1].content[0].text ?? '', /destructive Railway operations are permanently blocked/);
+    assert.notEqual(registry[grammarKey], undefined);
+  });
+});
+
 test('escalations go to the configured reviewer model with Codex policy, Railway deny, transcript and action', async t => {
   const outside = outsideDir(t);
   const target = join(outside, 'escalated.txt');

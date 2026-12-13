@@ -24,6 +24,7 @@ function statusText(state: LinkState): string | undefined {
 
 export default function nvimIde(pi: ExtensionAPI): void {
   let link: IdeLink | undefined;
+  let generation = 0;
   let ctx: ExtensionContext | undefined;
   let sessionCwd = '';
   const workspaceCwd = () => sessionCwd;
@@ -45,9 +46,10 @@ export default function nvimIde(pi: ExtensionAPI): void {
     editPaths.clear();
     ctx = context;
     paint({ connected: false, mentions: 0 });
-    const previous = link;
+    const previous = link, mine = ++generation;
     link = undefined;
     await previous?.stop();
+    if (mine !== generation) return;
     sessionCwd = context.cwd;
     const current = new IdeLink({ cwd: workspaceCwd, onChange: state => {
       if (link !== current) return;
@@ -61,7 +63,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
     link = current;
     current.start();
   });
-  pi.on('session_shutdown', async () => { follow.cancel(); editPaths.clear(); const current = link; link = undefined; await current?.stop(); paint({ connected: false, mentions: 0 }); });
+  pi.on('session_shutdown', async () => { generation++; follow.cancel(); editPaths.clear(); const current = link; link = undefined; await current?.stop(); paint({ connected: false, mentions: 0 }); });
 
   pi.on('before_agent_start', async (event, context) => {
     sessionCwd = context.cwd;

@@ -413,6 +413,18 @@ for (const [mode, message] of [['disconnect', 'IDE disconnected'], ['reconnect',
   });
 }
 
+test('a shutdown arriving while a session start is still stopping the old link leaves no link behind', async () => {
+  await withConnectedIde(async ({ ide, fire, ctx }) => {
+    const next = fakeCtx(ctx.cwd);
+    const starting = fire('session_start', {}, next.ctx);
+    await fire('session_shutdown', {}, next.ctx);
+    await starting;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(ide.server.clients.size, 0);
+    assert.ok(!next.status.includes('Neovim ✓'));
+  });
+});
+
 test('session without an editor: no status, no prompt injection, shutdown is clean', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-ide-'));
   const previous = process.env.CLAUDE_CONFIG_DIR;

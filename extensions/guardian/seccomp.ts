@@ -102,8 +102,17 @@ export function seccompSupported(arch: NodeJS.Architecture = process.arch): bool
   return SECCOMP_ARCHES[arch] !== undefined;
 }
 
-/** The filter as `struct sock_filter` instructions, in the format `bwrap --seccomp FD` reads. */
+const programs = new Map<string, Buffer>();
+
+/** The filter as `struct sock_filter` instructions, in the format `bwrap --seccomp FD` reads. Each caller gets its own copy. */
 export function seccompProgram(mode: NetworkSeccompMode, arch: NodeJS.Architecture = process.arch): Buffer {
+  const key = `${mode}\0${arch}`;
+  let program = programs.get(key);
+  if (!program) programs.set(key, program = buildSeccompProgram(mode, arch));
+  return Buffer.from(program);
+}
+
+function buildSeccompProgram(mode: NetworkSeccompMode, arch: NodeJS.Architecture): Buffer {
   const target = SECCOMP_ARCHES[arch];
   if (!target) throw new Error(`unsupported architecture for seccomp filter: ${arch}`);
   const instructions: [code: number, jt: number, jf: number, k: number][] = [];

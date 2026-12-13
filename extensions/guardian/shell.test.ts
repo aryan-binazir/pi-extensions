@@ -249,6 +249,58 @@ test('expanded literal commands can keep a placeholder for arguments that are no
   assert.ok(expand('rail\\\nway volume de\\\nlete x').includes('railway volume delete x'));
 });
 
+/** How many times the grammar parsed a script: what a repeated walk of the same command would cost again. */
+function countParses(run: () => void): number {
+  const parser = (shell as unknown as { parser: { parse?: (...args: unknown[]) => unknown } }).parser;
+  const parse = parser.parse!;
+  let parses = 0;
+  parser.parse = function (this: unknown, ...args: unknown[]) { parses++; return parse.apply(this, args); };
+  try { run(); } finally { delete parser.parse; }
+  return parses;
+}
+
+const WALKED_SCRIPTS = [
+  'git status', 'cd /tmp && sudo rm -rf build && timeout 5 bash -c "rm -f x"', 'railway volume "$ACTION" x > out.txt', 'rail\\\nway volume de\\\nlete x',
+  "find . -name '*.rules' | xargs -I{} sh -c 'echo {}; head -5 {}'", 'echo "unterminated', `${Array.from({ length: 12 }, () => 'env').join(' ')} rm -rf build`,
+];
+
+test('one command array is walked once for each placeholder and reads as a fresh array does', () => {
+  for (const script of WALKED_SCRIPTS) {
+    const command = ['bash', '-lc', script];
+    const fresh = () => ['bash', '-lc', script];
+    assert.ok(countParses(() => shell.expandLiteralCommands(command)) > 0, script);
+    assert.equal(countParses(() => { shell.expandLiteralCommands(command); shell.dangerousCommandMatch(command); }), 0, `${script}: walked again`);
+    assert.ok(countParses(() => shell.expandLiteralCommands(command, '$*')) > 0, `${script}: the placeholder walk is its own`);
+    assert.equal(countParses(() => shell.expandLiteralCommands(command, '$*')), 0, script);
+    assert.deepEqual(shell.expandLiteralCommands(command), shell.expandLiteralCommands(fresh()), script);
+    assert.deepEqual(shell.expandLiteralCommands(command, '$*'), shell.expandLiteralCommands(fresh(), '$*'), script);
+    assert.deepEqual(shell.expandLiteralCommands(command, ''), shell.expandLiteralCommands(fresh(), ''), script);
+    assert.equal(shell.dangerousCommandMatch(command), shell.dangerousCommandMatch(fresh()), script);
+  }
+  const command = ['bash', '-lc', 'railway volume "$ACTION" x'];
+  assert.notDeepEqual(shell.expandLiteralCommands(command, ''), shell.expandLiteralCommands(command), 'an empty placeholder is not the same as none');
+});
+
+test('a command array that changed is walked again, and a walk cannot be changed by its reader', () => {
+  const command = ['bash', '-lc', 'echo hi'];
+  assert.equal(shell.dangerousCommandMatch(command), undefined);
+  command[2] = 'rm -rf build';
+  assert.equal(shell.dangerousCommandMatch(command), 'forced_rm');
+  assert.deepEqual(shell.expandLiteralCommands(command), [['bash', '-lc', 'rm -rf build'], ['rm', '-rf', 'build']]);
+  const grown = ['sudo'];
+  assert.equal(shell.dangerousCommandMatch(grown), undefined);
+  grown.push('rm', '-rf', 'build');
+  assert.equal(shell.dangerousCommandMatch(grown), 'forced_rm');
+  grown.length = 1;
+  assert.equal(shell.dangerousCommandMatch(grown), undefined);
+
+  const walked = shell.expandLiteralCommands(command) as string[][];
+  assert.throws(() => { walked.length = 0; }, TypeError);
+  assert.throws(() => { walked.push(['ls']); }, TypeError);
+  assert.throws(() => { walked[1][0] = 'ls'; }, TypeError);
+  assert.equal(shell.dangerousCommandMatch(command), 'forced_rm');
+});
+
 test('a reload reuses the bash grammar instead of loading another copy', async () => {
   // /reload evaluates the module again; the query string stands in for that here.
   const fresh = (round: number) => import(`./shell.ts?reload=${round}`) as Promise<typeof import('./shell.ts')>;

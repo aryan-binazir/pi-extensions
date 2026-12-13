@@ -118,7 +118,8 @@ function linkReason(path: string, resolved: string): string | undefined {
  * Throws `SandboxPreparationError` when the sandbox could not be built, so nothing ran.
  */
 export async function sandboxedWrite(path: string, content: string, config: GuardianConfig, cwd: string, sandbox: PlatformSandbox, signal?: AbortSignal): Promise<void> {
-  const script = 'mkdir -p "$1" && cat > "$2"';
+  // `mkdir -p` leaves an existing directory alone, so the usual write skips its fork.
+  const script = '{ [ -d "$1" ] || mkdir -p "$1"; } && cat > "$2"';
   const run = await runSandboxed(sandbox, ['/bin/sh', '-c', script, 'sh', dirname(path), path], sandboxPolicyFor(config), {
     cwd, env: process.env, signal, stdin: content, timeoutMs: SANDBOXED_WRITE_TIMEOUT_MS, maxBytes: 16 * 1024,
   });

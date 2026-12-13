@@ -2,7 +2,8 @@
 // (Apache-2.0); see docs/licenses/README.md. Cases for split policies, deny-read globs, WSL and app-server sockets are
 // omitted with those features. Argument construction is plain filesystem inspection, so these run on every platform.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -135,6 +136,44 @@ test('the placeholder registry is read-only wherever a writable root exposes it'
 
   const inside = createFilesystemArgs([{ root: join(registryRoot, 'nested'), readOnlySubpaths: [] }], { registryRoot });
   assert.ok(!hasWindow(inside.args, ['--ro-bind', registryRoot, registryRoot]), 'a missing root inside the registry is skipped');
+});
+
+test('a registry created while planning is seen by the roots planned after it', t => {
+  const dir = tempDir(t);
+  const first = join(dir, 'first'), second = join(dir, 'second');
+  mkdirSync(first);
+  mkdirSync(second);
+  const registryRoot = join(first, 'tmp', 'registry');
+  const carveout = join(registryRoot, '.git');
+  const args = createFilesystemArgs([{ root: first, readOnlySubpaths: [carveout] }, { root: second, readOnlySubpaths: [carveout] }], { registryRoot });
+  assert.equal(args.bindDataFds, 1, 'before the registry exists, its first missing directory is masked');
+  assertEmptyFileBoundWithoutPerms(args.args, join(first, 'tmp'));
+  assertEmptyDirectoryMountedReadOnly(args.args, carveout);
+  assert.ok(indexOfWindow(args.args, ['--bind', second, second]) < indexOfWindow(args.args, ['--tmpfs', carveout]), 'once it exists, the carveout itself is');
+});
+
+test('one mount plan reads each path once', t => {
+  const cwd = tempDir(t);
+  const deep = join(cwd, 'a', 'b', 'c');
+  mkdirSync(join(deep, '.git'), { recursive: true });
+  writeFileSync(join(deep, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  mkdirSync(join(cwd, 'target'));
+  symlinkSync(join(cwd, 'target'), join(cwd, 'link'));
+  const roots = [...workspaceWriteRoots(isolated, deep, {}), { root: join(cwd, 'link'), readOnlySubpaths: [] }];
+  const plain = createFilesystemArgs(roots, options(cwd));
+  const reads = new Map<string, number>();
+  for (const name of ['lstatSync', 'existsSync', 'realpathSync'] as const) {
+    const original = fs[name] as (...args: unknown[]) => unknown;
+    t.mock.method(fs, name, (path: string, ...rest: unknown[]) => {
+      reads.set(`${name} ${path}`, (reads.get(`${name} ${path}`) ?? 0) + 1);
+      return original(path, ...rest);
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.deepEqual(createFilesystemArgs(roots, options(cwd)).args, plain.args);
+  assert.ok(reads.size > 20, `the plan was counted: ${reads.size}`);
+  assert.deepEqual([...reads].filter(([, times]) => times > 1), []);
 });
 
 test('missing read-only subpaths use empty-file bind data and protected names use empty directories', t => {

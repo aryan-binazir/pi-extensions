@@ -169,8 +169,8 @@ export function createGuardianBashTool(runtime: BashRuntime, defaultCwd: string)
       const sandboxDenied = isLikelySandboxDenied(exitCode, output, platform?.kind);
       let hint: string | undefined;
       if (!bypass && exitCode !== 0) {
-        const networkClient = runtime.shell.expandLiteralCommands(command).some(argv => NETWORK_CLIENTS.has(argv[0]?.split('/').pop() ?? ''));
-        if (!config.sandbox.networkAccess && (NETWORK_FAILURE.test(output) || (networkClient && AUTH_FAILURE.test(output)))) {
+        const networkClient = () => runtime.shell.expandLiteralCommands(command).some(argv => NETWORK_CLIENTS.has(argv[0]?.split('/').pop() ?? ''));
+        if (!config.sandbox.networkAccess && (NETWORK_FAILURE.test(output) || (AUTH_FAILURE.test(output) && networkClient()))) {
           hint = 'Sandbox hint: network access is disabled. The original error may also have another cause.';
         } else if (sandboxDenied) {
           hint = 'Sandbox hint: this command may have hit a sandbox access restriction.';

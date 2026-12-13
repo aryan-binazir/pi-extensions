@@ -268,6 +268,37 @@ test('a rules file that stops loading keeps the last rules that did load', async
   assert.doesNotMatch(twice.warning ?? '', /keeping the rules that last loaded; keeping/);
 });
 
+test('a command array judged again, in any order, gets the decision a fresh array gets', async () => {
+  const { policy } = await loadPolicies([]);
+  const requirement = (command: string[]) => createExecApprovalRequirement(shell, policy, { command, approvalPolicy: 'on-request', fileSystem: 'restricted', sandboxPermissions: 'use_default' });
+  for (const script of [
+    'git status', 'railway volume delete pg-data', 'railway volume "$ACTION" x', 'railway run -- psql -c "select 1"', 'npx @railway/cli variables',
+    'railw?y volume delete x', String.raw`rail\way status`, 'cd /tmp && sudo rm -rf build', 'timeout 5 bash -c "railway down"', 'echo "$(railway connect)" > out.txt',
+    'psql "$DATABASE_URL" -c "drop table users"', 'curl https://backboard.railway.app/graphql/v2',
+  ]) {
+    const fresh = () => ['bash', '-lc', script];
+    const expected = { railway: railwayDecision(shell, fresh()), requirement: requirement(fresh()) };
+    const railwayFirst = fresh(), requirementFirst = fresh();
+    assert.equal(railwayDecision(shell, railwayFirst), expected.railway, script);
+    assert.deepEqual(requirement(railwayFirst), expected.requirement, script);
+    assert.equal(railwayDecision(shell, railwayFirst), expected.railway, script);
+    assert.deepEqual(requirement(requirementFirst), expected.requirement, script);
+    assert.equal(railwayDecision(shell, requirementFirst), expected.railway, script);
+    assert.deepEqual(requirement(requirementFirst), expected.requirement, script);
+  }
+});
+
+test('only a glob in the last path part of a word can name the Railway CLI', () => {
+  for (const script of ['[r]ailway volume delete x', '/opt/b?n/railwa[y] down', 'cat <<EOF\nrailw?y delete\nEOF', 'echo x;railwa* delete', 'r********ailwa? delete', '*a*i*l*w*a*y* delete']) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  for (const script of ['rail*/bin delete', '/opt/rail*/bin/cli delete', 'r* delete', '[abc] ? * delete', 'ls *.ts ?.md [a-z]*; rm -rf build', 'x=[; echo "$x" delete',
+    `cat > out.ts <<'EOF'\n${'const xs = items[i] ?? fallback; if (a?.b) { total *= xs.length; } // delete\n'.repeat(200)}EOF`,
+    `cat > out.txt <<'EOF'\n${'plain words to delete and drop\n'.repeat(200)}EOF`]) {
+    assert.equal(decide(script), undefined, script.slice(0, 60));
+  }
+});
+
 test('rules you repair are used even while the bundled rules stay broken', async t => {
   const { retainPolicies } = await import('./policies.ts');
   const dir = mkdtempSync(join(tmpdir(), 'guardian-repair-'));

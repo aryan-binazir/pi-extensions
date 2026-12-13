@@ -219,3 +219,32 @@ test('expanded literal commands unwrap wrappers and nested shells like the dange
   assert.ok(shell.expandLiteralCommands(['bash', '-lc', `${nested} railway down`]).length <= MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH + 3, 'bounded depth');
   assert.deepEqual(shell.expandLiteralCommands(['railway', 'delete']), [['railway', 'delete']]);
 });
+
+test('forced rm is found behind abbreviated options, wrappers, escapes and inner-shell flags', () => {
+  for (const script of [
+    'rm -r --forc build', 'rm -r --fo build', 'rm --f build', 'sudo -n rm -rf build', 'sudo -u ar rm -rf build', 'sudo -nu ar -- rm -rf build',
+    'sudo --user=ar FOO=1 rm -rf build', 'env -C / rm -rf build', 'env --chdir=/ -i rm -rf build', 'env -uhana rm -rf build', 'env -iu FOO rm -rf build', "env -S 'rm -rf build'", 'command rm -rf build',
+    String.raw`\rm -rf build`, String.raw`rm -r\f build`, "rm $'-rf' build", String.raw`$'\x72m' -rf build`, 'xargs rm -rf', 'xargs -I % rm -rf %',
+    'nice rm -rf build', 'nice -n 5 rm -rf build', 'timeout 5 rm -rf build', 'timeout -s KILL 60 rm -rf build', 'nohup rm -rf build',
+    'doas rm -rf build', 'eval "rm -rf build"', 'busybox rm -rf build', 'flock /tmp/l rm -rf build', "su -c 'rm -rf build'",
+    "dash -c 'rm -rf build'", "bash --norc -c 'rm -rf build'", "bash -c -- 'rm -rf build'", "bash -o errexit -c 'rm -rf build'",
+    "bash -ic 'rm -rf build'", "timeout 5 bash -c 'sudo -n rm -rf build'",
+  ]) {
+    assert.equal(shell.dangerousCommandMatch(['bash', '-lc', script]), 'forced_rm', script);
+  }
+  for (const script of ['rm --foo build', 'rm --fx build', 'command -v rm', 'timeout 5 ls -f', 'sudo -u rm ls -f', 'nice git status',
+    "bash --norc 'rm -rf build'"]) {
+    assert.equal(shell.dangerousCommandMatch(['bash', '-lc', script]), undefined, script);
+  }
+});
+
+test('expanded literal commands can keep a placeholder for arguments that are not statically known', () => {
+  const expand = (script: string, nonLiteral?: string) => shell.expandLiteralCommands(['bash', '-lc', script], nonLiteral).map(command => command.join(' '));
+  assert.ok(expand('railway volume "$ACTION" x > out.txt').includes('railway volume x'));
+  assert.ok(expand('railway volume "$ACTION" x > out.txt', '$*').includes('railway volume $* x'));
+  assert.ok(expand('railway volume delet[e] $(id)', '$*').includes('railway volume $* $*'));
+  assert.ok(expand('eval railway volume "$ACTION"', '$*').includes('railway volume $*'), 'the placeholder survives a re-read by eval');
+  assert.ok(expand(String.raw`rail\way volume d\elete x`).includes('railway volume delete x'));
+  assert.ok(expand("rail$'w'ay volume $'del\\x65te' x").includes('railway volume delete x'));
+  assert.ok(expand('rail\\\nway volume de\\\nlete x').includes('railway volume delete x'));
+});

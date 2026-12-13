@@ -75,6 +75,23 @@ const DESTRUCTIVE_MUTATION = new RegExp(`[a-z](${[...DESTRUCTIVE].map(verb => ve
 /** Railway's API, its database proxy and its private network, which reach data without naming the CLI. */
 const RAILWAY_DATA_HOST = /(^|[^A-Za-z0-9-])(backboard\.railway\.(app|com)|([A-Za-z0-9-]+\.)+rlwy\.net|([A-Za-z0-9-]+\.)*railway\.internal)([^A-Za-z0-9-]|$)/i;
 
+/** Stands for an argument the shell walk could not resolve; the shell reads it as an expansion again inside `eval`. */
+const NON_LITERAL = '$*';
+
+/** Whether a glob such as `railw?y` or `/opt/bin/rail*` can expand to the CLI. Four literal characters are required, so `*` and `r*` do not count. */
+function globNamesRailway(word: string): boolean {
+  const pattern = (word.split('/').pop() ?? '').replace(/\*+/g, '*');
+  if (!/[*?[]/.test(pattern) || pattern.replace(/\[[^\]]*\]|[*?]/g, '').length < 4) return false;
+  // Many stars backtrack badly; such a pattern is taken to match.
+  if (pattern.split('*').length > 6) return true;
+  try {
+    const glob = new RegExp(`^${pattern.replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\[!/g, '[^').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+    return [...RAILWAY_PROGRAMS].some(name => glob.test(name));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether a command must be blocked or reviewed for Railway. Two layers, because static parsing cannot
  * resolve every form: the argv layer judges commands the shell walk can extract, and the text layer
@@ -83,20 +100,25 @@ const RAILWAY_DATA_HOST = /(^|[^A-Za-z0-9-])(backboard\.railway\.(app|com)|([A-Z
  */
 export function railwayDecision(shell: Shell, command: readonly string[]): RailwayDecision {
   let reachesData = false;
-  for (const candidate of shell.expandLiteralCommands(command)) {
+  // Read twice: with arguments that are not statically known dropped, so one in front of `railway` cannot hide it,
+  // and with them kept as a placeholder, so one among Railway's own arguments is seen.
+  for (const candidate of [...shell.expandLiteralCommands(command), ...shell.expandLiteralCommands(command, NON_LITERAL)]) {
     const operands = railwayOperands(candidate);
     if (!operands) continue;
-    if (operands.some(word => DESTRUCTIVE.has(word.toLowerCase()))) return 'forbidden';
+    // An argument that expands, globs or decodes at run time may be the destructive verb.
+    if (operands.some(word => word === NON_LITERAL || DESTRUCTIVE.has(word.toLowerCase()))) return 'forbidden';
     // A bare `railway` prints help; only a data-reaching subcommand needs review.
     if (operands.length && REACHES_DATA.has(operands[0].toLowerCase())) reachesData = true;
   }
   const script = shell.extractBashCommand(command)?.[1];
-  const text = script ?? command.join(' ');
-  if (RAILWAY_TOKEN.test(text)) {
-    if (DESTRUCTIVE_TOKEN.test(text) || DESTRUCTIVE_MUTATION.test(text)) return 'forbidden';
+  const written = script ?? command.join(' ');
+  // Quoting cannot hide a name from the shell, so the text is also read without it: `rail\way`, `rail$'w'ay` and `"rail"way`.
+  const texts = [written, written.replace(/\\\n/g, '').replace(/\$'|[\\'"]/g, '')];
+  if (texts.some(text => RAILWAY_TOKEN.test(text)) || texts[1].split(/[\s;|&()<>]+/).some(globNamesRailway)) {
+    if (texts.some(text => DESTRUCTIVE_TOKEN.test(text) || DESTRUCTIVE_MUTATION.test(text))) return 'forbidden';
     // A Railway invocation that parsing could not resolve still gets a review, as does any call to its data hosts.
     if (!reachesData && script !== undefined && !shell.parseShellLcPlainCommands(command)) reachesData = true;
-    if (RAILWAY_DATA_HOST.test(text)) reachesData = true;
+    if (texts.some(text => RAILWAY_DATA_HOST.test(text))) reachesData = true;
   }
   return reachesData ? 'prompt' : undefined;
 }

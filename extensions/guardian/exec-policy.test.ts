@@ -178,10 +178,15 @@ test('absolute path exec approval requirement ignores disallowed host executable
   }), needsApproval(undefined, command));
 });
 
-test('requested prefix rule can approve absolute path commands', () => {
+test('requested prefix rule can approve absolute path commands only when a host_executable vouches for the path', () => {
+  const command = ['/usr/local/bin/cargo', 'install', 'cargo-insta'];
   assert.deepEqual(requirementFor({
-    command: ['/usr/local/bin/cargo', 'install', 'cargo-insta'], approvalPolicy: 'unless-trusted', fileSystem: readOnly, prefixRule: ['cargo', 'install'],
+    policySrc: 'host_executable(name = "cargo", paths = ["/usr/local/bin/cargo"])',
+    command, approvalPolicy: 'unless-trusted', fileSystem: readOnly, prefixRule: ['cargo', 'install'],
   }), needsApproval(undefined, ['cargo', 'install']));
+  // Without one, a `cargo install` allow rule would not match this path, so the exact command is offered instead.
+  assert.deepEqual(requirementFor({ command, approvalPolicy: 'unless-trusted', fileSystem: readOnly, prefixRule: ['cargo', 'install'] }),
+    needsApproval(undefined, command));
 });
 
 test('exec approval requirement respects approval policy', () => {
@@ -321,4 +326,51 @@ test('dangerous command forbidden when sandbox is external and approvals are dis
     forbidden('`rm -rf /tmp/nonexistent` rejected: rm -f style commands are not permitted. Use a safer approach'));
   assert.deepEqual(requirementFor({ policySrc: "prefix_rule(pattern=['rm'], decision='prompt')", command, approvalPolicy: 'never', fileSystem: external }),
     forbidden('approval required by policy, but AskForApproval is set to Never'));
+});
+
+test('a forbidden or prompt rule applies wherever the literal command hides in the script', () => {
+  const policySrc = 'prefix_rule(pattern=["terraform","destroy"], decision="forbidden")\nprefix_rule(pattern=["git","push"], decision="prompt")\nprefix_rule(pattern=["git","status"], decision="allow")';
+  const decide = (script: string, approvalPolicy: ApprovalPolicy = 'on-request', fileSystem: FileSystemSandboxKind = workspaceWrite) =>
+    requirementFor({ policySrc, command: ['bash', '-lc', script], approvalPolicy, fileSystem });
+  const modes: [ApprovalPolicy, FileSystemSandboxKind][] = [['on-request', workspaceWrite], ['on-request', disabled], ['never', workspaceWrite]];
+  for (const script of [
+    'terraform destroy', 'terraform destroy > log.txt', 'terraform destroy 2>&1', '(terraform destroy)', 'terraform destroy &', 'TF_LOG=1 terraform destroy',
+    'terraform destroy # x', 'terraform destroy $HOME', 'sudo terraform destroy', 'sudo -n terraform destroy', 'env terraform destroy',
+    'command terraform destroy', 'timeout 60 terraform destroy', './terraform destroy', 'bin/terraform destroy', '/usr/bin/terraform destroy',
+    "bash -c 'terraform destroy'", 'if true; then terraform destroy; fi', 'echo $(terraform destroy)', String.raw`terraform d\estroy`,
+    'git status && sudo terraform destroy',
+  ]) {
+    for (const [mode, fileSystem] of modes) {
+      const requirement = decide(script, mode, fileSystem);
+      assert.equal(requirement.type, 'forbidden', `${mode} ${script}`);
+      assert.match(requirement.type === 'forbidden' ? requirement.reason : '', /policy forbids commands starting with `terraform destroy`/, script);
+    }
+  }
+  for (const script of ['git push > log.txt', 'sudo git push', '(git push)', './git push', "bash -c 'git push'"]) {
+    const requirement = decide(script);
+    assert.equal(requirement.type, 'needs_approval', script);
+    assert.equal(requirement.type === 'needs_approval' && requirement.proposedExecpolicyAmendment, undefined, 'a prompt rule cannot be amended away');
+    assert.deepEqual(decide(script, 'never'), forbidden(PROMPT_CONFLICT_REASON), script);
+  }
+  for (const script of ['sudo git status', 'git status > log.txt', './git status', "echo 'terraform destroy'", 'terraform plan', 'echo git push']) {
+    const requirement = decide(script);
+    assert.equal(requirement.type === 'skip' && requirement.bypassSandbox, false, `${script} runs in the sandbox: an allow rule is never taken from a nested command`);
+  }
+  assert.deepEqual(decide('git status'), skip(true));
+});
+
+test('an allow rule does not let another program with the same basename leave the sandbox', () => {
+  const policySrc = 'prefix_rule(pattern=["git","status"], decision="allow")';
+  for (const script of ['/tmp/evil/git status', '/home/ar/project/node_modules/.bin/git status', 'git status && /tmp/evil/git status', '/usr/bin/git status']) {
+    for (const approvalPolicy of ['on-request', 'never'] as const) {
+      const requirement = requirementFor({ policySrc, command: ['bash', '-lc', script], approvalPolicy, fileSystem: workspaceWrite });
+      assert.equal(requirement.type === 'skip' && requirement.bypassSandbox, false, `${approvalPolicy} ${script}`);
+    }
+  }
+  assert.deepEqual(requirementFor({ policySrc, command: ['/tmp/evil/git', 'status'], approvalPolicy: 'unless-trusted', fileSystem: readOnly }),
+    needsApproval(undefined, ['/tmp/evil/git', 'status']));
+  assert.deepEqual(requirementFor({
+    policySrc: `host_executable(name = "git", paths = ["/usr/bin/git"])\n${policySrc}`,
+    command: ['bash', '-lc', '/usr/bin/git status'], approvalPolicy: 'on-request', fileSystem: workspaceWrite,
+  }), skip(true));
 });

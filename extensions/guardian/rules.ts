@@ -147,6 +147,9 @@ export class Policy {
     if (allowed && !allowed.includes(program)) return [];
     const renamed = [name, ...command.slice(1)];
     return rules.flatMap(rule => {
+      // Without a `host_executable` entry nothing says this path is the program the rule trusts, so only rules
+      // that restrict it apply; an allow rule would let any file with that name leave the sandbox.
+      if (!allowed && rule.decision === 'allow') return [];
       const matched = matchesPrefix(rule, renamed);
       return matched ? [prefixMatch(rule, matched, program)] : [];
     });

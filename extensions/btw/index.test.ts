@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import btw from "./index.ts";
-import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, registerSessionResourceCleanup, type TranscriptContext } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentSystemPrompt, registerSessionResourceCleanup, type TranscriptContext } from "@earendil-works/pi-ai";
 import { stripTerminalSequences, visibleWidth, type Component } from "@earendil-works/pi-tui";
-import { initTheme, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { initTheme, type ExtensionContext, type ExtensionUIContext, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { withPi } from "../../tests/pi-session.ts";
 
 initTheme("dark");
@@ -493,7 +493,7 @@ test("Claude bridge BTW preserves the full inherited prompt and disposable follo
   }
 });
 
-test("Claude bridge BTW forgets the last main turn's prompt when a session starts", async () => {
+test("Claude bridge BTW forgets the last run's prompt when a session starts", async () => {
   const h = host();
   h.ctx.model = { id: "claude-opus-5-5", provider: "claude-bridge", maxTokens: 128000 };
   const basePrompt = "Base system";
@@ -508,7 +508,7 @@ test("Claude bridge BTW forgets the last main turn's prompt when a session start
     return h.requests.at(-1).context.messages[0].content;
   };
   assert.equal(await systemPrompt(), basePrompt + sideInstruction);
-  h.hooks.turn_start({ type: "turn_start" }, { getSystemPrompt: () => runPrompt, modelRegistry: h.ctx.modelRegistry });
+  h.hooks.agent_end({ type: "agent_end" }, { getSystemPrompt: () => runPrompt, modelRegistry: h.ctx.modelRegistry });
   assert.equal(await systemPrompt(), runPrompt + sideInstruction);
   h.hooks.session_start({ type: "session_start" }, h.ctx);
   assert.equal(await systemPrompt(), basePrompt + sideInstruction);
@@ -605,23 +605,52 @@ test("a switch away from Claude bridge before /btw sends the idle prompt", async
   assert.equal(sidePrompt, idlePrompt + SIDE_INSTRUCTION);
 });
 
-test("a main turn builds no system prompt for BTW while no Claude bridge provider is registered", () => {
-  const h = host();
-  let builds = 0;
-  const turnCtx = (registered: boolean) => ({
-    getSystemPrompt: () => { builds++; return "Run system"; },
-    modelRegistry: { getProvider: (name: string) => registered && name === "claude-bridge" ? {} : undefined },
-  });
-  h.hooks.turn_start({ type: "turn_start" }, turnCtx(false));
-  assert.equal(builds, 0);
-  h.hooks.turn_start({ type: "turn_start" }, turnCtx(true));
-  assert.equal(builds, 1);
+test("a run of several turns builds BTW's prompt once, or never without a Claude bridge provider", async () => {
+  for (const registered of [true, false]) {
+    const sent: string[] = [];
+    const live: string[] = [];
+    const captured: string[] = [];
+    const reply = (message: ReturnType<typeof fauxAssistantMessage>) => (context: TranscriptContext) => {
+      sent.push(getCurrentSystemPrompt(context.messages));
+      return message;
+    };
+    const bridge = fauxProvider({ provider: "claude-bridge", models: [{ id: "claude-opus-5-5" }] });
+    const counted: InlineExtension = pi => btw({ ...pi, on: (name: string, handler: (event: unknown, ctx: object) => unknown) =>
+      (pi.on as (name: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => void)(name, (event, ctx) => handler(event, {
+        modelRegistry: ctx.modelRegistry,
+        getSystemPrompt: () => { captured.push(ctx.getSystemPrompt()); return captured.at(-1); },
+      })) } as never);
+    await withPi({
+      extensions: [counted, pi => {
+        pi.on("before_agent_start", event => { event.systemPromptOptions.sections.subagent_profiles = "PER-RUN SECTION"; });
+        pi.registerTool({ name: "probe", label: "probe", description: "Probe", parameters: { type: "object", properties: {} } as never,
+          execute: async (_id, _params, _signal, _update, ctx) => {
+            live.push(ctx.getSystemPrompt());
+            return { content: [{ type: "text", text: "ok" }], details: undefined };
+          } });
+      }],
+      responses: [
+        reply(fauxAssistantMessage(fauxToolCall("probe", {}))),
+        reply(fauxAssistantMessage(fauxToolCall("probe", {}))),
+        reply(fauxAssistantMessage("Done")),
+      ],
+      configure: (services, main) => {
+        if (registered) services.modelRuntime.registerNativeProvider(bridge.provider);
+        return { model: main.getModel() };
+      },
+    }, ({ session }) => session.prompt("Main question"));
+    assert.equal(sent.length, 3);
+    assert.match(sent[0], /PER-RUN SECTION/);
+    assert.deepEqual(live, sent.slice(0, 2));
+    assert.deepEqual(captured, registered ? [sent[2]] : []);
+  }
 });
 
-test("Claude bridge BTW forgets the last main turn's prompt when no bridge provider was registered for a later turn, and on shutdown", async () => {
+test("Claude bridge BTW sends the live prompt during a run and the last run's prompt between runs", async () => {
   const h = host();
   h.ctx.model = { id: "claude-opus-5-5", provider: "claude-bridge", maxTokens: 128000 };
-  h.ctx.getSystemPrompt = () => "Base system";
+  let current = "Base system";
+  h.ctx.getSystemPrompt = () => current;
   const systemPrompt = async () => {
     const result = h.commands.btw.handler("Question", h.ctx);
     await tick();
@@ -629,13 +658,23 @@ test("Claude bridge BTW forgets the last main turn's prompt when no bridge provi
     await result;
     return h.requests.at(-1).context.messages[0].content;
   };
-  const turn = (prompt: string, registered = true) => h.hooks.turn_start({ type: "turn_start" },
-    { getSystemPrompt: () => prompt, modelRegistry: { getProvider: () => registered ? {} : undefined } });
-  turn("Run one");
+  const start = (prompt: string) => { current = prompt; h.hooks.agent_start({ type: "agent_start" }, h.ctx); };
+  const end = (registered = true) => {
+    h.hooks.agent_end({ type: "agent_end" }, { ...h.ctx, modelRegistry: { getProvider: () => registered ? {} : undefined } });
+    current = "Base system";
+  };
+  start("Run one");
   assert.equal(await systemPrompt(), "Run one" + SIDE_INSTRUCTION);
-  turn("Run two", false);
+  end();
+  assert.equal(await systemPrompt(), "Run one" + SIDE_INSTRUCTION);
+  h.ctx.isIdle = () => false;
+  assert.equal(await systemPrompt(), "Run one" + SIDE_INSTRUCTION, "compaction between runs is not a run");
+  start("Run two");
+  assert.equal(await systemPrompt(), "Run two" + SIDE_INSTRUCTION);
+  end(false);
   assert.equal(await systemPrompt(), "Base system" + SIDE_INSTRUCTION);
-  turn("Run three");
+  start("Run three");
+  end();
   h.hooks.session_shutdown({ type: "session_shutdown" }, h.ctx);
   assert.equal(await systemPrompt(), "Base system" + SIDE_INSTRUCTION);
 });

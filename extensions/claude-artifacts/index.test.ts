@@ -364,7 +364,7 @@ test('the approval preview shows the first lines and marks the rest as clipped',
   assert.doesNotMatch(shown, /line 21/);
 });
 
-test('the approval preview of any page equals the first 20 lines and 2,000 characters of its whole text', async t => {
+test('the approval preview equals the first 20 lines and 2,000 characters of the whole text, with or without multi-byte and invalid bytes', async t => {
   const { run, cwd, ctx } = await setup(t);
   const pages = {
     short: 'one\ntwo\n',
@@ -558,8 +558,8 @@ test('a listing shows 50 entries by default, up to 500 on request, with short fi
   const byDefault = await lines({});
   assert.equal(byDefault.length, 53);
   assert.equal(byDefault[0], '50 of 620 artifacts (the service listed 620 of 700)');
-  assert.equal(byDefault[2], `${'2'.repeat(40)}\t${'u'.repeat(200)}\t${'T'.repeat(200)}`);
-  assert.equal(byDefault[51], '2\tu\tT49');
+  assert.equal(byDefault[51], '2\tu\tT50');
+  assert.deepEqual(await lines({ query: 'TT' }), ['1 of 1 artifacts matching "TT" (the service listed 620 of 700)', 'updatedAt\turl\ttitle', `${'2'.repeat(40)}\t${'u'.repeat(200)}\t${'T'.repeat(200)}`]);
   assert.equal(byDefault[52], '570 more not shown: raise limit (max 500) or use query.');
   const most = await lines({ limit: 500 });
   assert.equal(most.length, 503);
@@ -574,6 +574,14 @@ test('a listing query matches titles without regard to case and counts only the 
   assert.equal(await text({ query: 'DECK' }), `2 of 2 artifacts matching "DECK"\nupdatedAt\turl\ttitle\n${deck.updatedAt}\t${deck.url}\tQ3 Deck\n${deck.updatedAt}\t${deck.url}\told deck`);
   assert.equal(await text({ query: 'deck', limit: 1 }), `1 of 2 artifacts matching "deck"\nupdatedAt\turl\ttitle\n${deck.updatedAt}\t${deck.url}\tQ3 Deck\n1 more not shown: raise limit (max 500) or use query.`);
   assert.equal(await text({ query: 'nothing' }), '0 of 0 artifacts matching "nothing"');
+});
+
+test('a listing is newest first, with undated artifacts last, so the limit keeps the latest', { skip: noTmux }, async t => {
+  const artifacts = [{ title: 'undated', url: 'u' }, { title: 'old', url: 'u', updatedAt: '2026-01-02T00:00:00Z' }, { title: 'new', url: 'u', updatedAt: '2026-11-30T08:00:00Z' }, { title: 'mid', url: 'u', updatedAt: '2026-06-01T00:00:00Z' }];
+  const { run } = await setup(t, { responses: { list: { artifacts, total: 4 } } });
+  const titles = async (params: object) => (await run('claude_artifact_list', params)).content[0].text.split('\n').slice(2).map((line: string) => line.split('\t')[2] ?? line);
+  assert.deepEqual(await titles({}), ['new', 'mid', 'old', 'undated']);
+  assert.deepEqual(await titles({ limit: 2 }), ['new', 'mid', '2 more not shown: raise limit (max 500) or use query.']);
 });
 
 test('a line break in the file name, title or base version cannot add lines to the approval dialog', async t => {

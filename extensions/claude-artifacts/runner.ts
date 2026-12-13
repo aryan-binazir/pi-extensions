@@ -123,7 +123,9 @@ const hash = (content: Buffer) => createHash('sha256').update(content).digest('h
 export async function listArtifacts(signal: AbortSignal, { limit = DEFAULT_LISTED, query }: { limit?: number; query?: string } = {}) {
   const listing = await converse({ action: 'list' }, signal) as { artifacts?: { title?: string; url?: string; updatedAt?: string }[]; total?: number } | undefined;
   if (!Array.isArray(listing?.artifacts)) throw unexpected('list', listing);
-  const all = listing.artifacts, needle = query?.toLowerCase();
+  const age = (updatedAt: unknown) => { const time = Date.parse(String(updatedAt)); return Number.isNaN(time) ? Infinity : -time; };
+  const all = listing.artifacts.map(entry => ({ ...entry, age: age(entry.updatedAt) })).sort((a, b) => a.age < b.age ? -1 : a.age > b.age ? 1 : 0);
+  const needle = query?.toLowerCase();
   const matched = needle ? all.filter(({ title }) => typeof title === 'string' && title.toLowerCase().includes(needle)) : all;
   const shown = matched.slice(0, Math.min(limit, MAX_LISTED));
   const field = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length).replace(/[\s\p{Cc}]+/gu, ' ') : '';
@@ -221,9 +223,10 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     while (!settled) {
       await delay(250);
       const withScreen = !started;
-      const output = await tmux(...paneDead, ...withScreen ? [';', ...capture] : []).catch(() => '1');
-      const flagEnd = output.indexOf('\n'), dead = (flagEnd < 0 ? output : output.slice(0, flagEnd)).trim() === '1';
-      const screen = flagEnd < 0 ? '' : output.slice(flagEnd + 1);
+      const output = await tmux(...paneDead, ...withScreen ? [';', ...capture] : []).catch(() => undefined);
+      const flagEnd = output?.indexOf('\n') ?? -1, exited = output !== undefined && (flagEnd < 0 ? output : output.slice(0, flagEnd)).trim() === '1';
+      const dead = exited || output === undefined, screen = flagEnd < 0 ? '' : output!.slice(flagEnd + 1);
+      if (exited) pid = 0;
       if (settled) return;
       if (started) { if (dead) settle(fail(`Claude Code exited before finishing the job.${lastScreen(withScreen ? screen : await tmux(...capture).catch(() => ''))}`)); continue; }
       const blocker = startupBlocker(screen, dead, helperRoot());

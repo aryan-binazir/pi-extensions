@@ -21,18 +21,25 @@ const byteLength = (text: string) => Buffer.byteLength(text);
 
 /** Guardian's prefix/suffix truncation with its XML omission marker; tiny budgets return just the marker. */
 export function truncateText(text: string, maxTokens: number): string {
-  const bytes = Buffer.from(text);
   const maxBytes = approxBytesForTokens(maxTokens);
-  if (bytes.length <= maxBytes) return text;
-  const marker = `<truncated omitted_approx_tokens="${approxTokensFromBytes(bytes.length - maxBytes)}" />`;
+  // UTF-8 needs at most three bytes per UTF-16 unit, so short text is never measured or copied.
+  if (text.length * 3 <= maxBytes) return text;
+  const total = byteLength(text);
+  if (total <= maxBytes) return text;
+  const marker = `<truncated omitted_approx_tokens="${approxTokensFromBytes(total - maxBytes)}" />`;
   if (maxBytes <= marker.length) return marker;
   const available = maxBytes - marker.length;
-  const isBoundary = (index: number) => index === 0 || index === bytes.length || (bytes[index] & 0xc0) !== 0x80;
+  const isBoundary = (bytes: Buffer, index: number) => index === bytes.length || (bytes[index] & 0xc0) !== 0x80;
+  // Only the two kept ends are encoded. A unit is at least one byte, and the spare units cover a surrogate pair
+  // split by the slice, whose stray half encodes differently from the pair.
+  const SPARE_UNITS = 4;
   let prefixEnd = Math.floor(available / 2);
-  while (!isBoundary(prefixEnd)) prefixEnd--;
-  let suffixStart = bytes.length - (available - Math.floor(available / 2));
-  while (!isBoundary(suffixStart)) suffixStart++;
-  return `${bytes.subarray(0, prefixEnd).toString()}${marker}${bytes.subarray(suffixStart).toString()}`;
+  const prefix = Buffer.from(text.slice(0, prefixEnd + SPARE_UNITS));
+  while (prefixEnd > 0 && !isBoundary(prefix, prefixEnd)) prefixEnd--;
+  const suffix = Buffer.from(text.slice(-(available - Math.floor(available / 2) + SPARE_UNITS)));
+  let suffixStart = suffix.length - (available - Math.floor(available / 2));
+  while (!isBoundary(suffix, suffixStart)) suffixStart++;
+  return `${prefix.subarray(0, prefixEnd).toString()}${marker}${suffix.subarray(suffixStart).toString()}`;
 }
 
 export type TranscriptEntryKind = 'user' | 'developer' | 'assistant' | 'protected_assistant' | 'tool_call' | 'tool_output';
@@ -41,8 +48,10 @@ export interface TranscriptEntry {
   kind: TranscriptEntryKind;
   /** Role label for tool entries, such as `tool bash call`. */
   label?: string;
-  text: string;
-  originalBytes: number;
+  /** Already capped. Collected entries cap their text, and serialize tool call arguments, on first read. */
+  readonly text: string;
+  /** A lower bound on the UTF-8 size of `text` that is known without reading it. */
+  minBytes?: number;
 }
 
 export interface TranscriptRetention {
@@ -126,12 +135,27 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
   const answers: string[] = [];
   let answersComplete = true;
   const questionsByCallId = new Map<string, QuestionnaireQuestion[]>();
+  // Most entries are never retained, so text is capped, and tool call arguments serialized, only when read.
+  const pushCapped = (kind: TranscriptEntryKind, label: string | undefined, minLength: number, read: () => string) => {
+    const maxTokens = kind === 'tool_call' || kind === 'tool_output' ? SYNC_ENTRY_LIMITS.toolTokens : SYNC_ENTRY_LIMITS.messageTokens;
+    let text: string | undefined;
+    transcript.push({
+      kind, ...(label ? { label } : {}),
+      // Text is at least one byte per UTF-16 unit, and truncation keeps all but a partial character at each cut.
+      minBytes: Math.min(minLength, approxBytesForTokens(maxTokens) - 8),
+      get text() { return text ??= truncateText(read(), maxTokens); },
+    });
+  };
   const push = (kind: TranscriptEntryKind, text: string, label?: string) => {
     if (!text.trim()) return false;
-    const capped = kind === 'user' || kind === 'developer' ? text
-      : truncateText(text, kind === 'tool_call' || kind === 'tool_output' ? SYNC_ENTRY_LIMITS.toolTokens : SYNC_ENTRY_LIMITS.messageTokens);
-    transcript.push({ kind, text: capped, originalBytes: byteLength(text), ...(label ? { label } : {}) });
+    if (kind === 'user' || kind === 'developer') transcript.push({ kind, text, ...(label ? { label } : {}) });
+    else pushCapped(kind, label, text.length, () => text);
     return true;
+  };
+  const pushToolCall = (name: unknown, args: object) => {
+    let stringsLength = 0;
+    for (const value of Object.values(args)) if (typeof value === 'string') stringsLength += value.length;
+    pushCapped('tool_call', `tool ${name} call`, stringsLength, () => JSON.stringify(args));
   };
   const pushCustom = (customType: string, content: Content) => {
     const text = textOf(content);
@@ -152,14 +176,14 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
         else push('user', textOf(message.content as Content));
         break;
       case 'assistant':
-        for (const part of message.content as { type: string; text?: string; id?: string; name?: string; arguments?: unknown }[]) {
+        for (const part of message.content as { type: string; text?: string; id?: string; name?: string; arguments?: object }[]) {
           if (part.type === 'text') push('protected_assistant', part.text ?? '');
           if (part.type !== 'toolCall') continue;
           if (part.name === 'questionnaire') {
             const questions = (part.arguments as { questions?: QuestionnaireQuestion[] } | undefined)?.questions;
             if (Array.isArray(questions)) questionsByCallId.set(part.id ?? '', questions);
           }
-          push('tool_call', JSON.stringify(part.arguments ?? {}), `tool ${part.name} call`);
+          pushToolCall(part.name, part.arguments ?? {});
         }
         break;
       case 'toolResult': {
@@ -214,26 +238,58 @@ export interface PreparedTranscript {
   omissionNote?: string;
 }
 
-/** Codex's synchronous retention: every user entry and manual approval, then the newest others within budgets. */
-export function prepareTranscript(entries: readonly TranscriptEntry[], retention: TranscriptRetention = SYNC_RETENTION): PreparedTranscript {
-  const rendered = entries.map((entry, index) => renderRecord(entry, index + 1));
-  const tokens = rendered.map(text => approxTokensFromBytes(byteLength(text)));
-  const isAuthorization = (entry: TranscriptEntry) => entry.kind === 'user' || entry.kind === 'developer';
-  const included = entries.map(isAuthorization);
-  let messageTokens = entries.reduce((total, entry, index) => total + (isAuthorization(entry) ? tokens[index] : 0), 0);
+const isAuthorization = (entry: TranscriptEntry) => entry.kind === 'user' || entry.kind === 'developer';
+const isTool = (entry: TranscriptEntry) => entry.kind === 'tool_call' || entry.kind === 'tool_output';
+
+/** How far past each budget a session's window may grow before it resets to the newest entries. */
+const STICKY_WINDOW_SLACK = 1.5;
+
+/**
+ * Codex's synchronous retention: every user entry and manual approval, then the newest others within budgets.
+ * Records are rendered only once they can be retained, so the work follows what is sent, not the session's size.
+ * `previous` holds the other records an earlier request kept, by entry position; those still unchanged stay,
+ * within the slack, so that consecutive requests share a prefix.
+ */
+function selectTranscript(entries: readonly TranscriptEntry[], retention: TranscriptRetention, previous?: ReadonlyMap<number, string>) {
+  const rendered: string[] = [], tokens: number[] = [];
+  const render = (index: number) => rendered[index] ??= renderRecord(entries[index], index + 1);
+  const measure = (index: number) => tokens[index] ??= approxTokensFromBytes(byteLength(render(index)));
+  let included = entries.map(isAuthorization);
+  let messageTokens = entries.reduce((total, entry, index) => total + (isAuthorization(entry) ? measure(index) : 0), 0);
   let toolTokens = 0, retained = 0;
-  for (let index = entries.length - 1; index >= 0; index--) {
-    if (isAuthorization(entries[index]) || retained >= retention.maxRecentNonUserEntries) continue;
-    const tool = entries[index].kind === 'tool_call' || entries[index].kind === 'tool_output';
-    if (tool ? toolTokens + tokens[index] > retention.maxToolTranscriptTokens : messageTokens + tokens[index] > retention.maxMessageTranscriptTokens) continue;
+  for (let index = entries.length - 1; index >= 0 && retained < retention.maxRecentNonUserEntries; index--) {
+    const entry = entries[index];
+    if (isAuthorization(entry)) continue;
+    const tool = isTool(entry);
+    const used = tool ? toolTokens : messageTokens;
+    const limit = tool ? retention.maxToolTranscriptTokens : retention.maxMessageTranscriptTokens;
+    // A record is never smaller than its text, so one that cannot fit is passed over unrendered.
+    if (used + approxTokensFromBytes(entry.minBytes ?? entry.text.length) > limit || used + measure(index) > limit) continue;
     included[index] = true;
     retained++;
     if (tool) toolTokens += tokens[index]; else messageTokens += tokens[index];
   }
+  const budget = retention.maxTranscriptTokens ?? MAX_TRANSCRIPT_TOKENS;
+  let total = messageTokens + toolTokens;
+  if (previous?.size) {
+    const sticky = [...included];
+    let stickyMessage = messageTokens, stickyTool = toolTokens, stickyRetained = retained;
+    for (const [index, record] of previous) {
+      // After a branch change the position may hold another entry; keeping that one would share nothing.
+      if (index >= entries.length || sticky[index] || render(index) !== record) continue;
+      sticky[index] = true;
+      stickyRetained++;
+      if (isTool(entries[index])) stickyTool += measure(index); else stickyMessage += measure(index);
+    }
+    // The window only ever adds to today's selection: it is dropped whole when it would cost a user entry its text.
+    if (stickyTool <= retention.maxToolTranscriptTokens * STICKY_WINDOW_SLACK && stickyMessage <= retention.maxMessageTranscriptTokens * STICKY_WINDOW_SLACK
+      && stickyRetained <= retention.maxRecentNonUserEntries * STICKY_WINDOW_SLACK && stickyMessage + stickyTool <= budget) {
+      included = sticky;
+      total = stickyMessage + stickyTool;
+    }
+  }
   // Every user entry is kept above, so a long session needs the whole-request bound: the oldest user entries are
   // shortened first, keeping both ends and a marker, and omitted only when shortening is not enough.
-  const budget = retention.maxTranscriptTokens ?? MAX_TRANSCRIPT_TOKENS;
-  let total = tokens.reduce((sum, count, index) => sum + (included[index] ? count : 0), 0);
   for (let index = 0; index < entries.length && total > budget; index++) {
     if (!included[index] || !isAuthorization(entries[index])) continue;
     const target = Math.max(MIN_TRUNCATED_ENTRY_TOKENS, tokens[index] - (total - budget));
@@ -248,10 +304,32 @@ export function prepareTranscript(entries: readonly TranscriptEntry[], retention
     included[index] = false;
     total -= tokens[index];
   }
-  return {
-    items: rendered.filter((_, index) => included[index]),
-    ...(included.some(value => !value) ? { omissionNote: TRANSCRIPT_OMISSION_NOTICE } : {}),
-  };
+  const items: string[] = [], kept = new Map<number, string>();
+  included.forEach((keep, index) => {
+    if (!keep) return;
+    items.push(rendered[index]);
+    if (!isAuthorization(entries[index])) kept.set(index, rendered[index]);
+  });
+  const prepared: PreparedTranscript = { items, ...(items.length < entries.length ? { omissionNote: TRANSCRIPT_OMISSION_NOTICE } : {}) };
+  return { prepared, kept };
+}
+
+export function prepareTranscript(entries: readonly TranscriptEntry[], retention: TranscriptRetention = SYNC_RETENTION): PreparedTranscript {
+  return selectTranscript(entries, retention).prepared;
+}
+
+let sessionWindow: { sessionId: string; kept: ReadonlyMap<number, string> } | undefined;
+
+/**
+ * `prepareTranscript` for one session's consecutive reviews. A window that slides on every review changes the
+ * request right after the first user message, so a provider's prefix cache never covers the transcript. This
+ * keeps what the session's previous review sent for as long as it fits within the slack: the reviewer sees
+ * everything `prepareTranscript` retains, plus older records it has already been shown.
+ */
+export function prepareSessionTranscript(sessionId: string, entries: readonly TranscriptEntry[]): PreparedTranscript {
+  const { prepared, kept } = selectTranscript(entries, SYNC_RETENTION, sessionWindow?.sessionId === sessionId ? sessionWindow.kept : undefined);
+  sessionWindow = { sessionId, kept };
+  return prepared;
 }
 
 export interface PlannedAction {

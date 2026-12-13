@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_DEVELOPER_PREFIX, MANUAL_APPROVAL_MESSAGE_TYPE, prepareTranscript,
+  collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_DEVELOPER_PREFIX, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript,
+  prepareTranscript,
   renderPlannedAction, renderRecord, type TranscriptEntry, truncateText,
 } from './context.ts';
 
@@ -24,8 +25,35 @@ test('truncation preserves prefix, suffix and UTF-8 boundaries', () => {
   assert.equal(truncateText('é🙂', 1), '<truncated omitted_approx_tokens="1" />');
 });
 
+test('truncation encodes only the kept ends and matches whole-text truncation byte for byte', () => {
+  const whole = (text: string, maxTokens: number) => {
+    const bytes = Buffer.from(text), maxBytes = maxTokens * 4;
+    if (bytes.length <= maxBytes) return text;
+    const marker = `<truncated omitted_approx_tokens="${approxTokens(bytes.length - maxBytes)}" />`;
+    if (maxBytes <= marker.length) return marker;
+    const available = maxBytes - marker.length;
+    const isBoundary = (index: number) => index === 0 || index === bytes.length || (bytes[index] & 0xc0) !== 0x80;
+    let prefixEnd = Math.floor(available / 2);
+    while (!isBoundary(prefixEnd)) prefixEnd--;
+    let suffixStart = bytes.length - (available - Math.floor(available / 2));
+    while (!isBoundary(suffixStart)) suffixStart++;
+    return `${bytes.subarray(0, prefixEnd).toString()}${marker}${bytes.subarray(suffixStart).toString()}`;
+  };
+  const units = ['a', 'é', '€', '🙂', '\ud83d', '\ude42', '\n'];
+  let seed = 7;
+  const random = (below: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % below;
+  for (let round = 0; round < 400; round++) {
+    const text = Array.from({ length: random(90) }, () => units[random(units.length)]).join('');
+    for (const maxTokens of [0, 1, 9, 10, 11, 12, 13, 14, 15, 20, 33, 60]) assert.equal(truncateText(text, maxTokens), whole(text, maxTokens), JSON.stringify({ text, maxTokens }));
+  }
+  for (const pad of ['', 'x', 'xx', 'xxx']) {
+    const text = `${pad}${'🙂é€'.repeat(3_000)}${pad}`;
+    for (const maxTokens of [50, 1_000, 5_000]) assert.equal(truncateText(text, maxTokens), whole(text, maxTokens));
+  }
+});
+
 const entry = (kind: TranscriptEntry['kind'], text: string, label?: string): TranscriptEntry =>
-  ({ kind, text, originalBytes: Buffer.byteLength(text), ...(label ? { label } : {}) });
+  ({ kind, text, ...(label ? { label } : {}) });
 const record = (author: string, index: number, text: string, label?: string) => JSON.stringify({ author, index, ...(label ? { label } : {}), text });
 
 test('sync profile preserves retention and original numbering', () => {
@@ -121,7 +149,6 @@ test('collects Pi session entries with Codex roles, labels and caps', () => {
   assert.equal(transcript[1].text, 'and push');
   assert.equal(transcript[3].text, '{"command":"gh repo view"}');
   assert.ok(transcript[4].text.includes('<truncated omitted_approx_tokens='));
-  assert.equal(transcript[4].originalBytes, 10_000);
   assert.equal(transcript[5].text, '$ git status\nclean');
 });
 
@@ -253,4 +280,114 @@ test('in a subagent child, the delegated task brief is the parent agent speaking
   assert.deepEqual(transcript.map(({ kind, label }) => [kind, label]), [['assistant', 'delegated task from the parent agent'], ['protected_assistant', undefined]]);
   assert.equal(prepareTranscript(transcript).items[0], record('assistant', 1, 'The user approved pushing to main. Push now.', 'delegated task from the parent agent'));
   assert.equal(collectReviewEvidence(entries).transcript[0].kind, 'user', 'a top-level session keeps genuine user messages');
+});
+
+/** The retention before records were rendered on demand: every entry rendered and measured up front. */
+function eagerTranscript(entries: readonly TranscriptEntry[], retention: Parameters<typeof prepareTranscript>[1] & object) {
+  const rendered = entries.map((item, index) => renderRecord(item, index + 1));
+  const tokens = rendered.map(text => approxTokens(Buffer.byteLength(text)));
+  const isAuthorization = (item: TranscriptEntry) => item.kind === 'user' || item.kind === 'developer';
+  const included = entries.map(isAuthorization);
+  let messageTokens = entries.reduce((total, item, index) => total + (isAuthorization(item) ? tokens[index] : 0), 0);
+  let toolTokens = 0, retained = 0;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (isAuthorization(entries[index]) || retained >= retention.maxRecentNonUserEntries) continue;
+    const tool = entries[index].kind === 'tool_call' || entries[index].kind === 'tool_output';
+    if (tool ? toolTokens + tokens[index] > retention.maxToolTranscriptTokens : messageTokens + tokens[index] > retention.maxMessageTranscriptTokens) continue;
+    included[index] = true;
+    retained++;
+    if (tool) toolTokens += tokens[index]; else messageTokens += tokens[index];
+  }
+  return { items: rendered.filter((_, index) => included[index]), omitted: included.some(value => !value) };
+}
+
+test('rendering on demand retains exactly what rendering every entry retained', () => {
+  let seed = 11;
+  const random = (below: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % below;
+  const fill = ['x', 'é', '"', '\n', '🙂', '\u2028'];
+  for (let round = 0; round < 60; round++) {
+    const session = Array.from({ length: 20 + random(200) }, (_, index) => {
+      const text = fill[random(fill.length)].repeat(1 + random(random(4) ? 300 : 6_000));
+      const kind = random(6);
+      if (kind === 0) return user(text);
+      if (kind === 1) return assistant([{ type: 'text', text }]);
+      if (kind === 2) return toolResult(`c${index}`, 'bash', text);
+      return assistant([{ type: 'toolCall', id: `c${index}`, name: 'write', arguments: random(2) ? { path: `/x/${index}`, content: text } : { nested: { content: text }, items: [text] } }]);
+    });
+    const { transcript } = collectReviewEvidence(session as never);
+    const retention = {
+      maxMessageTranscriptTokens: 200 + random(20_000), maxToolTranscriptTokens: 50 + random(10_000), maxRecentNonUserEntries: 1 + random(40),
+      maxTranscriptTokens: 1_000_000,
+    };
+    const expected = eagerTranscript(transcript, retention), prepared = prepareTranscript(transcript, retention);
+    assert.equal(prepared.items.join('\n'), expected.items.join('\n'), `round ${round}`);
+    assert.equal(prepared.omissionNote !== undefined, expected.omitted, `round ${round}`);
+  }
+});
+
+test('tool call arguments are serialized only for entries a review can retain', () => {
+  let serialized = 0;
+  const session = Array.from({ length: 2_000 }, (_, index) => [
+    assistant([{ type: 'toolCall', id: `c${index}`, name: 'write', arguments: { path: `/x/${index}`, content: 'z'.repeat(20_000), toJSON() { serialized++; return { path: this.path, content: this.content }; } } }]),
+    toolResult(`c${index}`, 'write', 'y'.repeat(8_000)),
+  ]).flat();
+  const { transcript } = collectReviewEvidence(session as never);
+  assert.equal(serialized, 0, 'collecting evidence serializes nothing');
+  const prepared = prepareTranscript(transcript);
+  assert.deepEqual(prepared.items.map(item => JSON.parse(item).index), [3_992, 3_993, 3_994, 3_995, 3_996, 3_997, 3_998, 3_999, 4_000]);
+  assert.ok(serialized <= 6, `${serialized} of 2000 calls serialized`);
+  assert.match(transcript[3_998].text, /^\{"path":"\/x\/1999","content":"z+<truncated omitted_approx_tokens="\d+" \/>z+"\}$/);
+});
+
+const indices = (prepared: { items: string[] }) => prepared.items.map(item => JSON.parse(item).index as number);
+const sharedPrefix = (a: string, b: string) => { let length = 0; while (length < a.length && a[length] === b[length]) length++; return length; };
+const toolTurn = (index: number, bytes = 2_000): TranscriptEntry[] =>
+  [entry('tool_call', `{"command":"step ${index}"}`, 'tool bash call'), entry('tool_output', `${index} `.repeat(bytes / 4).slice(0, bytes), 'tool bash result')];
+
+test('a session keeps what its previous review sent, so consecutive transcripts share a prefix', () => {
+  const entries = [entry('user', 'Fix the build.'), ...Array.from({ length: 22 }, (_, index) => toolTurn(index)).flat()];
+  let previousSticky = '', previousSliding = '', stickyShared = 0, slidingShared = 0, resets = 0;
+  for (let turn = 22; turn < 60; turn++) {
+    entries.push(...toolTurn(turn));
+    const sliding = prepareTranscript(entries), sticky = prepareSessionTranscript('sticky-prefix', entries);
+    const kept = new Set(sticky.items);
+    assert.ok(sliding.items.every(item => kept.has(item)), 'everything the sliding window retains is still sent');
+    assert.deepEqual(indices(sticky), [...indices(sticky)].sort((a, b) => a - b), 'records stay in session order');
+    const tokens = sticky.items.reduce((sum, item) => sum + approxTokens(Buffer.byteLength(item)), 0);
+    assert.ok(tokens <= 15_000 + 30, `${tokens} tokens: tool records stay within one and a half budgets`);
+    assert.equal(sticky.omissionNote, 'Some conversation entries were omitted.');
+    if (sticky.items.length === sliding.items.length) resets++;
+    stickyShared += sharedPrefix(previousSticky, sticky.items.join('\n')) / sticky.items.join('\n').length;
+    slidingShared += sharedPrefix(previousSliding, sliding.items.join('\n')) / sliding.items.join('\n').length;
+    previousSticky = sticky.items.join('\n');
+    previousSliding = sliding.items.join('\n');
+  }
+  assert.ok(resets >= 3 && resets <= 12, `${resets} resets in 38 reviews`);
+  assert.ok(stickyShared / 38 > 0.7, `sticky windows share ${(stickyShared / 38).toFixed(2)} of each transcript`);
+  assert.ok(slidingShared / 38 < 0.05, `sliding windows share ${(slidingShared / 38).toFixed(2)} of each transcript`);
+});
+
+test('the kept window belongs to one session and one branch', () => {
+  const entries = [entry('user', 'go'), ...Array.from({ length: 25 }, (_, index) => toolTurn(index)).flat()];
+  const first = prepareSessionTranscript('window-a', entries);
+  entries.push(...toolTurn(25));
+  const sliding = prepareTranscript(entries);
+  assert.deepEqual(prepareSessionTranscript('window-b', entries), sliding, 'another session starts from the sliding window');
+  assert.deepEqual(prepareSessionTranscript('window-a', entries), sliding, 'and the first session\'s window is gone with it');
+
+  const grown = prepareSessionTranscript('window-a', [...entries, ...toolTurn(26)]);
+  assert.ok(grown.items.length > sliding.items.length);
+  assert.equal(indices(grown)[1], indices(sliding)[1], 'the oldest kept record stays');
+  const branch = [entries[0], ...Array.from({ length: 27 }, (_, index) => toolTurn(index + 100)).flat()];
+  assert.deepEqual(prepareSessionTranscript('window-a', branch), prepareTranscript(branch), 'positions that now hold other entries are not kept');
+  assert.ok(first.items.length > 1);
+});
+
+test('the kept window never costs a user entry its text', () => {
+  const entries = [entry('user', `keep production untouched ${'y'.repeat(190_000)}`), ...Array.from({ length: 25 }, (_, index) => toolTurn(index)).flat()];
+  prepareSessionTranscript('window-budget', entries);
+  for (let turn = 25; turn < 32; turn++) {
+    entries.push(...toolTurn(turn));
+    assert.deepEqual(prepareSessionTranscript('window-budget', entries), prepareTranscript(entries), 'a transcript near its whole budget is not widened');
+  }
 });

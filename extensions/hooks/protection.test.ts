@@ -76,6 +76,8 @@ test('Bash may read and commit the switches but cannot change them', async () =>
       'git -C repo --no-pager log -p personal-settings/hooks.yaml', 'ls personal-settings', 'echo hooks', 'npm run check',
       'git -C repo tag -a v1 -m "Enable hooks in personal-settings/hooks.yaml"', "printf $'\\u2713 hooks\\x2eyml\\n'",
       'gh pr create --draft --title "Enable a hook" --body "Switches it on in personal-settings/hooks.yaml."',
+      'git commit -m "Enable rg advice in personal-settings/hooks.yaml"', 'git commit -m personal-settings/hooks.yaml; echo "$_"',
+      'rm .pre-commit-hooks.yaml', 'kubectl apply -f webhooks.yaml', 'mkdir -p docs/personal-settings-guide', 'touch /tmp/x/githooks.yaml.bak',
     ]) assert.equal(await call('bash', { command }), undefined, command);
     for (const command of [
       'echo "hooks: {}" > personal-settings/hooks.yaml', "sed -i 's/true/false/' personal-settings/hooks.yaml",
@@ -92,6 +94,12 @@ test('Bash may read and commit the switches but cannot change them', async () =>
       'git checkout -m personal-settings/hooks.yaml', 'rm Personal-Settings/Hooks.YAML', "printf 'hooks: {}\\n' > Personal-Settings/Hooks.YAML",
       "rm $'\\x70'ersonal-settings/$'\\x68'ooks.yaml", "sed -i 's/true/false/' $'\\x70'ersonal-settings/$'\\x68'ooks.yaml",
       "printf 'hooks: {}\\n' > $'\\x70'ersonal-settings/$'\\x68'ooks.yaml", "rm $'\\u0070\\145'rsonal-settings/hooks.yaml",
+      'echo ${x:- #}; sed -i s/true/false/ personal-settings/hooks.yaml', 'echo ${x:-a #b} && rm personal-settings/hooks.yaml',
+      'echo ${x:-${y:- #}}; rm personal-settings/hooks.yaml', 'echo ${x:-"}" #}; rm personal-settings/hooks.yaml',
+      'gh -t personal-settings/hooks.yaml 2>/dev/null; sed -i s/true/false/ "$_"', 'git commit -m personal-settings/hooks.yaml 2>/dev/null; rm "$_"',
+      'git commit -m personal-settings/hooks.yaml 2>/dev/null; rm ${_}', "rm personal-settings/hooks.ya''ml", "rm personal-settings/hooks.y$'\\x61'ml",
+      'cd personal-settings && rm hooks.yaml', 'cd personal-settings; sort -ohooks.yaml /tmp/x', 'dd if=/tmp/x of=hooks.yaml', 'cp /tmp/x ./hooks.yaml',
+      'echo x >hooks.yaml', 'cp -tpersonal-settings /tmp/hooks.yaml.off', 'rm -r ./personal-settings/', 'mv personal-settings personal-settings.bak',
     ]) blocked(await call('bash', { command }), /cannot change .*through Bash/, command);
   });
 });

@@ -146,7 +146,7 @@ export class IdeLink {
     socket?.terminate();
     void this.attempt();
   }
-  /** `ifStale` trusts the watches: it skips the scan when they are armed and nothing has changed since the last scan of this directory. */
+  /** `ifStale` trusts the watches: it skips the scan when they were armed before the last scan of this directory and have reported nothing since. */
   retarget({ ifStale = false } = {}): Promise<void> {
     if (ifStale && !this.retargeting && this.parentWatcher && (this.watcher || this.lockDirMissing) && this.scannedCwd === this.cwd()) return Promise.resolve();
     if (!this.retargeting) return this.retargeting = this.reconsider().finally(() => { this.retargeting = undefined; });
@@ -287,7 +287,7 @@ export class IdeLink {
       const lost = (reason: string) => {
         trace?.(`parent watch ${reason}`);
         if (this.parentWatcher !== watcher) return;
-        watcher.close(); this.parentWatcher = undefined; this.scannedCwd = undefined;
+        watcher.close(); this.parentWatcher = undefined;
         this.schedule();
       };
       const watcher = watch(dirname(dir), { persistent: false }, (event, name) => {
@@ -300,7 +300,7 @@ export class IdeLink {
         this.watchLocks();
         this.wake();
       });
-      this.parentWatcher = watcher;
+      this.parentWatcher = watcher; this.scannedCwd = undefined;
       watcher.on('error', error => lost(`error ${error.message}`));
       // FSEvents can start after watch() returns; look once more for a lock directory created in that gap.
       setTimeout(() => {
@@ -318,11 +318,11 @@ export class IdeLink {
         if (!this.started || (name && !name.endsWith('.lock'))) return;
         this.wake();
       });
-      this.watcher = watcher;
+      this.watcher = watcher; this.scannedCwd = undefined;
       watcher.on('error', error => {
         trace?.(`watch error ${error.message}`);
         if (this.watcher !== watcher) return;
-        watcher.close(); this.watcher = undefined; this.scannedCwd = undefined;
+        watcher.close(); this.watcher = undefined;
         this.schedule();
       });
       this.lockDirMissing = false;

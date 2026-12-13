@@ -152,6 +152,7 @@ test('update publishes nothing when the live artifact moved past base_version, a
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
   assert.equal(data(result).published, false);
   assert.equal(data(result).liveVersion, '1792524210-5480');
+  assert.equal(data(result).reason, 'The live artifact is not at base_version, so nothing was published. Merge your page onto the live source in sourceFile, then update again with base_version set to liveVersion.');
   assert.equal(await readFile(data(result).sourceFile, 'utf8'), liveSource);
   assert.ok(!(await fakeLog()).some(entry => entry.event === 'PreToolUse' && entry.body.tool_input.action === 'publish'));
 });

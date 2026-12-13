@@ -181,6 +181,35 @@ test("free-only questions retain rejected long input for editing", () => withQue
   assert.equal(submitted.details.answers[0].wasCustom, true);
 }));
 
+test("a refused custom answer says why until the next key", () => withQuestionnaire({}, async (h) => {
+  const pending = h.run([{ id: "free", prompt: "Write", options: [] }]);
+  let settled = false;
+  void pending.then(() => { settled = true; });
+  const reason = "Answer must be 1–16000 characters";
+  const shown = (text: string) => h.render(60).some((line) => line.includes(text));
+  h.key("\r");
+  assert.ok(!shown(reason) && shown("Enter save"), "the editor opens with its usual hint");
+  h.key(" ");
+  h.key("\r");
+  assert.ok(shown(reason), "a whitespace-only answer is refused with a reason");
+  h.key("a");
+  assert.ok(!shown(reason) && shown("Enter save"), "the next key restores the hint");
+  h.key("\u001b[200~" + "x".repeat(16001) + "\u001b[201~");
+  h.key("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!settled, "An oversized answer must not submit");
+  assert.ok(shown(reason), "an oversized answer is refused with a reason");
+  for (const rows of [6, 12, 24]) {
+    h.terminal.rows = rows;
+    for (let width = 1; width <= 80; width++)
+      for (const line of h.render(width)) assert.ok(visibleWidth(line) <= width, `${rows} rows, ${width} columns`);
+  }
+  h.key("\u007f");
+  assert.ok(!shown(reason), "editing clears the reason");
+  h.key("\u0003");
+  assert.equal((await pending).details.cancelled, true);
+}));
+
 test("option-only navigation clamps and never opens free text", () => withQuestionnaire({}, async (h) => {
   const pending = h.run([{ ...question("a"), allowOther: false }]);
   h.key("\u001b[A");

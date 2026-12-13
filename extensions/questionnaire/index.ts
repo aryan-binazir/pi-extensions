@@ -133,6 +133,7 @@ export default function questionnaire(pi: ExtensionAPI) {
             let selected = 0;
             let editing = false;
             let settled = false;
+            let refused = false;
             const answers = new Map<string, Answer>();
             const cleanAnswers = new Map<string, string>();
             const labels = params.questions.map((item) =>
@@ -205,6 +206,7 @@ export default function questionnaire(pi: ExtensionAPI) {
               const q = params.questions[tab];
               if (!q) return;
               if (!value.trim() || value.length > 16000) {
+                refused = true;
                 editor.setText(value);
                 tui.requestRender();
                 return;
@@ -226,6 +228,7 @@ export default function questionnaire(pi: ExtensionAPI) {
               invalidate() { editor.invalidate(); },
               handleInput(data: string) {
                 if (settled) return;
+                refused = false;
                 if (matchesKey(data, "ctrl+c")) {
                   submit(true);
                   return;
@@ -382,7 +385,9 @@ export default function questionnaire(pi: ExtensionAPI) {
                   const editorStart = Math.max(0, Math.min(cursorRow, editorBody.length - available));
                   body = editorBody.slice(editorStart, editorStart + available);
                 }
-                const hint = editing
+                const hint = refused
+                  ? "Answer must be 1–16000 characters"
+                  : editing
                   ? "Ctrl+C cancel · Esc back · Enter save"
                   : `Esc cancel · ↑↓ choose · Enter select${params.questions.length > 1 ? " · Tab next" : ""}`;
                 const framed = decorationRows >= 2;
@@ -401,7 +406,7 @@ export default function questionnaire(pi: ExtensionAPI) {
                     ...promptRows,
                     ...(decorationRows >= 4 ? [""] : []),
                     ...body,
-                    theme.fg("dim", hint),
+                    theme.fg(refused ? "warning" : "dim", hint),
                   ].map(frame),
                   ...(framed ? [fit(edge("╰", "╯"))] : []),
                 ];

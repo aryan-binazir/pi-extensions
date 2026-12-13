@@ -18,7 +18,7 @@ const skills: SlashCommand[] = [
 ];
 const commands: SlashCommand[] = [{ name: "rollback", description: "Undo a change" }, { name: "model" }];
 
-function host({ vi = false, skillCommands = true } = {}) {
+function host({ vi = false, skillCommands = true, extraSkills = [] as SlashCommand[] } = {}) {
   const hooks = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
   const app: any = Object.create(InteractiveMode.prototype);
   const sessionManager = {};
@@ -34,7 +34,7 @@ function host({ vi = false, skillCommands = true } = {}) {
   app.extensionDialogs = [];
   app.autocompleteProviderWrappers = [];
   app.createBaseAutocompleteProvider = () => {
-    const base = new CombinedAutocompleteProvider([...commands, ...(skillCommands ? skills : [])], process.cwd());
+    const base = new CombinedAutocompleteProvider([...commands, ...(skillCommands ? [...skills, ...extraSkills] : [])], process.cwd());
     const suggest = base.getSuggestions.bind(base);
     const attachmentsWithoutFd = { items: [{ value: "@notes.md", label: "notes.md" }], prefix: "@" };
     base.getSuggestions = async (lines, line, col, options) => lines[line]!.slice(0, col).endsWith(" @")
@@ -147,6 +147,25 @@ test("slashes inside words, paths and URLs do not open the menu", async () => {
   assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap"]);
   await h.type("/");
   assert.deepEqual(h.menu(), [], "a second slash makes it a path and closes the menu");
+});
+
+test("skills named with non-ASCII letters or a slash complete mid-message as at the message start", async () => {
+  const h = host({ extraSkills: [{ name: "skill:résumé-日本" }, { name: "skill:a/b" }] });
+  for (const [token, name] of [["rés", "skill:résumé-日本"], ["日", "skill:résumé-日本"], ["a/b", "skill:a/b"]] as const) {
+    h.editor.setText("");
+    await h.type(`/${token}`);
+    assert.ok(h.menu().includes(name), `message start: ${token}`);
+    h.editor.setText("");
+    await h.type(`use /${token}`);
+    assert.deepEqual(h.menu(), [name], `mid-message: ${token}`);
+  }
+  await h.press("\t");
+  assert.equal(h.editor.getText(), "use /skill:a/b ");
+  for (const text of ["see src/a/b", "see http://x/a/b", "cd /usr/a/b", "open /a/b/", "x /ré@", "x /日#"]) {
+    h.editor.setText("");
+    await h.type(text);
+    assert.deepEqual(h.menu(), [], text);
+  }
 });
 
 test("leaving the token closes the menu instead of listing files", async () => {

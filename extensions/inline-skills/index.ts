@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decodeKittyPrintable, getKeybindings, type AutocompleteItem, type AutocompleteProvider } from "@earendil-works/pi-tui";
 import { installEditorInput, registerMainEditorBinding } from "../editor-input.ts";
 
-const SKILL_TOKEN = /^[\w:.-]*$/;
+const SKILL_TOKEN = /^[^\s@#"]*$/u;
 const WHITESPACE = /\s/;
 const WORD_START = /(?:^|[-_.:])(?=[^-_.:])/g;
 

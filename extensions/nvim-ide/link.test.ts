@@ -1130,3 +1130,118 @@ test('unrelated watcher events preserve a healthy fallback and its selection', a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a submitted turn skips the lock scan while the watches are armed, and a forced retarget, a new session directory and a reconnect still scan', async () => {
+  const root = fakeIde(), branch = fakeIde();
+  await Promise.all([once(root.server, 'listening'), once(branch.server, 'listening')]);
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  let cwd = '/w', probes = 0;
+  const link = new IdeLink({ cwd: () => cwd, lockDir: dir, alive: () => { probes++; return true; } });
+  try {
+    await writeFile(join(dir, `${root.port()}.lock`), lockFile());
+    await writeFile(join(dir, `${branch.port()}.lock`), lockFile({ workspaceFolders: ['/w/branch'] }));
+    await settled();
+    link.start();
+    await until(() => link.connected);
+    assert.equal(link.state.port, root.port());
+    let before = probes;
+    await link.retarget({ ifStale: true });
+    await link.retarget({ ifStale: true });
+    assert.equal(probes, before, 'turns in an unchanged directory read no lock files');
+    await link.retarget();
+    assert.ok(probes > before, 'the timers\' forced retarget still scans');
+    cwd = '/w/branch';
+    await link.retarget({ ifStale: true });
+    await until(() => link.connected && link.state.port === branch.port());
+    before = probes;
+    await link.retarget({ ifStale: true });
+    assert.equal(probes, before, 'the new directory is scanned once');
+    link.reconnect();
+    await until(() => link.connected && probes > before);
+    assert.equal(link.state.port, branch.port());
+  } finally { await link.stop(); await root.close(); await branch.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('locks appearing after a skipped turn are still found through the directory watch', async () => {
+  const root = fakeIde(), branch = fakeIde();
+  await Promise.all([once(root.server, 'listening'), once(branch.server, 'listening')]);
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  const link = new IdeLink({ cwd: '/w/branch', lockDir: dir, alive: () => true });
+  try {
+    link.start();
+    await settled();
+    await link.retarget({ ifStale: true });
+    await writeFile(join(dir, `${root.port()}.lock`), lockFile());
+    await until(() => link.connected && link.state.port === root.port());
+    await settled();
+    await link.retarget({ ifStale: true });
+    await writeFile(join(dir, `${branch.port()}.lock`), lockFile({ workspaceFolders: ['/w/branch'] }));
+    await until(() => link.connected && link.state.port === branch.port());
+  } finally { await link.stop(); await root.close(); await branch.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a turn submitted between a lock change and its debounced wake scans at once', async () => {
+  const ide = fakeIde();
+  await once(ide.server, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  let wakes = 0;
+  const link = new IdeLink({ cwd: '/w', lockDir: dir, alive: () => true });
+  try {
+    link.start();
+    await settled();
+    const watcher = (link as unknown as { watcher: import('node:fs').FSWatcher }).watcher;
+    watcher.on('change', () => { wakes++; });
+    await writeFile(join(dir, `${ide.port()}.lock`), lockFile());
+    await until(() => wakes > 0);
+    await link.retarget({ ifStale: true });
+    assert.equal(link.state.port, ide.port(), 'the turn found the lock without waiting for the 200 ms debounce');
+    await until(() => link.connected);
+  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the retry timer still rescans a refused editor that submitted turns no longer probe', async t => {
+  let refusals = 0, probes = 0;
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, verifyClient: () => { refusals++; return false; } });
+  await once(server, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  const link = new IdeLink({ cwd: '/w', lockDir: dir, alive: () => { probes++; return true; } });
+  try {
+    await writeFile(join(dir, `${(server.address() as { port: number }).port}.lock`), lockFile());
+    await settled();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    link.start();
+    await until(() => refusals === 1 && link.state.port === undefined);
+    t.mock.timers.tick(0);
+    await delay(50);
+    const before = probes;
+    await link.retarget({ ifStale: true });
+    assert.equal(probes, before);
+    t.mock.timers.tick(14_999);
+    await delay(20);
+    assert.equal(refusals, 1);
+    t.mock.timers.tick(1);
+    await until(() => refusals === 2);
+    assert.ok(probes > before);
+  } finally {
+    t.mock.timers.reset();
+    await link.stop();
+    await new Promise<void>(done => server.close(() => done()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('with no watch armed, a submitted turn still scans', async () => {
+  const ide = fakeIde();
+  await once(ide.server, 'listening');
+  const root = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  const dir = join(root, 'missing', 'ide');
+  const link = new IdeLink({ cwd: '/w', lockDir: dir, alive: () => true });
+  try {
+    link.start();
+    await settled();
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, `${ide.port()}.lock`), lockFile());
+    await link.retarget({ ifStale: true });
+    await until(() => link.connected);
+  } finally { await link.stop(); await ide.close(); await rm(root, { recursive: true, force: true }); }
+});

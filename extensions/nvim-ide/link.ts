@@ -101,6 +101,7 @@ export class IdeLink {
   private watcher?: FSWatcher;
   private parentWatcher?: FSWatcher;
   private lockDirMissing = false;
+  private scannedCwd?: string;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private selection?: Selection;
@@ -145,7 +146,9 @@ export class IdeLink {
     socket?.terminate();
     void this.attempt();
   }
-  retarget(): Promise<void> {
+  /** `ifStale` trusts the watches: it skips the scan when they are armed and nothing has changed since the last scan of this directory. */
+  retarget({ ifStale = false } = {}): Promise<void> {
+    if (ifStale && !this.retargeting && this.parentWatcher && (this.watcher || this.lockDirMissing) && this.scannedCwd === this.cwd()) return Promise.resolve();
     if (!this.retargeting) return this.retargeting = this.reconsider().finally(() => { this.retargeting = undefined; });
     // The scan in flight listed the directory before this request, so it can miss the lock that prompted it.
     const again = () => { this.rescan = undefined; return this.retarget(); };
@@ -158,6 +161,7 @@ export class IdeLink {
       return;
     }
     const socket = this.socket;
+    this.scannedCwd = this.cwd();
     const locks = await this.availableLocks();
     if (!this.started || this.socket !== socket) return;
     this.lock = locks.find(lock => lock.port === this.lock?.port) ?? this.lock;
@@ -221,6 +225,7 @@ export class IdeLink {
   private async attempt(): Promise<void> {
     if (!this.started || this.socket) return;
     trace?.('attempt');
+    this.scannedCwd = this.cwd();
     const lock = chooseLock(await this.availableLocks(), this.cwd());
     if (!this.started || this.socket) return;
     trace?.(`lock ${lock ? lock.port : 'none'}`);
@@ -324,6 +329,7 @@ export class IdeLink {
     } catch (error) { this.lockDirMissing = (error as NodeJS.ErrnoException).code === 'ENOENT'; }
   }
   private wake(): void {
+    this.scannedCwd = undefined;
     if (this.socket) this.nextRetryMs = 0;
     else this.resetRetry();
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
@@ -363,7 +369,7 @@ export class IdeLink {
     const wasReady = this.ready;
     this.socket?.removeAllListeners('close');
     this.droppedMentions += this.pendingMentions.length;
-    this.socket = undefined; this.ready = false; this.zeroBasedMentionLines = false; this.pendingMentions = []; this.lock = undefined; this.selection = undefined;
+    this.socket = undefined; this.scannedCwd = undefined; this.ready = false; this.zeroBasedMentionLines = false; this.pendingMentions = []; this.lock = undefined; this.selection = undefined;
     this.workspaceLookup = undefined;
     for (const item of this.pending.values()) item.reject(error);
     if (wasReady) this.emit();

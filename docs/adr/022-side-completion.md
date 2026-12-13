@@ -66,10 +66,17 @@ BTW owns snapshot projection, retained-tail compaction compatibility, overlay UI
 and history. Its projection chooses the last main-agent turn's prompt for the
 bridge and preserves that complete prompt for matching the provider's capture.
 That choice requires session history, which this module does not receive. BTW
-therefore also asks for short cache retention on the bridge, so the provider
-projects the captured prompt rather than forwarding it verbatim. The tracker
-still selects only `openai-codex/gpt-6-luna`. Regen sends its own naming prompt
-to its configured model and keeps the default.
+records that prompt at each turn start on any model, since the model can change
+to the bridge before the overlay opens, and skips it only while no `claude-bridge`
+provider is registered. BTW also chooses cache retention and the session id. The
+bridge gets short retention, so the provider projects the captured prompt rather
+than forwarding it verbatim, and a new session id for each question.
+`openai-codex-responses` models, and `openai-responses` models with no cache-write
+price, get short retention and one session id for the overlay, which BTW releases
+with `cleanupSessionResources` on close. Every other model gets no retention and
+a new session id for each question. The tracker still selects only
+`openai-codex/gpt-6-luna`. Regen sends its own naming prompt to its configured
+model and keeps the default.
 
 ## Relationship to independent extensions
 

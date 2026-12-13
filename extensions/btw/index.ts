@@ -55,9 +55,14 @@ export default function btw(pi: ExtensionAPI) {
     lastTurnSystemPrompt = undefined;
   });
   pi.on("turn_start", (_event, ctx) => {
-    lastTurnSystemPrompt = ctx.getSystemPrompt();
+    // Any provider's turn can precede a switch to the bridge, so the gate is the
+    // bridge being selectable at all, not the model of this turn.
+    lastTurnSystemPrompt = ctx.modelRegistry.getProvider("claude-bridge")
+      ? ctx.getSystemPrompt()
+      : undefined;
   });
   pi.on("session_shutdown", () => {
+    lastTurnSystemPrompt = undefined;
     for (const close of open) close();
   });
   const handler = async (args: string, ctx: ExtensionCommandContext) => {

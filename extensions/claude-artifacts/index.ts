@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { whileAwaitingUser } from '../prompt-wait.ts';
 import { terminalLabel, terminalText } from '../terminal-text.ts';
 import { resolveToolPath } from '../tool-path.ts';
 import { listArtifacts, publishPage, readArtifact, type ApprovalPage } from './runner.ts';
@@ -70,7 +71,7 @@ export default function claudeArtifacts(pi: ExtensionAPI) {
 async function approve(ctx: ExtensionContext, signal: AbortSignal, title: string, staged: ApprovalPage, details: string[]) {
   if (!ctx.hasUI) throw new Error('Publishing to claude.ai needs the user\'s approval in the Pi UI, and this session has none.');
   const message = [`File: ${terminalLabel(staged.source)}`, ...details.map(terminalLabel), `SHA-256: ${staged.sha256}`, `Size: ${staged.bytes} bytes`, '', staged.preview + (staged.clipped ? '\n…' : '')].join('\n');
-  const approved = await ctx.ui.confirm(title, terminalText(message), { signal });
+  const approved = await whileAwaitingUser(ctx.ui, () => ctx.ui.confirm(title, terminalText(message), { signal }));
   if (signal.aborted) throw new Error('The publish was cancelled before approval.');
   if (!approved) throw new Error('The user declined the publish.');
 }

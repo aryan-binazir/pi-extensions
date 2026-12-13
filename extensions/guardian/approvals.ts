@@ -4,6 +4,7 @@
 // (`autoReview.failureFallback`); Codex rejects to the agent.
 import { randomUUID } from 'node:crypto';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { whileAwaitingUser } from '../prompt-wait.ts';
 import type { GuardianConfig } from './config.ts';
 import type { GuardianAssessment } from './review/assessment.ts';
 import { ReviewDenials } from './review/circuit-breaker.ts';
@@ -80,6 +81,7 @@ export interface ApprovalContext {
   ui: {
     notify(message: string, type?: 'info' | 'warning' | 'error'): void;
     select: ExtensionContext['ui']['select'];
+    setWorkingVisible?: ExtensionContext['ui']['setWorkingVisible'];
   };
 }
 
@@ -245,7 +247,7 @@ export class Approvals {
     const actionJson = request.audit && formatActionPretty(request.action);
     const title = visible([request.justification ?? 'Allow this action?', request.summary,
       ...(actionJson ? [`Complete action (${Buffer.byteLength(actionJson)} bytes):`, actionJson, request.summary] : []), request.reason].filter(Boolean).join('\n'));
-    const choice = await ctx.ui.select(title, options, { signal });
+    const choice = await whileAwaitingUser(ctx.ui, () => ctx.ui.select(title, options, { signal }));
     if (cancelled()) {
       record({ decider: 'user', verdict: 'aborted', rationale: APPROVAL_CANCELLED });
       return { type: 'aborted', message: APPROVAL_CANCELLED };

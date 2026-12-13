@@ -11,7 +11,7 @@ import { fauxAssistantMessage, type TranscriptContext } from '@earendil-works/pi
 import nvimIde from './index.ts';
 import { fakeIde, token, until } from './test-support.ts';
 
-for (const composition of ['isolated', 'package'] as const) test(`real Pi ${composition} requests persist only submitted editor snapshots`, async () => {
+for (const composition of ['isolated', 'package'] as const) test(`real Pi ${composition} requests carry submitted editor context once, outside the system prompt`, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-editor-snapshot-'));
   const previous = process.env.CLAUDE_CONFIG_DIR;
   let initialized = false;
@@ -27,7 +27,7 @@ for (const composition of ['isolated', 'package'] as const) test(`real Pi ${comp
     const response = (context: TranscriptContext) => { requests.push(JSON.stringify(context.messages)); return fauxAssistantMessage('Acknowledged'); };
     await withPi({ cwd, extensions: composition === 'isolated' ? [nvimIde] : undefined,
       settings: { compaction: { enabled: false }, retry: { enabled: false }, ...(composition === 'package' ? { packages: [join(import.meta.dirname, '../..')] } : {}) },
-      responses: [response, response],
+      responses: [response, response, response],
       configure: (_services, provider) => { process.env.CLAUDE_CONFIG_DIR = cwd; return { model: provider.getModel() }; },
     }, async ({ session }) => {
       const manager = session.sessionManager;
@@ -48,6 +48,12 @@ for (const composition of ['isolated', 'package'] as const) test(`real Pi ${comp
         assert.ok(requests[0].includes('implement (default): '));
       }
       assert.ok(!requests[0].includes('NEVER_SUBMITTED'));
+      const prompt = session.systemPrompt;
+      assert.ok(!prompt.includes('editor_context'));
+      await session.prompt('Same selection, next turn');
+      assert.equal(session.systemPrompt, prompt, 'editor context leaves the system prompt untouched');
+      assert.equal(requests[1].split('INCLUDED_IN_REQUEST').length, 2, 'an unchanged selection is carried once, not re-sent');
+      assert.ok(requests[1].startsWith(requests[0].slice(0, -1)), 'the earlier request is an exact prefix of the next one');
       await select('AFTER_REQUEST_UNSUBMITTED');
       const persisted = JSON.stringify(SessionManager.open(manager.getSessionFile()!).getBranch());
       assert.ok(persisted.includes('INCLUDED_IN_REQUEST'));
@@ -55,7 +61,7 @@ for (const composition of ['isolated', 'package'] as const) test(`real Pi ${comp
       assert.ok(!persisted.includes('AFTER_REQUEST_UNSUBMITTED'));
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
       await session.prompt('Continue without an editor');
-      assert.equal(requests.length, 2);
+      assert.equal(requests.length, 3);
       assert.ok(!session.systemPrompt.includes('INCLUDED_IN_REQUEST'));
       assert.ok(!session.systemPrompt.includes('<editor_context>'));
     });

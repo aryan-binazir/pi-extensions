@@ -428,3 +428,31 @@ exit 0
   assert.ok(executed.split('\n').includes('--proc'), 'stdout does not classify a proc mount failure');
   assert.throws(() => process.kill(probePid!, 0), /ESRCH/, 'the fixture probe was reaped');
 });
+
+test('a probe that found a sandbox is kept for the process; one that found none is looked for again', async t => {
+  const registry = globalThis as unknown as Record<symbol, Map<string, Promise<unknown>> | undefined>;
+  const probes = registry[Symbol.for('pi-interactive:guardian.sandbox-probes.v1')] ??= new Map();
+  const previous = process.cwd(), platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  t.after(() => { process.chdir(previous); Object.defineProperty(process, 'platform', platform); });
+  assert.equal(probes.has(previous), sandbox !== undefined);
+
+  const kept = tempDir(t);
+  probes.set(kept, Promise.resolve({ launcher: { program: '/synthetic/bwrap', source: 'system' } }));
+  t.after(() => probes.delete(kept));
+  process.chdir(kept);
+  assert.equal((await detectPlatformSandbox()).sandbox?.summary, 'bubblewrap /synthetic/bwrap', 'a stored probe is used without probing again');
+
+  const unsupported = tempDir(t);
+  process.chdir(unsupported);
+  Object.defineProperty(process, 'platform', { ...platform, value: 'freebsd' });
+  assert.deepEqual(await detectPlatformSandbox(), {});
+  assert.equal(probes.has(unsupported), false);
+
+  const failing = tempDir(t);
+  process.chdir(failing);
+  let failed: unknown;
+  Object.defineProperty(process, 'platform', { configurable: true, get() { throw new Error('synthetic probe failure'); } });
+  try { await detectPlatformSandbox(); } catch (error) { failed = error; } finally { Object.defineProperty(process, 'platform', platform); }
+  assert.match(String(failed), /synthetic probe failure/);
+  assert.equal(probes.has(failing), false, 'a failed probe is looked for again too');
+});

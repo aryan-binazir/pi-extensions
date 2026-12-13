@@ -2,6 +2,7 @@
 // (https://github.com/openai/codex, Apache-2.0) at ce0323f2f2d3b25e82806cd555237da3db4e1897. See docs/licenses/README.md.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
+import { cleanupSessionResources } from '@earendil-works/pi-ai';
 import { createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { appendAllowPrefixRule } from './amend.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry, type ApprovalContext, Approvals, manualApprovalMessage } from './approvals.ts';
@@ -17,7 +18,7 @@ import { runClaudeCliReview } from './review/claude-cli.ts';
 import { resolveReviewer } from './review/model.ts';
 import { MAX_REVIEW_ATTEMPTS, REVIEW_TIMEOUT_MS, type ReviewOutcome, runWithRetry } from './review/outcome.ts';
 import { buildReviewerPrompt, runReadOnlyCommand, runReviewerTurn } from './review/reviewer.ts';
-import { detectPlatformSandbox } from './sandbox.ts';
+import { detectPlatformSandbox, type PlatformSandbox } from './sandbox.ts';
 import { workspaceWriteRoots } from './seatbelt.ts';
 import { loadShell, type Shell } from './shell.ts';
 
@@ -28,15 +29,19 @@ const REVIEW_STATUS_KEY = 'guardian-review';
  * otherwise Pi would run them unguarded.
  */
 export function registerFailClosed(pi: Pick<ExtensionAPI, 'registerTool' | 'on' | 'getAllTools'>, error: unknown, cwd = process.cwd()): void {
-  const message = `Guardian could not start, so commands, file changes and review-required connector calls are blocked: ${error instanceof Error ? error.message : String(error)}. Fix it and run /reload.`;
+  const message = failClosedMessage(error);
   const refuse = async (): Promise<never> => { throw new Error(message); };
   for (const tool of [createBashToolDefinition(cwd), createWriteToolDefinition(cwd), createEditToolDefinition(cwd)]) {
     pi.registerTool({ ...tool, execute: refuse } as unknown as ToolDefinition);
   }
-  pi.on('tool_call', createConnectorGate({ config: () => FAIL_CLOSED_CONFIG, tools: () => pi.getAllTools(),
-    approvals: { clearDenied: () => {}, request: async () => ({ type: 'rejected', message }) } }));
+  pi.on('tool_call', failClosedGate(pi, message));
   pi.on('session_start', (_event, ctx) => { if (ctx.hasUI) ctx.ui.notify(message, 'error'); });
 }
+
+const failClosedMessage = (error: unknown) =>
+  `Guardian could not start, so commands, file changes and review-required connector calls are blocked: ${error instanceof Error ? error.message : String(error)}. Fix it and run /reload.`;
+const failClosedGate = (pi: Pick<ExtensionAPI, 'getAllTools'>, message: string) => createConnectorGate({ config: () => FAIL_CLOSED_CONFIG, tools: () => pi.getAllTools(),
+  approvals: { clearDenied: () => {}, request: async () => ({ type: 'rejected', message }) } });
 
 /**
  * The sandbox and approval policy the agent is told about, as they actually behave. Without a platform sandbox,
@@ -51,15 +56,24 @@ export function instructedPermissions(settings: GuardianConfig, sandboxAvailable
 }
 
 export default async function guardian(pi: ExtensionAPI): Promise<void> {
-  let detection: Awaited<ReturnType<typeof detectPlatformSandbox>>, loaded: LoadedPolicies;
-  try {
-    [detection, loaded] = await Promise.all([detectPlatformSandbox(), loadPolicies([userRulesDir()])]);
-  } catch (error) {
-    return registerFailClosed(pi, error);
-  }
-  const { sandbox, warning: sandboxWarning } = detection;
-  const sandboxAvailable = sandbox !== undefined;
-  let policies = loaded;
+  // Pi awaits each extension's factory in turn, so the bubblewrap probe runs beside the rest of startup instead.
+  const detecting = Promise.resolve().then(detectPlatformSandbox);
+  detecting.catch(() => {});
+  let sandbox: PlatformSandbox | undefined, sandboxWarning: string | undefined, sandboxAvailable = false;
+  let policies: LoadedPolicies;
+  /** Set when the sandbox probe or the rules failed: every tool, connector review and command then refuses. */
+  let failure: string | undefined;
+  let starting: Promise<void> | undefined;
+  /** Settles once the sandbox and the rules are known, or `failure` is set. Nothing decides or runs a tool call before it. */
+  const started = () => starting ??= Promise.all([detecting, loadPolicies([userRulesDir()])]).then(([detection, loaded]) => {
+    ({ sandbox, warning: sandboxWarning } = detection);
+    sandboxAvailable = sandbox !== undefined;
+    policies = loaded;
+  }, error => { failure = failClosedMessage(error); });
+  const ready = async () => {
+    await started();
+    if (failure) throw new Error(failure);
+  };
   /** The bash grammar costs about 30 MB, so it loads at the first bash call; a process that never runs bash never pays. */
   let shell: Shell | undefined;
   const requireShell = async (): Promise<Shell> => {
@@ -81,6 +95,13 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   let reportedError: string | undefined;
   /** Set by `/guardian on|off|toggle`. Pi builds a new Guardian for each session, so it never outlives this one. */
   let sessionEnabled: boolean | undefined;
+  /** The id reviews pass to the provider, which pools a connection and the last request body under it. */
+  let reviewerSessionId: string | undefined;
+  const releaseReviewerSession = () => {
+    if (!reviewerSessionId) return;
+    try { cleanupSessionResources(reviewerSessionId); } catch { /* Another provider's cleanup failed; this session still ends. */ }
+    reviewerSessionId = undefined;
+  };
 
   const configStamp = (path: string) => {
     try { const info = statSync(path); return `${info.ino}:${info.mtimeMs}:${info.size}`; } catch { return 'missing'; }
@@ -105,10 +126,13 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   const publishStatus = () => {
     if (!publishing) return;
     const path = guardianConfigPath(), stamp = configStamp(path);
-    if (footerRead?.stamp !== stamp) {
+    // What enforcement already read is shown as is. The reverse never happens: a footer read must not become what Guardian enforces.
+    if (cached?.stamp === stamp) footerRead = undefined;
+    else if (footerRead?.stamp !== stamp) {
       try { footerRead = { stamp, config: loadGuardianConfig(path) }; } catch { footerRead = { stamp }; }
     }
-    const text = sessionEnabled === false ? 'Auto: off' : footerRead.config ? guardianStatusText(withSession(footerRead.config), sandboxAvailable) : 'Auto: config error';
+    const shown = footerRead ? footerRead.config : cached?.error ? undefined : cached?.config;
+    const text = sessionEnabled === false ? 'Auto: off' : shown ? guardianStatusText(withSession(shown), sandboxAvailable) : 'Auto: config error';
     if (text === published) return;
     published = text;
     pi.events.emit(GUARDIAN_STATUS_EVENT, { text });
@@ -187,7 +211,11 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     },
   });
 
-  pi.on('tool_call', createConnectorGate({ config, approvals, tools: () => pi.getAllTools() }));
+  const connectorGate = createConnectorGate({ config, approvals, tools: () => pi.getAllTools() });
+  pi.on('tool_call', async (event, ctx) => {
+    await started();
+    return (failure ? failClosedGate(pi, failure) : connectorGate)(event, ctx);
+  });
 
   const shellSettings = () => {
     const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: string };
@@ -197,7 +225,8 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     };
   };
   const bash = createGuardianBashTool({
-    config, policy: () => policies.policy, shellSettings, sandbox, approvals,
+    config, policy: () => policies.policy, shellSettings, approvals,
+    get sandbox() { return sandbox; },
     get shell(): Shell {
       if (!shell) throw new Error('Guardian has not loaded its bash parser, so the command was not run');
       return shell;
@@ -209,17 +238,30 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
       await reloadPolicies();
     },
   }, process.cwd());
-  pi.registerTool({ ...bash, async execute(...args) { await requireShell(); return bash.execute(...args); } });
-  for (const tool of createGuardianFileTools({ config, sandbox, approvals }, process.cwd())) pi.registerTool(tool);
+  pi.registerTool({ ...bash, async execute(...args) { await ready(); await requireShell(); return bash.execute(...args); } });
+  for (const tool of createGuardianFileTools({ config, approvals, get sandbox() { return sandbox; } }, process.cwd())) {
+    pi.registerTool({ ...tool, async execute(...args) { await ready(); return tool.execute(...args); } });
+  }
 
   pi.on('session_start', async (_event, ctx) => {
+    releaseReviewerSession();
+    reviewerSessionId = `guardian-${ctx.sessionManager.getSessionId()}`;
+    // The first session's rules are the ones `started` loads; a later session on this Guardian reloads them.
+    const loadsRules = !starting;
     auditSession = ctx.sessionManager;
+    await started();
+    if (auditSession !== ctx.sessionManager) return;
+    if (failure) {
+      if (ctx.hasUI) ctx.ui.notify(failure, 'error');
+      return;
+    }
     watcher?.stop();
     publishing = ctx.hasUI; published = undefined;
     watcher = ctx.hasUI ? watchConfig(guardianConfigPath(), publishStatus) : undefined;
+    config();
     publishStatus();
     approvals.clearDenied();
-    await reloadPolicies();
+    if (!loadsRules) await reloadPolicies();
     reportedError = undefined;
     reportProblems(ctx);
     if (sandboxWarning && ctx.hasUI && config().enabled) ctx.ui.notify(config().sandbox.mode === 'host'
@@ -236,6 +278,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     if (ctx.hasUI) ctx.ui.setStatus(REVIEW_STATUS_KEY, undefined);
     auditSession = undefined;
     clearSessionTranscriptWindow();
+    releaseReviewerSession();
     approvals.clearDenied();
     approvals.clearTurn(String(turn));
     turn++;
@@ -250,7 +293,9 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
   pi.on('agent_end', () => { approvals.clearTurn(String(turn)); });
   pi.on('model_select', () => { refreshStatus(); });
 
-  pi.on('before_agent_start', (event, ctx) => {
+  pi.on('before_agent_start', async (event, ctx) => {
+    await started();
+    if (failure) return;
     contextFiles = event.systemPromptOptions.contextFiles;
     reportProblems(ctx);
     refreshStatus();
@@ -270,6 +315,8 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     description: 'Turn Guardian on or off for this session, show its settings or approval history, approve the last denied action, or reload rules',
     getArgumentCompletions: prefix => ['on', 'off', 'toggle', 'status', 'audit', 'approve', 'reload'].filter(name => name.startsWith(prefix)).map(value => ({ value, label: value })),
     async handler(args, ctx) {
+      await started();
+      if (failure) return ctx.ui.notify(failure, 'error');
       const action = args.trim() || 'toggle';
       if (action === 'on' || action === 'off' || action === 'toggle') {
         sessionEnabled = action === 'toggle' ? !config().enabled : action === 'on';

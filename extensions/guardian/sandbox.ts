@@ -185,27 +185,55 @@ export function bubblewrapSandbox(detected: BwrapLauncher): PlatformSandbox {
   };
 }
 
-async function detect(cwd: string, writableRoots: readonly WritableRoot[]): Promise<SandboxDetection> {
-  if (process.platform === 'darwin') return existsSync(MACOS_PATH_TO_SEATBELT_EXECUTABLE) ? { sandbox: seatbeltSandbox } : {};
+/** What the probe found, as plain data: it outlives the module instance that ran it, so it holds no code. */
+interface SandboxProbe {
+  seatbelt?: true;
+  launcher?: BwrapLauncher;
+  warning?: string;
+}
+
+async function probe(cwd: string, writableRoots: readonly WritableRoot[]): Promise<SandboxProbe> {
+  if (process.platform === 'darwin') return existsSync(MACOS_PATH_TO_SEATBELT_EXECUTABLE) ? { seatbelt: true } : {};
   if (process.platform !== 'linux') return {};
   if (isWsl1()) return { warning: WSL1_BWRAP_WARNING };
   if (!seccompSupported()) return { warning: `Guardian has no seccomp filter for ${process.arch}, so nothing is sandboxed and every command needs approval.` };
   const launcher = await findBwrapLauncher(cwd, writableRoots);
   if (!launcher) return { warning: NO_BWRAP_WARNING };
   if (!(await bwrapHasUserNamespaceAccess(launcher.program))) return { warning: USER_NAMESPACE_WARNING };
-  return { sandbox: bubblewrapSandbox(launcher), ...(launcher.source === 'codex' ? { warning: MISSING_BWRAP_WARNING } : {}) };
+  return { launcher, ...(launcher.source === 'codex' ? { warning: MISSING_BWRAP_WARNING } : {}) };
 }
 
+function detectionFrom({ seatbelt, launcher, warning }: SandboxProbe): SandboxDetection {
+  const sandbox = seatbelt ? seatbeltSandbox : launcher && bubblewrapSandbox(launcher);
+  return { ...(sandbox ? { sandbox } : {}), ...(warning ? { warning } : {}) };
+}
+
+const PROBES = Symbol.for('pi-interactive:guardian.sandbox-probes.v1');
 const detections = new Map<string, Promise<SandboxDetection>>();
 
-/** The sandbox for this platform, detected once per cwd; the footer and Guardian share the answer. */
+/**
+ * The sandbox for this platform, detected once per cwd; the footer and Guardian share the answer. A probe that
+ * found a sandbox is kept for the process, so `/reload` does not spawn bubblewrap again; one that found none, or
+ * failed, is dropped, so `/reload` looks again after you fix it.
+ */
 export function detectPlatformSandbox(): Promise<SandboxDetection> {
   const cwd = process.cwd();
-  const writableRoots = workspaceWriteRoots({ mode: 'workspace-write', networkAccess: false }, cwd, process.env);
   let detection = detections.get(cwd);
   if (!detection) {
-    detection = detect(cwd, writableRoots);
+    detection = sharedProbe(cwd).then(detectionFrom);
     detections.set(cwd, detection);
   }
   return detection;
+}
+
+function sharedProbe(cwd: string): Promise<SandboxProbe> {
+  const registry = globalThis as unknown as Record<symbol, Map<string, Promise<SandboxProbe>> | undefined>;
+  const probes = registry[PROBES] ??= new Map<string, Promise<SandboxProbe>>();
+  const known = probes.get(cwd);
+  if (known) return known;
+  const probed = probe(cwd, workspaceWriteRoots({ mode: 'workspace-write', networkAccess: false }, cwd, process.env));
+  probes.set(cwd, probed);
+  const forget = () => { if (probes.get(cwd) === probed) probes.delete(cwd); };
+  probed.then(found => { if (!found.seatbelt && !found.launcher) forget(); }, forget);
+  return probed;
 }

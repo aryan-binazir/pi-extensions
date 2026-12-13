@@ -75,13 +75,13 @@ const textOf = (content: Content) => typeof content === 'string' ? content
 
 const NON_WHITESPACE = /\S/;
 
-/** The length of `textOf(content)` without building it, or undefined when that text is blank. */
+/** A lower bound on the length of `textOf(content)`, exact for string parts, without building it; undefined when that text is blank. */
 function contentLength(content: Content): number | undefined {
   if (typeof content === 'string') return NON_WHITESPACE.test(content) ? content.length : undefined;
   let length = -1, blank = true;
   for (const part of content ?? []) {
     if (part.type !== 'text' || !part.text) continue;
-    length += part.text.length + 1;
+    length += (typeof part.text === 'string' ? part.text.length : 0) + 1;
     blank &&= !NON_WHITESPACE.test(part.text);
   }
   return blank ? undefined : length;

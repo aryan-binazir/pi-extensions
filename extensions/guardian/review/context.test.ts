@@ -495,6 +495,15 @@ test('multi-block text is joined only for entries a review can retain', () => {
   assert.equal(transcript[201].minBytes, '$ ls\n'.length + 3_000);
 });
 
+test('a malformed block whose text is not a string is still retained when it fits', () => {
+  const result = (content: unknown) => message({ role: 'toolResult', toolCallId: 'm', toolName: 'bash', content, isError: false });
+  const branch = [user('go'), result([{ type: 'text', text: { length: 1e6 } }]), ...Array.from({ length: 10 }, () => result(blocks('z'.repeat(3_600))))];
+  const { transcript } = collectReviewEvidence(branch as never);
+  const { items } = prepareTranscript(transcript);
+  assert.equal(items.length, 12);
+  assert.equal(JSON.parse(items[1]).text, '[object Object]');
+});
+
 test('a delegated task brief in blocks is joined, and a blank one is omitted', () => {
   const { transcript } = collectReviewEvidence([user(blocks('Deploy', 'to staging')), user(blocks(' ', '\n')), user('  ')] as never, { delegated: true });
   assert.deepEqual(transcript.map(({ kind, label, text }) => [kind, label, text]), [['assistant', 'delegated task from the parent agent', 'Deploy\nto staging']]);

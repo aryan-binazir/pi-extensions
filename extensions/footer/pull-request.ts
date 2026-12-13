@@ -8,7 +8,8 @@ export interface PullRequest { number: number; url: string; state: 'OPEN' | 'CLO
 export interface PullRequests {
   /** Selects a target and schedules a lookup when its cache is stale. */
   get(cwd: string, branch: string | null): PullRequest | undefined;
-  refresh(changed?: boolean): void;
+  /** `true` looks again whatever the answer's age, `false` once it has aged out, and `'unsure'` only ages a no-PR, merged or closed answer after a minute instead of ten. */
+  refresh(changed?: boolean | 'unsure'): void;
   dispose(quit?: boolean): void;
 }
 
@@ -35,6 +36,7 @@ const parse = (result: ExecResult, branch: string): PullRequest | undefined => {
   return { number: pr.number as number, url, state: pr.state as PullRequest['state'], isDraft: pr.isDraft };
 };
 
+/** Whether a simple command can change the branch or its PR. A gh pr subcommand given by expansion counts. */
 export function changesPullRequest(command: string): boolean {
   return invocations(command).some(invocation => {
     let name = basename(invocation.name), args = invocation.args;
@@ -45,18 +47,31 @@ export function changesPullRequest(command: string): boolean {
     }
     if (name !== 'git' && name !== 'gh') return false;
     let i = 0;
-    while (args[i]?.startsWith('-')) {
-      const flag = args[i++];
-      if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
-      if (flag === '--') break;
-    }
-    return name === 'gh' ? args[i] === 'pr' : ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(args[i]);
+    const word = () => {
+      while (args[i]?.startsWith('-')) {
+        const flag = args[i++];
+        if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
+        if (flag === '--') break;
+      }
+      return args[i++] ?? '';
+    };
+    if (name === 'git') return ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
+    if (word() !== 'pr') return false;
+    const sub = word();
+    return /[$`]/.test(sub) || ['create', 'new', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout', 'co'].includes(sub);
   });
 }
+/** Text that names gh pr or git push where changesPullRequest cannot read it, as in `url="$(gh pr create)"` or `bash -c`. */
+export const mentionsPullRequest = (command: string) => /\bgh\b[^\n]*\bpr\b|\bgit\b[^\n]*\bpush\b/.test(command);
 
 interface CachedRequest {
   pr?: PullRequest;
   completed?: number;
+  /**
+   * The last lookup found no PR or a merged or closed one, no command had asked for it, and none has
+   * mentioned a PR since. That rarely changes from outside the session.
+   */
+  settled?: boolean;
   unavailable?: boolean;
   pending?: Promise<void>;
   dirty?: boolean;
@@ -67,7 +82,7 @@ interface RequestCache { entries: Map<string, CachedRequest>; lastKey?: string; 
 const cacheKey = Symbol.for('pi-interactive:footer.pull-requests.v1');
 const unavailable = (message: string) => /ENOENT|command not found|not found in PATH|none of the git remotes|no git remotes found|known GitHub host|not a git repository|not a GitHub (?:host|repository)/i.test(message);
 const offline = () => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? '');
-const stale = (entry: CachedRequest) => entry.completed === undefined || Date.now() - entry.completed >= 60000;
+const stale = (entry: CachedRequest) => entry.completed === undefined || Date.now() - entry.completed >= (entry.settled ? 600000 : 60000);
 
 export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): PullRequests {
   const registry = globalThis as unknown as Record<symbol, RequestCache | undefined>;
@@ -91,6 +106,7 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     if (disposed || !target || offline()) return;
     const { cwd, branch, entry } = target;
     if (entry.pending) return;
+    const forced = entry.dirty;
     entry.dirty = false;
     const signal = (entry.controller = new AbortController()).signal;
     const previous = entry.pr;
@@ -98,9 +114,11 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     entry.pending = Promise.resolve().then(() => exec('gh', args, { cwd, signal, timeout: 10000 }))
       .then(result => {
         entry.unavailable = !result.killed && ((result.code !== 0 && !result.stderr.trim()) || unavailable(result.stderr));
-        if (!result.killed && (result.code === 0 || entry.unavailable || /no pull requests found/i.test(result.stderr))) entry.pr = parse(result, branch);
+        const answered = !result.killed && (result.code === 0 || entry.unavailable || /no pull requests found/i.test(result.stderr));
+        if (answered) entry.pr = parse(result, branch);
+        entry.settled = answered && !forced && !entry.unavailable && entry.pr?.state !== 'OPEN';
       })
-      .catch(error => { entry.unavailable = unavailable(String(error)); })
+      .catch(error => { entry.unavailable = unavailable(String(error)); entry.settled = false; })
       .then(() => {
         entry.completed = Date.now(); entry.pending = undefined; entry.controller = undefined;
         for (const listener of entry.listeners) listener(!same(previous, entry.pr));
@@ -141,6 +159,7 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     },
     refresh(changed = true) {
       if (disposed || offline()) return;
+      if (changed === 'unsure') { if (target) target.entry.settled = false; return; }
       if (!target) { cache.changed ||= changed; return; }
       const entry = target.entry;
       if (changed) { entry.unavailable = false; entry.dirty = true; schedule(); }

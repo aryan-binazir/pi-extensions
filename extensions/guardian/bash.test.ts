@@ -11,7 +11,7 @@ import { appendAllowPrefixRule } from './amend.ts';
 import { type BashRuntime, createGuardianBashTool } from './bash.ts';
 import { DEFAULT_GUARDIAN_CONFIG, type GuardianConfig } from './config.ts';
 import { Policy, PolicyParser } from './rules.ts';
-import { isLikelySandboxDenied, type PlatformSandbox } from './sandbox.ts';
+import { bubblewrapSandbox, isLikelySandboxDenied, type PlatformSandbox } from './sandbox.ts';
 import { loadShell } from './shell.ts';
 import { detectSandbox, isolatedConfig, isolateRegistryTmpdir, WORKSPACE_CONFIG } from './test-support.ts';
 
@@ -156,6 +156,34 @@ test('unless-trusted retries a sandbox denial outside the sandbox after approval
   await run({ command: `echo retried > ${target}` });
   assert.equal(readFileSync(target, 'utf8'), 'retried\n');
   assert.equal(requests.length, 1, 'as in Codex, a command you approved is retried without asking again');
+});
+
+test('unless-trusted never retries on the host when the sandbox itself failed to start', async t => {
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), 'guardian-bash-launcher-')));
+  const launcher = join(bin, 'bwrap');
+  writeFileSync(launcher, `#!/bin/sh
+if [ "$1" = "--help" ]; then printf '%s\\n' --as-pid-1 --perms; exit 0; fi
+for arg do
+  if [ "$arg" = "--seccomp" ]; then
+    echo "bwrap: Can't mount proc on /newroot/proc: Operation not permitted" >&2
+    if [ -e '${bin}/signal' ]; then kill -SYS $$; fi
+    exit 1
+  fi
+done
+exit 0
+`);
+  chmodSync(launcher, 0o755);
+  const previousPath = process.env.PATH;
+  process.env.PATH = bin;
+  t.after(() => { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; rmSync(bin, { recursive: true, force: true }); });
+  for (const failure of [/the sandbox failed before the command started, so nothing ran: bwrap: Can't mount proc.*Operation not permitted/, /the sandbox was killed by SIGSYS/]) {
+    const { cwd, run, requests } = setup(t, { config: { approvalPolicy: 'unless-trusted' }, decisions: [{ type: 'approved' }, { type: 'approved' }],
+      sandbox: bubblewrapSandbox({ program: launcher, source: 'system' }), shellSettings: { shellPath: '/bin/bash' } });
+    await assert.rejects(run({ command: 'echo ran > marker' }), failure);
+    assert.equal(existsSync(join(cwd, 'marker')), false, 'the approved command did not run on the host');
+    assert.equal(requests.length, 1);
+    writeFileSync(join(bin, 'signal'), '');
+  }
 });
 
 test('on-request returns sandbox denials to the agent without retrying', sandboxed, async t => {

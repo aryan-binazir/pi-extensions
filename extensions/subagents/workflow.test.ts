@@ -8,13 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { admissionFixture, runFixtureWorkflow as runWorkflow, workflowFixture } from './test-support.ts';
 
-async function fakeWorkflowNode(cwd: string, options: {version?: string; beforeCompile?: string} = {}) {
+async function fakeWorkflowNode(cwd: string, options: {version?: string; beforeCompile?: string; worker?: string} = {}) {
  const candidate = join(cwd, 'node');
  await writeFile(candidate, `#!/bin/sh
 if [ "$1" = '-p' ]; then
  printf '%s' '${JSON.stringify({execPath: candidate, version: options.version ?? process.versions.node})}'
 elif [ "$2" = '--input-type=module' ]; then
  printf permissions-ok
+elif [ "$2" = '--max-old-space-size=64' ] && [ -n '${options.worker ?? ''}' ]; then
+ ${options.worker ?? ':'}
 else
  if [ "$1" = '-e' ]; then ${options.beforeCompile ?? ':'}; fi
  exec '${process.execPath}' "$@"
@@ -347,3 +349,48 @@ test('workflow abort rejects journal budget waiters before another child operati
     assert.equal(calls, 32);
   } finally { clearTimeout(timer); }
 }));
+
+test('a function or symbol workflow result is null and unserializable results still fail', async () => bounded(async base => {
+  const options = {...base, spawn: async () => { throw new Error('must not spawn'); }};
+  assert.equal(await runWorkflow({...options, source: 'return () => 1;'}), null);
+  assert.equal(await runWorkflow({...options, source: 'return Symbol("x");'}), null);
+  assert.equal(await runWorkflow({...options, source: 'return ({toJSON() {}});'}), null);
+  assert.equal(await runWorkflow({...options, source: 'return undefined;'}), null);
+  assert.deepEqual(await runWorkflow({...options, source: 'return [() => 1, 2];'}), [null, 2]);
+  await assert.rejects(runWorkflow({...options, source: 'return 1n;'}), /serialize a BigInt/);
+  await assert.rejects(runWorkflow({...options, source: 'const a: any = {}; a.a = a; return a;'}), /circular structure/);
+}));
+
+test('a worker holding typed-array memory past the cap is killed with a clear error and no watch timer outlives a run', {skip: process.platform !== 'linux', timeout: 60000}, async () => bounded(async base => {
+  const options = {...base, spawn: async () => { throw new Error('must not spawn'); }};
+  const {setInterval: realSet, clearInterval: realClear} = globalThis;
+  const watching = new Set<unknown>();
+  let watched = 0;
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => { const timer = realSet(...args); watching.add(timer); watched++; return timer; }) as typeof setInterval;
+  globalThis.clearInterval = (timer => { watching.delete(timer); realClear(timer); }) as typeof clearInterval;
+  try {
+    await assert.rejects(runWorkflow({...options,
+      source: 'const keep: any[] = []; for (let i = 0; i < 64; i++) { keep.push(new Uint8Array(8 * 1024 * 1024).fill(1)); await api.readFile("missing").catch(() => {}); } return keep.length;'}),
+    {message: 'Workflow worker exceeded its 256 MiB memory limit'});
+    assert.equal(await runWorkflow({...options, source: 'return 1;'}), 1);
+    await assert.rejects(runWorkflow({...options, source: 'throw new Error("boom");'}), {message: 'boom'});
+    await assert.rejects(runWorkflow({...options, source: 'await new Promise(() => {});', signal: AbortSignal.timeout(1500)}), /aborted/);
+    assert.equal(watched, 4);
+    assert.equal(watching.size, 0);
+  } finally { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; }
+}));
+
+test('a worker killed by a signal or out of heap reports one clear line', {skip: process.platform === 'win32'}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'workflow-exit-'));
+  const previousPath = process.env.PATH;
+  const base = {source: 'return 1;', cwd, journalDirectory: join(cwd, 'journal'), policyIdentity: 'exit', approve: async () => true, spawn: async () => { throw new Error('must not spawn'); }};
+  try {
+    process.env.PATH = cwd;
+    await fakeWorkflowNode(cwd, {worker: '/bin/sleep 0.3; kill -KILL $$'});
+    await assert.rejects(runWorkflow(base), {message: 'Workflow worker exited SIGKILL'});
+    await fakeWorkflowNode(cwd, {worker: 'echo "usage error" >&2; /bin/sleep 0.3; exit 9'});
+    await assert.rejects(runWorkflow(base), {message: 'Workflow worker exited 9: usage error\n'});
+    await fakeWorkflowNode(cwd, {worker: 'echo "<--- Last few GCs --->\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory" >&2; /bin/sleep 0.3; kill -KILL $$'});
+    await assert.rejects(runWorkflow(base), {message: 'Workflow worker exceeded its 64 MiB JavaScript heap limit'});
+  } finally { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; await rm(cwd, {recursive: true, force: true}); }
+});

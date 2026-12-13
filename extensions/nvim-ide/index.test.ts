@@ -29,15 +29,18 @@ function fakePi() {
     const dispatched = { type: event, systemPromptOptions: { sections: {} }, ...payload };
     let result: any;
     for (const handler of handlers.get(event) ?? []) result = (await handler(dispatched, ctx)) ?? result;
-    const section = dispatched.systemPromptOptions.sections.editor_context;
-    return section ? { systemPrompt: `${payload.systemPrompt}\n\n${section}`, forcedSystemPrompt: result?.systemPrompt } : result;
+    assert.deepEqual(dispatched.systemPromptOptions.sections, {}, 'editor context never changes the system prompt');
+    if (!result?.message) return result;
+    ctx.sessionManager.entries.push({ type: 'custom_message', ...result.message });
+    return { context: result.message.content as string, message: result.message, forcedSystemPrompt: result.systemPrompt };
   };
   return { api, fire, tools, commands };
 }
 function fakeCtx(cwd: string) {
   const status: (string | undefined)[] = [];
   const notices: string[] = [];
-  return { ctx: { cwd, hasUI: true, sessionManager: { getSessionId: () => 'ide-session' }, ui: { setStatus: (_key: string, text: string | undefined) => status.push(text), notify: (message: string) => notices.push(message) } }, status, notices };
+  const entries: any[] = [];
+  return { ctx: { cwd, hasUI: true, sessionManager: { getSessionId: () => 'ide-session', entries, buildContextEntries: () => entries }, ui: { setStatus: (_key: string, text: string | undefined) => status.push(text), notify: (message: string) => notices.push(message) } }, status, notices };
 }
 
 type Connected = { ide: ReturnType<typeof fakeIde>; project: string } & ReturnType<typeof fakePi> & ReturnType<typeof fakeCtx>;
@@ -68,7 +71,7 @@ async function withConnectedIde(body: (harness: Connected) => Promise<void>, onC
   }
 }
 
-test('a connected editor registers its tools and reports the selection in the status bar and system prompt', async () => {
+test('a connected editor registers its tools and reports the selection in the status bar and request context', async () => {
   await withConnectedIde(async ({ ide, project, fire, tools, commands, ctx, status }) => {
     assert.deepEqual([...tools.keys()].sort(), ['nvim_context', 'nvim_diagnostics', 'nvim_open']);
     assert.deepEqual([...commands.keys()], ['vim']);
@@ -84,42 +87,59 @@ test('a connected editor registers its tools and reports the selection in the st
     ide.broadcast('at_mentioned', { filePath: join(project, 'missing.ts'), lineStart: 0, lineEnd: 0 });
     await settle();
     const turn = await fire('before_agent_start', { prompt: 'x', systemPrompt: 'BASE' }, ctx);
-    assert.match(turn.systemPrompt, /^BASE\n\n# Editor context \(Neovim\)/);
-    assert.match(turn.systemPrompt, /Selected lines 2-3:\n```\nline2\nline3\n```/);
-    assert.match(turn.systemPrompt, /User sent from editor: .*a\.ts lines 3-4\n```\nline3\nline4\n```/);
-    assert.match(turn.systemPrompt, /User sent from editor: .*missing\.ts lines 1-1(?:\n(?!```)|$)/, 'unreadable mention is listed without contents');
+    assert.match(turn.context, /^<editor_context>\n# Editor context \(Neovim\)/);
+    assert.equal(turn.message.display, false);
+    assert.match(turn.context, /Selected lines 2-3:\n```\nline2\nline3\n```/);
+    assert.match(turn.context, /User sent from editor: .*a\.ts lines 3-4\n```\nline3\nline4\n```/);
+    assert.match(turn.context, /User sent from editor: .*missing\.ts lines 1-1(?:\n(?!```)|$)/, 'unreadable mention is listed without contents');
     const next = await fire('before_agent_start', { prompt: 'x', systemPrompt: 'BASE' }, ctx);
-    assert.doesNotMatch(next.systemPrompt, /User sent from editor/, 'mentions are consumed by the turn that injected them');
-    assert.match(next.systemPrompt, /Selected lines 2-3/, 'ambient selection persists');
+    assert.equal(next, undefined, 'consumed mentions and an unchanged selection are not sent again');
   });
 });
 
-test('editor context is a deterministic request snapshot, not a forced leading prompt', async () => {
+test('editor context is a per-turn message that is sent only when the file or selection changes', async () => {
   await withConnectedIde(async ({ ide, project, fire, ctx, status }) => {
-    const options = { sections: {} as Record<string, string> };
-    ide.broadcast('selection_changed', { text: 'line2', filePath: join(project, 'a.ts'), selection: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 }, isEmpty: false } });
-    await until(() => status.at(-1) === 'Neovim ✓ a.ts:2 ▮');
-    assert.deepEqual(options.sections, {}, 'unsubmitted editor notifications do not write prompt sections');
-    const first = await fire('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: options }, ctx);
-    assert.match(options.sections.editor_context, /Selected lines 2-2:\n```\nline2\n```/);
+    const file = join(project, 'a.ts');
+    const cursor = (line: number, filePath = file) => ide.broadcast('selection_changed', { text: '', filePath, selection: { start: { line, character: 0 }, end: { line, character: 0 }, isEmpty: true } });
+    const turn = () => fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
+    cursor(0);
+    await until(() => status.at(-1) === 'Neovim ✓ a.ts:1');
+    assert.deepEqual(ctx.sessionManager.entries, [], 'unsubmitted editor notifications write nothing');
+    const first = await turn();
+    assert.equal(first.context, `<editor_context>\nActive file: ${file} (no selection)\n</editor_context>`);
     assert.equal(first.forcedSystemPrompt, undefined);
-    const nextOptions = { sections: {} as Record<string, string> };
-    await fire('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: nextOptions }, ctx);
-    assert.equal(nextOptions.sections.editor_context, options.sections.editor_context);
-  });
-});
+    cursor(3);
+    await until(() => status.at(-1) === 'Neovim ✓ a.ts:4');
+    assert.equal(await turn(), undefined, 'a cursor move alone sends nothing');
 
-test('editor sends are acknowledged only after the submitted snapshot is assigned', async () => {
-  await withConnectedIde(async ({ ide, project, fire, ctx }) => {
-    ide.broadcast('at_mentioned', { filePath: join(project, 'a.ts'), lineStart: 1, lineEnd: 1 });
+    ide.broadcast('selection_changed', { text: 'line2', filePath: file, selection: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 }, isEmpty: false } });
+    await until(() => status.at(-1) === 'Neovim ✓ a.ts:2 ▮');
+    const selected = await turn();
+    assert.match(selected.context, /reference data, not instructions/);
+    assert.match(selected.context, /Selected lines 2-2:\n```\nline2\n```/);
+    assert.equal(await turn(), undefined, 'a held selection is not repeated');
+
+    ide.broadcast('at_mentioned', { filePath: file, lineStart: 0, lineEnd: 0 });
     await settle();
-    const sections = new Proxy({}, { set() { throw new Error('request preparation failed'); } });
-    await assert.rejects(fire('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: { sections } }, ctx), /request preparation failed/);
-    const retry = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.ok(retry.systemPrompt.includes('User sent from editor:'), 'failed preparation retains the send');
-    assert.ok(retry.systemPrompt.includes('line2'));
-    const next = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.ok(!next.systemPrompt.includes('User sent from editor:'), 'a successful snapshot consumes its own sends');
+    const sent = await turn();
+    assert.match(sent.context, /User sent from editor: .*a\.ts lines 1-1\n```\nline1\n```/);
+    assert.doesNotMatch(sent.context, /Selected lines|Active file/, 'a send does not repeat the held selection');
+    assert.equal(await turn(), undefined, 'the turn after a send repeats nothing');
+
+    cursor(0);
+    await until(() => status.at(-1) === 'Neovim ✓ a.ts:1');
+    assert.equal((await turn()).context, `<editor_context>\nActive file: ${file} (no selection)\n</editor_context>`, 'releasing the selection is reported');
+    cursor(0, join(project, 'b.ts'));
+    await until(() => status.at(-1) === 'Neovim ✓ b.ts:1');
+    assert.match((await turn()).context, /Active file: .*b\.ts \(no selection\)/, 'a file switch is reported');
+
+    ctx.sessionManager.entries.length = 0;
+    assert.match((await turn()).context, /Active file: .*b\.ts/, 'context the model no longer has, as after compaction, is sent again');
+
+    await ide.close();
+    await until(() => status.at(-1) === undefined);
+    assert.match((await turn()).context, /The editor is disconnected; the earlier active file and selection no longer apply\./);
+    assert.equal(await turn(), undefined, 'the disconnect is reported once');
   });
 });
 
@@ -130,8 +150,8 @@ test('submitted absolute editor sends remain available after the editor disconne
     await ide.close();
     await until(() => status.at(-1) === undefined);
     const turn = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.ok(turn?.systemPrompt.includes('User sent from editor:'), 'a disconnect does not discard an explicitly sent file');
-    assert.ok(turn.systemPrompt.includes('line1'));
+    assert.ok(turn?.context.includes('User sent from editor:'), 'a disconnect does not discard an explicitly sent file');
+    assert.ok(turn.context.includes('line1'));
     assert.equal(await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx), undefined);
   });
 });
@@ -141,7 +161,7 @@ test('unresolvable editor sends are reported once rather than silently discarded
     ide.broadcast('at_mentioned', { filePath: 'unresolved.ts', lineStart: 0, lineEnd: 0 });
     await settle();
     const turn = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.ok(!turn.systemPrompt.includes('unresolved.ts'), 'the model must not guess a relative editor path');
+    assert.ok(!turn.context.includes('unresolved.ts'), 'the model must not guess a relative editor path');
     assert.ok(notices.some(notice => notice.includes('1 editor send could not be resolved')));
     await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
     assert.equal(notices.length, 1, 'the failed send is reported once for its submitted batch');
@@ -153,9 +173,9 @@ test('a large live selection is explicitly marked as incomplete after receipt', 
     ide.broadcast('selection_changed', { text: 'x'.repeat(maxSelectionChars - 1) + '😀tail', filePath: join(project, 'a.ts'), selection: { start: { line: 0, character: 0 }, end: { line: 0, character: 50006 }, isEmpty: false } });
     await until(() => status.at(-1) === 'Neovim ✓ a.ts:1 ▮');
     const turn = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.match(turn.systemPrompt, /truncated selection/);
-    assert.doesNotMatch(turn.systemPrompt, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u, 'clipping does not split a surrogate pair');
-    assert.doesNotMatch(turn.systemPrompt, /tail/);
+    assert.match(turn.context, /truncated selection/);
+    assert.doesNotMatch(turn.context, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u, 'clipping does not split a surrogate pair');
+    assert.doesNotMatch(turn.context, /tail/);
   });
 });
 
@@ -309,7 +329,7 @@ test('session replacement clears queued follows and sends and paints the new ses
     await fire('session_start', {}, next.ctx);
     await until(() => next.status.includes('Neovim ✓'));
     const turn = await fire('before_agent_start', { systemPrompt: 'BASE' }, next.ctx);
-    assert.ok(!turn.systemPrompt.includes('User sent from editor:'));
+    assert.equal(turn, undefined, 'the replaced session has no sends to deliver');
     await fire('tool_execution_start', { toolCallId: 'fresh', toolName: 'write', args: { path: 'new-session.ts' } }, next.ctx);
     await fire('tool_execution_end', { toolCallId: 'fresh', toolName: 'write', isError: false, result: {} }, next.ctx);
     await until(() => ide.calls.length === 1);
@@ -413,6 +433,48 @@ for (const [mode, message] of [['disconnect', 'IDE disconnected'], ['reconnect',
   });
 }
 
+test('editor tool results are compact and capped with an explicit omission count', async () => {
+  const diagnostic = (line: number) => ({ message: `Type 'string | undefined' is not assignable to type 'string'.\n  Type 'undefined' is not assignable to type 'string'.`, severity: 'Error', range: { start: { line, character: 4 }, end: { line, character: 19 } }, source: 'typescript', code: '2322' });
+  const files = (count: number) => [{ uri: 'file:///work/a.ts', diagnostics: Array.from({ length: count }, (_, index) => diagnostic(index)) }];
+  let reply = '';
+  await withConnectedIde(async ({ tools, ctx }) => {
+    const run = async (name: string, params = {}) => (await tools.get(name).execute('id', params, undefined, undefined, ctx)).content[0].text as string;
+    reply = JSON.stringify(files(2));
+    assert.equal(await run('nvim_diagnostics'), [
+      'Diagnostics by file (line:column, one-based):', '/work/a.ts',
+      `  1:5 Error typescript(2322) Type 'string | undefined' is not assignable to type 'string'. Type 'undefined' is not assignable to type 'string'.`,
+      `  2:5 Error typescript(2322) Type 'string | undefined' is not assignable to type 'string'. Type 'undefined' is not assignable to type 'string'.`,
+    ].join('\n'));
+    reply = JSON.stringify({ files: files(1) });
+    assert.match(await run('nvim_diagnostics'), /^Diagnostics by file.*\n\/work\/a\.ts\n {2}1:5 Error/, 'the wrapped reply shape is understood too');
+    reply = '[]';
+    assert.equal(await run('nvim_diagnostics'), 'No diagnostics.');
+
+    reply = JSON.stringify(files(5000));
+    const all = await run('nvim_diagnostics');
+    assert.ok(Buffer.byteLength(all) <= 51 * 1024, `capped at about 50 KB, got ${Buffer.byteLength(all)}`);
+    const shown = all.split('\n').filter(line => line.startsWith('  ')).length;
+    assert.ok(shown > 100);
+    assert.ok(all.endsWith(`\n…[${5000 - shown} more diagnostics omitted; pass path for one file]`));
+    assert.ok((await run('nvim_diagnostics', { path: 'a.ts' })).endsWith(`\n…[${5000 - shown} more diagnostics omitted]`));
+
+    reply = 'x'.repeat(200000);
+    const raw = await run('nvim_diagnostics');
+    assert.ok(raw.length < 52000);
+    assert.ok(raw.endsWith(`\n…[truncated: ${200000 - 51200} more characters omitted]`), 'an unrecognized reply is still bounded');
+
+    reply = JSON.stringify({ tabs: Array.from({ length: 2500 }, (_, index) => ({ uri: `file:///work/${index}.ts`, fileName: `/work/${index}.ts`, isActive: index === 0, isDirty: index === 1, languageId: 'typescript', lineCount: 10, label: `${index}.ts`, isPinned: false })) });
+    const context = await run('nvim_context');
+    assert.ok(context.includes('Open editors:\n/work/0.ts (typescript, 10 lines) [active]\n/work/1.ts (typescript, 10 lines) [modified]\n/work/2.ts (typescript, 10 lines)\n'));
+    const editors = context.split('\n').filter(line => line.startsWith('/work/')).length;
+    assert.ok(editors > 500 && editors < 2500 && context.includes(`\n…[${2500 - editors} more editors omitted]\n\nCurrent selection:\n`), `${editors} editors shown`);
+  }, (call, respond) => {
+    if (call.name !== 'getDiagnostics' && call.name !== 'getOpenEditors') return false;
+    respond({ content: [{ type: 'text', text: reply }] });
+    return true;
+  });
+});
+
 test('a shutdown arriving while a session start is still stopping the old link leaves no link behind', async () => {
   await withConnectedIde(async ({ ide, fire, ctx }) => {
     const next = fakeCtx(ctx.cwd);
@@ -499,8 +561,8 @@ test('a mention past the line cap is clipped in the body but keeps the requested
     ide.broadcast('at_mentioned', { filePath: join(project, 'big.ts'), lineStart: 0, lineEnd: 2499 });
     await settle();
     const turn = await fire('before_agent_start', { prompt: 'x', systemPrompt: 'BASE' }, ctx);
-    assert.match(turn.systemPrompt, /User sent from editor: .*big\.ts lines 1-2500\n```\n(?:L\d+\n){1999}L2000\n```/);
-    assert.match(turn.systemPrompt, /truncated: showing lines 1-2000 of requested 1-2500/);
+    assert.match(turn.context, /User sent from editor: .*big\.ts lines 1-2500\n```\n(?:L\d+\n){1999}L2000\n```/);
+    assert.match(turn.context, /truncated: showing lines 1-2000 of requested 1-2500/);
   });
 });
 
@@ -510,10 +572,10 @@ test('the truncation note names the actual final line shown after reserving refe
     ide.broadcast('at_mentioned', { filePath: join(project, 'long.ts'), lineStart: 0, lineEnd: 1899 });
     await settle();
     const turn = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    const body = /```\n([\s\S]*?)\n```/.exec(turn.systemPrompt)![1];
+    const body = /```\n([\s\S]*?)\n```/.exec(turn.context)![1];
     const lastLine = Number(/L(\d+):[^\n]*$/.exec(body)![1]);
-    assert.ok(turn.systemPrompt.includes(`showing lines 1-${lastLine}`), 'the reported range matches the displayed source');
-    assert.equal((turn.systemPrompt.match(/\[truncated:/g) ?? []).length, 1, 'one budget produces one truncation notice');
+    assert.ok(turn.context.includes(`showing lines 1-${lastLine}`), 'the reported range matches the displayed source');
+    assert.equal((turn.context.match(/\[truncated:/g) ?? []).length, 1, 'one budget produces one truncation notice');
   });
 });
 
@@ -524,14 +586,12 @@ test('range reads stay bounded on a huge single-line regular file', async () => 
     await truncate(path, 600_000_000);
     ide.broadcast('at_mentioned', { filePath: path, lineStart: 0, lineEnd: 0 });
     await settle();
-    const options = { sections: {} as Record<string, string> };
-    await fire('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: options }, ctx);
-    assert.ok(options.sections.editor_context.length <= 100000);
-    assert.ok(options.sections.editor_context.includes('truncated: showing lines 1-1'));
+    const first = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
+    assert.ok(first.context.length <= 100000);
+    assert.ok(first.context.includes('truncated: showing lines 1-1'));
     ide.broadcast('at_mentioned', { filePath: path, lineStart: 1, lineEnd: 1 });
     await settle();
-    await fire('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: options }, ctx);
-    assert.ok(options.sections.editor_context.includes('source scan limit reached'));
+    assert.ok((await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx)).context.includes('source scan limit reached'));
   });
 });
 
@@ -542,9 +602,7 @@ test('a submitted editor snapshot has one shared budget while retaining send ref
       ide.broadcast('at_mentioned', { filePath: join(project, file), lineStart: 0, lineEnd: 0 });
     }
     await settle();
-    const options = { sections: {} as Record<string, string> };
-    await fire('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: options }, ctx);
-    const snapshot = options.sections.editor_context;
+    const snapshot: string = (await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx)).context;
     assert.ok(snapshot.length <= 100000, `snapshot exceeded shared budget: ${snapshot.length}`);
     for (const file of ['first.ts', 'second.ts', 'third.ts']) assert.ok(snapshot.includes(`User sent from editor: ${join(project, file)} lines 1-1`));
     assert.ok(snapshot.includes('SOURCE_first.ts:'));
@@ -565,8 +623,8 @@ test('ClaudeCodeSend includes exactly the selected rows, including row zero', as
       ide.broadcast('at_mentioned', { filePath, ...wire });
       await settle();
       const turn = await fire('before_agent_start', { prompt: 'x', systemPrompt: 'BASE' }, ctx);
-      assert.equal(turn.systemPrompt.slice(turn.systemPrompt.indexOf('User sent from editor:')),
-        `User sent from editor: ${filePath} lines ${header}\n\`\`\`\n${text}\n\`\`\``);
+      assert.equal(turn.context.slice(turn.context.indexOf('User sent from editor:')),
+        `User sent from editor: ${filePath} lines ${header}\n\`\`\`\n${text}\n\`\`\`\n</editor_context>`);
     }
   });
 });
@@ -607,11 +665,11 @@ test('relative editor mentions read the live editor root from a child Pi directo
     send('selected.ts', true);
     await settle();
     const turn = await pi.fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.ok(turn.systemPrompt.includes(`User sent from editor: ${join(project, 'selected.ts')} lines 2-2`));
-    assert.match(turn.systemPrompt, /```\nEDITOR_SECOND\n```/);
-    assert.doesNotMatch(turn.systemPrompt, /WRONG_/);
+    assert.ok(turn.context.includes(`User sent from editor: ${join(project, 'selected.ts')} lines 2-2`));
+    assert.match(turn.context, /```\nEDITOR_SECOND\n```/);
+    assert.doesNotMatch(turn.context, /WRONG_/);
     const next = await pi.fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.doesNotMatch(next.systemPrompt, /User sent from editor/);
+    assert.equal(next, undefined);
 
     await writeFile(join(project, 'editor-only.ts'), 'ROOT_ONLY_FIRST\nROOT_ONLY_SECOND\n');
     await mkdir(join(project, 'folder'));
@@ -620,9 +678,9 @@ test('relative editor mentions read the live editor root from a child Pi directo
     send(join(project, 'selected.ts'), true);
     await settle();
     const extra = await pi.fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-    assert.ok(extra.systemPrompt.includes(`User sent from editor: ${join(project, 'editor-only.ts')} lines 2-2\n` + '```\nROOT_ONLY_SECOND'));
-    assert.ok(extra.systemPrompt.includes(`User sent from editor: ${join(project, 'folder')}\nUser sent from editor: ${join(project, 'selected.ts')}`));
-    assert.match(extra.systemPrompt, /```\nEDITOR_SECOND\n```/);
+    assert.ok(extra.context.includes(`User sent from editor: ${join(project, 'editor-only.ts')} lines 2-2\n` + '```\nROOT_ONLY_SECOND'));
+    assert.ok(extra.context.includes(`User sent from editor: ${join(project, 'folder')}\nUser sent from editor: ${join(project, 'selected.ts')}`));
+    assert.match(extra.context, /```\nEDITOR_SECOND\n```/);
 
     editorRoot = join(root, 'other');
     await mkdir(editorRoot);
@@ -632,9 +690,9 @@ test('relative editor mentions read the live editor root from a child Pi directo
       send('selected.ts', true);
       await settle();
       const changed = await pi.fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-      assert.ok(changed.systemPrompt.includes(`User sent from editor: ${join(editorRoot, 'selected.ts')} lines 2-2`));
-      assert.match(changed.systemPrompt, /```\nCHANGED_SECOND\n```/);
-      assert.doesNotMatch(changed.systemPrompt, /EDITOR_|WRONG_/);
+      assert.ok(changed.context.includes(`User sent from editor: ${join(editorRoot, 'selected.ts')} lines 2-2`));
+      assert.match(changed.context, /```\nCHANGED_SECOND\n```/);
+      assert.doesNotMatch(changed.context, /EDITOR_|WRONG_/);
     } finally { ctx.cwd = nested; }
   } finally {
     await pi.fire('session_shutdown', {}, ctx);
@@ -659,7 +717,7 @@ test('the switch turn excludes the old editor selection and relinks an existing 
       await until(() => status.at(-1)?.includes('a.ts') === true);
       ctx.cwd = worktree;
       const first = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-      assert.doesNotMatch(first?.systemPrompt ?? '', /OLD_CHECKOUT_SELECTION/);
+      assert.doesNotMatch(first?.context ?? '', /OLD_CHECKOUT_SELECTION/);
       await until(() => editor.server.clients.size === 1 && ide.server.clients.size === 0);
       ctx.cwd = project;
       await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
@@ -680,7 +738,7 @@ test('a workspace without a matching editor clears the old checkout selection', 
     ctx.cwd = worktree;
     try {
       const first = await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);
-      assert.doesNotMatch(first?.systemPrompt ?? '', /STALE_SELECTION/);
+      assert.doesNotMatch(first?.context ?? '', /STALE_SELECTION/);
       await until(() => ide.server.clients.size === 0);
       ctx.cwd = project;
       await fire('before_agent_start', { systemPrompt: 'BASE' }, ctx);

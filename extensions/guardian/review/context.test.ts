@@ -339,6 +339,17 @@ test('tool call arguments are serialized only for entries a review can retain', 
   assert.match(transcript[3_998].text, /^\{"path":"\/x\/1999","content":"z+<truncated omitted_approx_tokens="\d+" \/>z+"\}$/);
 });
 
+test('an entry is passed over unrendered only when it cannot fit', () => {
+  for (const args of [{ command: 'x'.repeat(2_000) }, { edits: [{ oldText: 'x'.repeat(1_000), newText: 'y'.repeat(1_000) }] }, { a: 'é'.repeat(700), b: '"'.repeat(300) }, { content: '🙂'.repeat(3_000) }]) {
+    const session = [user('go'), assistant([{ type: 'toolCall', id: 'c1', name: 'bash', arguments: args }])];
+    const size = approxTokens(Buffer.byteLength(renderRecord(collectReviewEvidence(session as never).transcript[1], 2)));
+    const retained = (maxToolTranscriptTokens: number) => prepareTranscript(collectReviewEvidence(session as never).transcript,
+      { maxMessageTranscriptTokens: 20_000, maxToolTranscriptTokens, maxRecentNonUserEntries: 40 }).items.length;
+    assert.equal(retained(size), 2, 'a record that exactly fits is retained');
+    assert.equal(retained(size - 1), 1);
+  }
+});
+
 const indices = (prepared: { items: string[] }) => prepared.items.map(item => JSON.parse(item).index as number);
 const sharedPrefix = (a: string, b: string) => { let length = 0; while (length < a.length && a[length] === b[length]) length++; return length; };
 const toolTurn = (index: number, bytes = 2_000): TranscriptEntry[] =>
@@ -383,11 +394,11 @@ test('the kept window belongs to one session and one branch', () => {
   assert.ok(first.items.length > 1);
 });
 
-test('the kept window never costs a user entry its text', () => {
+test('a session whose user entries fill the message slack keeps the sliding window', () => {
   const entries = [entry('user', `keep production untouched ${'y'.repeat(190_000)}`), ...Array.from({ length: 25 }, (_, index) => toolTurn(index)).flat()];
   prepareSessionTranscript('window-budget', entries);
   for (let turn = 25; turn < 32; turn++) {
     entries.push(...toolTurn(turn));
-    assert.deepEqual(prepareSessionTranscript('window-budget', entries), prepareTranscript(entries), 'a transcript near its whole budget is not widened');
+    assert.deepEqual(prepareSessionTranscript('window-budget', entries), prepareTranscript(entries), 'the window is not widened, so no user entry is shortened for it');
   }
 });

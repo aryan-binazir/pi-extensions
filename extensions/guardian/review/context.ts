@@ -281,7 +281,8 @@ function selectTranscript(entries: readonly TranscriptEntry[], retention: Transc
       stickyRetained++;
       if (isTool(entries[index])) stickyTool += measure(index); else stickyMessage += measure(index);
     }
-    // The window only ever adds to today's selection: it is dropped whole when it would cost a user entry its text.
+    // The window only ever adds to today's selection. User entries count toward the message slack, which with
+    // today's budgets already keeps the union under the whole-transcript budget; the last check holds that if they change.
     if (stickyTool <= retention.maxToolTranscriptTokens * STICKY_WINDOW_SLACK && stickyMessage <= retention.maxMessageTranscriptTokens * STICKY_WINDOW_SLACK
       && stickyRetained <= retention.maxRecentNonUserEntries * STICKY_WINDOW_SLACK && stickyMessage + stickyTool <= budget) {
       included = sticky;

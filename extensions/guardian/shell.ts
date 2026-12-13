@@ -71,11 +71,34 @@ function parsePlainCommandFromNode(command: Node): string[] | undefined {
   return words;
 }
 
+const ANSI_C_ESCAPES: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+
+/** The value of `$'…'`; undefined for an escape this does not decode. */
+function parseAnsiCString(node: Node): string | undefined {
+  const raw = node.text;
+  if (raw.length < 3 || !raw.startsWith("$'") || !raw.endsWith("'")) return undefined;
+  let decoded = true;
+  const value = raw.slice(2, -1).replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|[0-7]{1,3}|[\s\S])/g, (_, escape: string) => {
+    const code = /^[xu]./.test(escape) ? parseInt(escape.slice(1), 16) : /^[0-7]/.test(escape) ? parseInt(escape, 8) & 0xff : undefined;
+    const char = code === undefined ? ANSI_C_ESCAPES[escape] : code ? String.fromCharCode(code) : undefined;
+    if (char === undefined) decoded = false;
+    return char ?? '';
+  });
+  return decoded ? value : undefined;
+}
+
+/** A word whose only shell syntax is backslash escapes, such as `\rm` or `d\elete`: each quotes one character and a backslash-newline vanishes. */
+function parseEscapedWord(node: Node): string | undefined {
+  if (node.namedChildCount !== 0 || node.text.startsWith('=') || EXPANDING_WORD_CHARS.test(node.text.replace(/\\[\s\S]/g, ''))) return undefined;
+  return node.text.replace(/\\([\s\S])/g, (_, char: string) => char === '\n' ? '' : char);
+}
+
 function parseLiteralShellWord(node: Node): string | undefined {
   switch (node.type) {
-    case 'word': case 'number': return isLiteralWordOrNumber(node) ? node.text : undefined;
+    case 'word': case 'number': return isLiteralWordOrNumber(node) ? node.text : node.type === 'word' ? parseEscapedWord(node) : undefined;
     case 'string': return parseDoubleQuotedString(node);
     case 'raw_string': return parseRawString(node);
+    case 'ansi_c_string': return parseAnsiCString(node);
     case 'concatenation': {
       let concatenated = '';
       for (const part of node.namedChildren) {
@@ -89,7 +112,7 @@ function parseLiteralShellWord(node: Node): string | undefined {
   }
 }
 
-function parseLiteralCommandFromNode(command: Node): string[] | undefined {
+function parseLiteralCommandFromNode(command: Node, nonLiteral?: string): string[] | undefined {
   if (command.type !== 'command') return undefined;
   const words: string[] = [];
   let foundCommandName = false;
@@ -102,7 +125,7 @@ function parseLiteralCommandFromNode(command: Node): string[] | undefined {
       words.push(parsed);
       foundCommandName = true;
     } else if (foundCommandName) {
-      const word = parseLiteralShellWord(child);
+      const word = parseLiteralShellWord(child) ?? (child.type.endsWith('_redirect') ? undefined : nonLiteral);
       if (word !== undefined) words.push(word);
     }
   }
@@ -130,7 +153,38 @@ function detectShellType(shellPath: string): ShellType | undefined {
 function rmArgsIncludeForceOption(args: readonly string[]): boolean {
   const end = args.indexOf('--');
   return (end === -1 ? args : args.slice(0, end))
-    .some(arg => arg === '--force' || (arg.startsWith('-') && !arg.startsWith('--') && arg.slice(1).includes('f')));
+    // GNU rm accepts any unambiguous prefix of `--force`.
+    .some(arg => /^--f(o(r(ce?)?)?)?$/.test(arg) || (arg.startsWith('-') && !arg.startsWith('--') && arg.slice(1).includes('f')));
+}
+
+const programName = (command: readonly string[]) => command[0]?.split('/').pop() || undefined;
+
+/**
+ * Programs that run the command given in their arguments. Their options differ too much to parse, so every
+ * argument that is not a flag is tried as the start of the wrapped command, and one with spaces as a script.
+ */
+const WRAPPER_PROGRAMS = new Set(['doas', 'command', 'builtin', 'exec', 'nohup', 'time', 'timeout', 'nice', 'ionice', 'chrt', 'taskset', 'stdbuf', 'setsid',
+  'xargs', 'parallel', 'watch', 'script', 'caffeinate', 'busybox', 'toybox', 'flock', 'su', 'runuser', 'pkexec', 'chroot', 'unshare', 'nsenter',
+  'setpriv', 'systemd-run', 'strace', 'ltrace', 'unbuffer', 'chronic', 'mise', 'direnv', 'nix-shell']);
+const MAX_WRAPPED_COMMAND_STARTS = 64;
+/** A longer wrapper command is not searched; the forced-`rm` check then fails closed. */
+const MAX_WRAPPED_COMMAND_WORDS = 1024;
+const INNER_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash']);
+
+/** The script of an inner shell that `extractBashCommand` does not read: `dash -c`, `bash --norc -c`, `bash -o pipefail -c`, `bash -c --`. */
+function innerShellScript(command: readonly string[]): string | undefined {
+  if (!INNER_SHELLS.has(programName(command) ?? '')) return undefined;
+  let runsScript = false;
+  for (let index = 1; index < command.length; index++) {
+    const argument = command[index];
+    if (argument === '--') return runsScript ? command[index + 1] : undefined;
+    if (argument === '--rcfile' || argument === '--init-file') index++;
+    if (argument.startsWith('--')) continue;
+    if (!/^[-+]./.test(argument)) return runsScript ? argument : undefined;
+    if (argument.startsWith('-') && argument.includes('c')) runsScript = true;
+    if (/[oO]$/.test(argument)) index++;
+  }
+  return undefined;
 }
 
 export class Shell {
@@ -203,13 +257,25 @@ export class Shell {
    */
   parseShellLcLiteralCommands(command: readonly string[]): string[][] | undefined {
     const extracted = this.extractBashCommand(command);
-    if (!extracted) return undefined;
-    return this.withTree(extracted[1], root => {
+    return extracted && this.literalCommands(extracted[1]);
+  }
+
+  /** With `nonLiteral`, an argument that is not statically known becomes that word instead of being dropped. */
+  private literalCommands(script: string, nonLiteral?: string): string[][] | undefined {
+    // The grammar splits a word at a backslash-newline, which bash removes before it reads words, so `r\<newline>m` is
+    // read both ways: joined, and as written in case the backslash ends a comment.
+    const joined = script.replace(/\\\n/g, '');
+    const commands = [script, ...(joined === script ? [] : [joined])].map(source => this.literalCommandsOf(source, nonLiteral));
+    return commands.some(Boolean) ? commands.flatMap(found => found ?? []) : undefined;
+  }
+
+  private literalCommandsOf(script: string, nonLiteral?: string): string[][] | undefined {
+    return this.withTree(script, root => {
       const commands: string[][] = [];
       const stack: Node[] = [root];
       for (let node = stack.pop(); node; node = stack.pop()) {
         if (node.type === 'command') {
-          const words = parseLiteralCommandFromNode(node);
+          const words = parseLiteralCommandFromNode(node, nonLiteral);
           if (words) commands.push(words);
         }
         for (const child of node.namedChildren) if (child) stack.push(child);
@@ -220,37 +286,72 @@ export class Shell {
 
   /**
    * Every command this one may run, as far as static parsing can tell: itself, the commands behind `sudo`,
-   * `doas`, `env`, `trap` and `eval`, and the literal commands of any shell script it carries, recursively. The Railway
-   * boundary uses this to find a Railway invocation wherever a literal command hides. Codex walks the same tree in
-   * `dangerous_command_match_with_depth`; here the walk collects commands instead of matching `rm`.
+   * `doas`, `env`, `trap`, `eval` and wrapper programs such as `timeout` or `xargs`, and the literal commands of any
+   * shell script it carries, recursively. The Railway boundary, the rules and the forced-`rm` check use this to find a
+   * command wherever a literal one hides. With `nonLiteral`, an argument that is not statically known becomes that
+   * word instead of being dropped. Never use it to prove a command is safe.
    */
-  expandLiteralCommands(command: readonly string[], wrapperDepth = 0): string[][] {
-    if (wrapperDepth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH) return [];
-    const expanded = [[...command]];
-    // `doas` and `eval` are followed here but not by Codex's dangerous-command heuristic below.
-    const unwrapped = this.unwrapCommand(command) ?? carriedCommand(command);
-    const nested = [...(unwrapped ? [unwrapped] : []), ...this.parseShellLcLiteralCommands(command) ?? []];
-    for (const inner of nested) {
-      if (!inner.length || inner.join('\0') === command.join('\0')) continue;
-      expanded.push(...this.expandLiteralCommands(inner, wrapperDepth + 1));
-    }
-    return expanded;
+  expandLiteralCommands(command: readonly string[], nonLiteral?: string): string[][] {
+    return this.walkLiteralCommands(command, nonLiteral).commands;
+  }
+
+  private walkLiteralCommands(command: readonly string[], nonLiteral?: string): { commands: string[][]; truncated: boolean } {
+    const commands: string[][] = [];
+    const seen = new Set<string>();
+    let truncated = false;
+    const visit = (candidate: readonly string[], wrapperDepth: number, startsAnywhere: boolean): void => {
+      if (!candidate.length) return;
+      if (wrapperDepth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH) { truncated = true; return; }
+      const key = candidate.join('\0');
+      if (seen.has(key)) return;
+      seen.add(key);
+      commands.push([...candidate]);
+      const unwrapped = this.unwrapCommand(candidate) ?? carriedCommand(candidate);
+      if (unwrapped) visit(unwrapped, wrapperDepth + 1, true);
+      for (const script of new Set([this.extractBashCommand(candidate)?.[1], innerShellScript(candidate)])) {
+        for (const inner of script === undefined ? [] : this.literalCommands(script, nonLiteral) ?? []) visit(inner, wrapperDepth + 1, true);
+      }
+      // A candidate that is itself a wrapper's tail has had its own tails tried already.
+      if (!startsAnywhere || !WRAPPER_PROGRAMS.has(programName(candidate) ?? '')) return;
+      if (candidate.length > MAX_WRAPPED_COMMAND_WORDS) { truncated = true; return; }
+      let starts = 0;
+      for (let index = 1; index < candidate.length && starts < MAX_WRAPPED_COMMAND_STARTS; index++) {
+        const word = candidate[index];
+        if (word.startsWith('-')) continue;
+        starts++;
+        // Tails are not followed into their own tails, so they cost no depth.
+        visit(candidate.slice(index), wrapperDepth, false);
+        if (/\s/.test(word)) visit(['sh', '-c', word], wrapperDepth + 1, true);
+      }
+    };
+    visit(command, 0, true);
+    return { commands, truncated };
   }
 
   /** The command behind a `sudo`, `env` or `trap` wrapper, if any. */
   private unwrapCommand(command: readonly string[]): string[] | undefined {
-    switch (command[0]?.split('/').pop() || undefined) {
-      case 'sudo': return command.slice(1);
+    switch (programName(command)) {
+      case 'sudo': {
+        let index = 1;
+        for (; index < command.length; index++) {
+          const argument = command[index];
+          if (argument === '--') { index++; break; }
+          // `-u user`, `-nu user` and `--user user` take the next word; `-uuser` and `--user=user` carry their value.
+          if (/^(-[^ughpCDRTUrt-]*[ughpCDRTUrt]|--(user|group|host|prompt|close-from|chdir|chroot|command-timeout|other-user|role|type))$/.test(argument)) index++;
+          else if (!argument.startsWith('-') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(argument)) break;
+        }
+        return command.slice(index);
+      }
       case 'env': {
         let index = 1;
         for (; index < command.length; index++) {
           const argument = command[index];
           if (argument === '--') { index++; break; }
-          if (argument === '-u' || argument === '--unset') { index++; continue; }
-          if (/^(-u|--unset=)./.test(argument)) continue;
-          const name = argument.split('=', 1)[0];
-          const assignment = argument.includes('=') && name !== '' && !name.startsWith('-');
-          if (argument !== '-i' && argument !== '--ignore-environment' && !assignment) break;
+          const split = /^(?:-S|--split-string=?)([\s\S]*)$/.exec(argument);
+          if (split) return ['sh', '-c', [split[1], ...command.slice(index + 1)].filter(Boolean).join(' ')];
+          // `-u NAME`, `-C dir` and `-a name` take the next word; `-uNAME` and `--unset=NAME` carry their value.
+          if (/^(-[iv0]*[uCa]|--unset|--chdir|--argv0)$/.test(argument)) index++;
+          else if (!argument.startsWith('-') && !/^[^=]+=/.test(argument)) break;
         }
         return command.slice(index);
       }
@@ -262,22 +363,11 @@ export class Shell {
     }
   }
 
-  dangerousCommandMatch(command: readonly string[], wrapperDepth = 0): DangerousCommandMatch | undefined {
-    if (wrapperDepth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH) return 'other';
-    const direct = this.dangerousCommandMatchForExec(command, wrapperDepth);
-    if (direct) return direct;
-    // Any literal command in a shell script might be dangerous, including commands nested in control flow or substitutions.
-    for (const nested of this.parseShellLcLiteralCommands(command) ?? []) {
-      const match = this.dangerousCommandMatch(nested, wrapperDepth + 1);
-      if (match) return match;
-    }
-    return undefined;
-  }
-
-  private dangerousCommandMatchForExec(command: readonly string[], wrapperDepth: number): DangerousCommandMatch | undefined {
-    if (command[0]?.split('/').pop() === 'rm') return rmArgsIncludeForceOption(command.slice(1)) ? 'forced_rm' : undefined;
-    const unwrapped = this.unwrapCommand(command);
-    return unwrapped && this.dangerousCommandMatch(unwrapped, wrapperDepth + 1);
+  /** A forced `rm` anywhere `expandLiteralCommands` can see; `other` when wrappers nest too deeply, or run too long, to follow. */
+  dangerousCommandMatch(command: readonly string[]): DangerousCommandMatch | undefined {
+    const { commands, truncated } = this.walkLiteralCommands(command);
+    if (commands.some(candidate => programName(candidate) === 'rm' && rmArgsIncludeForceOption(candidate.slice(1)))) return 'forced_rm';
+    return truncated ? 'other' : undefined;
   }
 }
 
@@ -293,10 +383,20 @@ function carriedCommand(command: readonly string[]): string[] | undefined {
 
 let loading: Promise<Shell> | undefined;
 
+// web-tree-sitter cannot unload a grammar, and /reload evaluates this module again, so the grammar is kept for the process.
+const grammarKey = Symbol.for('pi-interactive:guardian.bash-grammar.v1');
+
+function loadGrammar(): Promise<Language> {
+  const registry = globalThis as unknown as Record<symbol, Promise<Language> | undefined>;
+  return registry[grammarKey] ??= (async () => {
+    await Parser.init();
+    return Language.load(createRequire(import.meta.url).resolve('tree-sitter-bash/tree-sitter-bash.wasm'));
+  })().catch(error => { registry[grammarKey] = undefined; throw error; });
+}
+
 export function loadShell(): Promise<Shell> {
   return loading ??= (async () => {
-    await Parser.init();
-    const language = await Language.load(createRequire(import.meta.url).resolve('tree-sitter-bash/tree-sitter-bash.wasm'));
+    const language = await loadGrammar();
     const parser = new Parser();
     parser.setLanguage(language);
     return new Shell(parser);

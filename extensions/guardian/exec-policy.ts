@@ -117,6 +117,16 @@ export function createExecApprovalRequirement(shell: Shell, policy: Policy, requ
   const fallback: HeuristicsFallback = cmd => renderDecisionForUnmatchedCommand(shell, cmd, request);
   const matchOptions = { resolveHostExecutables: true };
   const evaluation = policy.checkMultiple(commands, fallback, matchOptions);
+  // Rules that restrict also apply to literal commands the script hides behind redirections, control flow, wrappers
+  // and inner shells, and to a program named by a relative path. An allow rule is never taken from there.
+  const hidden = shell.expandLiteralCommands(command).flatMap(([program, ...args]) => {
+    const named = program.includes('/') && !program.startsWith('/') ? program.split('/').pop() ?? program : program;
+    return policy.matchesForCommand([named, ...args], undefined, matchOptions).filter(rule => rule.decision !== 'allow');
+  });
+  if (hidden.length) {
+    evaluation.matchedRules.push(...hidden);
+    evaluation.decision = hidden.some(rule => rule.decision === 'forbidden') ? 'forbidden' : evaluation.decision === 'allow' ? 'prompt' : evaluation.decision;
+  }
   const requestedAmendment = deriveRequestedExecpolicyAmendmentFromPrefixRule(prefixRule, evaluation.matchedRules, policy, commands, fallback);
   const dangerousMatchFor = (decision: Decision) => {
     const heuristic = evaluation.matchedRules.find(rule => rule.type === 'heuristics' && rule.decision === decision);

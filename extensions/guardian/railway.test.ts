@@ -83,6 +83,55 @@ test('Railway commands that can reach data are reviewed, and unrelated ones are 
   }
 });
 
+test('quoting, escapes and globs cannot hide the Railway CLI or its destructive verb', () => {
+  for (const script of [
+    String.raw`rail\way volume delete x`, String.raw`railway volume d\elete x`, String.raw`rail\way volume d\elete x`,
+    'rail\\\nway volume de\\\nlete x', "rail$'w'ay volume delete x", "railway volume $'delete' x", String.raw`railway volume $'del\x65te' x`,
+    String.raw`rail$'w'ay volume $'del\x65te' x`, String.raw`$'\x72ailway' volume delete x`, 'railw?y volume delete x', 'rail* volume delete x',
+    '/opt/bin/railwa[y] down', String.raw`sudo rail\way down`, String.raw`bash -c 'rail\way volume delete x'`, '(rail"w"ay delete',
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  // An unresolved spelling is reviewed even for a harmless subcommand, as `railway status > out.txt` already is.
+  for (const script of [String.raw`rail\way variables`, "rail$'w'ay run psql", String.raw`\railway connect`, 'railw?y variables', 'rail* status',
+    String.raw`rail\way status`]) {
+    assert.equal(decide(script), 'prompt', script);
+  }
+  for (const script of ['ls *', 'ls r*', 'rm -rf build/*', String.raw`grep -r 'delete' src/*.ts`]) {
+    assert.equal(decide(script), undefined, script);
+  }
+});
+
+test('a Railway invocation with an argument that is not statically known is forbidden', () => {
+  for (const script of [
+    'railway volume delet[e] x', 'railway volume $ACTION x', 'railway volume "$ACTION" x', 'railway $(cat verb) x', 'railway run "$@"',
+    'railway logs --service=$SERVICE', 'railway volume {delete,list} x', 'sudo -n railway volume `cat verb`', 'npx @railway/cli volume $ACTION',
+    "bash -c 'railway volume $ACTION'", 'eval railway volume "$ACTION"',
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  for (const script of ['railway variables > "$OUT"', 'railway variables | grep "$NAME"', 'FOO=$BAR railway variables', 'sudo -u "$USER" railway variables']) {
+    assert.equal(decide(script), 'prompt', script);
+  }
+  assert.equal(decide('railway status > "$OUT"'), 'prompt', 'not word-only, so the text layer still asks');
+});
+
+test('data-reaching Railway commands are reviewed behind wrapper options and inner-shell flags', () => {
+  for (const script of [
+    'sudo -n railway run node migrate.js', 'sudo -u ar railway variables', 'doas -u deploy railway connect', 'sudo --user ar -- railway variables', 'env -C /srv railway run node migrate.js',
+    'timeout -s KILL 60 railway run node migrate.js', 'exec -a x railway variables', 'script -qc "railway variables" /dev/null',
+    'watch "railway variables"', 'su -c "railway variables"', 'flock /tmp/l railway variables', 'dash -c "railway variables"',
+    'bash --norc -c "railway variables"', 'bash -o pipefail -c "railway variables"', 'bash -c -- "railway variables"',
+    'mise exec -- railway variables', 'nix-shell -p railway --run "railway variables"', 'xargs -I % railway variables', 'busybox sh -c "railway variables"',
+  ]) {
+    assert.equal(decide(script), 'prompt', script);
+  }
+  for (const script of ['git commit -m "fix railway variables docs"', 'echo railway run', 'echo "railway variables"', 'sudo -n railway status',
+    'timeout 5 railway whoami', 'grep -r railway docs']) {
+    assert.equal(decide(script), undefined, `${script} is prose or a harmless subcommand`);
+  }
+});
+
 test('the boundary holds through the bash tool in every mode, before any review', async t => {
   const { createGuardianBashTool } = await import('./bash.ts');
   const { DEFAULT_GUARDIAN_CONFIG } = await import('./config.ts');

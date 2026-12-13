@@ -17,7 +17,9 @@ and [ADR 029](adr/029-guardian-host-execution.md).
 1. Hard Railway and database boundaries apply first, followed by command rules. A `forbidden`
    rule rejects the command. A `prompt` rule requires approval. Every parsed command segment must
    match an `allow` rule to skip review. Only plain-word scripts split into rule-matched segments;
-   the strictest segment decision wins. Unsupported shell syntax goes to the approval policy.
+   the strictest segment decision wins. Unsupported shell syntax goes to the approval policy, but a
+   `forbidden` or `prompt` rule still applies to a literal command behind a redirection, control flow,
+   a substitution, a wrapper such as `sudo` or `timeout`, an inner shell or a relative path.
 2. In the default `host` mode, commands not decided by a rule and all file changes go to Guardian's
    configured reviewer before execution. Call the tools normally; sandbox escalation parameters are
    unnecessary. Approved actions run through Pi's normal host tools. A rejection or cancellation
@@ -218,6 +220,10 @@ prefix_rule(
 host_executable(name = "git", paths = ["/usr/bin/git", "/opt/homebrew/bin/git"])
 ```
 
+An `allow` rule for `git` matches the bare name. It matches an absolute path such as `/usr/bin/git` only
+when a `host_executable` entry lists that path; without one the command runs in the sandbox, because any
+file named `git` could otherwise leave it. `prompt` and `forbidden` rules match every path.
+
 When you approve a command with "Yes, and don't ask again for commands that start with …",
 Guardian appends that prefix to `rules/default.rules`. The option is only offered for a prefix that
 cannot widen a boundary: prefixes that invoke the Railway CLI, wrapper commands such as `env`, `xargs`
@@ -240,8 +246,11 @@ review, and it still applies when Guardian is disabled or the sandbox is off.
 A destructive Railway operation is refused outright. That covers the CLI by any name or path
 (`railway`, `/opt/homebrew/bin/railway`, `./railway`, `~/.railway/bin/railway`), flags before the
 subcommand (`railway --json delete`), package runners (`npx @railway/cli delete`, `bunx railway down`),
-wrappers (`command`, `exec`, `nohup`, `timeout`, `nice`, `xargs`, `sudo`, `doas`, `env`, `eval`), and literal
-commands hidden in control flow, substitutions or nested shells. Destructive verbs include `delete`,
+wrappers and their options (`command`, `exec`, `nohup`, `timeout -s KILL 60`, `nice`, `xargs`, `flock`, `sudo -u deploy`,
+`doas`, `env -C dir`, `eval`), escaped or quoted spellings (`rail\way`, `rail$'w'ay`, `railw?y`), and literal
+commands hidden in control flow, substitutions or nested shells. A Railway command with an argument that is
+only known at run time (`railway volume "$ACTION"`, `railway run "$@"`, `delet[e]`) is refused too, because
+that argument may be the destructive verb. Destructive verbs include `delete`,
 `down`, `destroy`, `remove`, `rm`, `reset`, `wipe`, `prune`, `restore` and `drop`, against any target
 including volumes, buckets, databases, environments, services and projects.
 
@@ -253,8 +262,8 @@ use the write tool, when it trips on harmless text. Package specs with versions 
 and Railway's data hosts (`backboard.railway.com`, `*.rlwy.net`, `*.railway.internal`) count as naming
 Railway. Other Railway commands that can reach data (`connect`, `run`, `variables`, `ssh`, the volume,
 database, environment, service and project subcommands, and any command calling a Railway data host) are
-always reviewed, including behind the wrappers above and a literal `eval` script. Review does not yet
-follow `sudo` or `doas` options before the command (`sudo -u deploy railway connect`). `railway status`, `logs` and `whoami` are untouched.
+always reviewed, including behind the wrappers above and a literal `eval` script. A command another
+program builds (`python3 -c "os.system('railway variables')"`) is not followed. `railway status`, `logs` and `whoami` are untouched.
 
 A database command (`psql`, `mysql`, `mongosh`, `redis-cli`, `pg_restore` and other clients, and the
 wipe tools `dropdb`, `prisma migrate reset` and `rails db:drop`) whose target Guardian cannot prove local

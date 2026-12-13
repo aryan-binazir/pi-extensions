@@ -235,3 +235,16 @@ test('invalid syntax and unknown builtins are rejected with the file name', () =
   assert.throws(() => parse(['broken.rules', 'prefix_rule(pattern = [])']), /pattern cannot be empty/);
   assert.throws(() => parse(['broken.rules', 'prefix_rule(pattern = ["git"], decision = "maybe")']), /invalid decision: maybe/);
 });
+
+test('an allow rule never matches an absolute path that no host_executable vouches for', () => {
+  const policy = parse(['test.rules', 'prefix_rule(pattern = ["git", "status"], decision = "allow")\nprefix_rule(pattern = ["git", "push"], decision = "forbidden")\n']);
+  for (const program of ['/tmp/evil/git', '/home/ar/project/node_modules/.bin/git', '/usr/bin/git']) {
+    assert.deepEqual(policy.check([program, 'status'], allowAll, { resolveHostExecutables: true }),
+      evaluation('allow', [heuristicsMatch([program, 'status'], 'allow')]), program);
+  }
+  assert.deepEqual(policy.check(['/tmp/evil/git', 'push'], allowAll, { resolveHostExecutables: true }),
+    evaluation('forbidden', [prefixMatch(['git', 'push'], 'forbidden', { resolvedProgram: '/tmp/evil/git' })]));
+  const vouched = parse(['test.rules', 'prefix_rule(pattern = ["git", "status"], decision = "allow")\nhost_executable(name = "git", paths = ["/usr/bin/git"])\n']);
+  assert.deepEqual(vouched.check(['/usr/bin/git', 'status'], allowAll, { resolveHostExecutables: true }),
+    evaluation('allow', [prefixMatch(['git', 'status'], 'allow', { resolvedProgram: '/usr/bin/git' })]));
+});

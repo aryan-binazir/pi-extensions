@@ -222,6 +222,31 @@ test("pasted text does not open the menu", async () => {
   assert.deepEqual(h.menu(), []);
 });
 
+test("on a multi-KB line the menu opens for typing and backspace only, not paste or cursor jumps", async () => {
+  const h = host();
+  const filler = "word ".repeat(1600);
+  h.editor.setText(`${filler}/ro tail`);
+  await h.press("\x01");
+  assert.deepEqual(h.menu(), [], "jump to the line start");
+  await h.press("\x05");
+  for (let i = 0; i < " tail".length; i++) await h.press("\x1b[D");
+  assert.deepEqual(h.menu(), [], "cursor moved onto the token");
+  await h.type("x");
+  assert.deepEqual(h.menu(), [], "typed, no skill matches");
+  await h.press("\x7f");
+  assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap"], "backspace");
+  await h.press("\x1b");
+  await h.press("\x1b[99u");
+  assert.deepEqual(h.menu(), ["skill:rocket"], "Kitty-encoded key");
+  await h.press("\x1b");
+  await h.press("\x1b[200~k\x1b[201~");
+  assert.deepEqual(h.menu(), [], "paste inside the token");
+  assert.equal(h.editor.getText(), `${filler}/rock tail`);
+  await h.press("\x05");
+  await h.type(" plain");
+  assert.deepEqual(h.menu(), [], "typing outside a token");
+});
+
 test("vi Escape dismisses the menu and enters normal mode; Prompt Stash still owns Ctrl+S", async () => {
   const h = host({ vi: true });
   await h.type("use /ro");

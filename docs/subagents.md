@@ -215,7 +215,7 @@ filesystem/process permissions, memory limits and a wall-clock timeout. Its
 JavaScript heap is limited to 64 MiB on every platform. On Linux the worker is
 also killed once its resident memory plus swap, typed arrays and buffers
 included, exceeds 256 MiB; this is checked on every capability call and about
-every 100 ms, so it can overshoot briefly. Other platforms enforce only the heap
+every 250 ms, so it can overshoot briefly. Other platforms enforce only the heap
 limit, which typed arrays and buffers do not count against.
 It exposes no host JavaScript objects as capabilities. This is not an OS sandbox;
 Node permissions do not enforce a network boundary.
@@ -378,12 +378,14 @@ Snapshot lifetime and provenance:
 Registered subagents share one report-only `openai-codex/gpt-6-luna` tracker
 with medium reasoning per owning session, covering direct and workflow children.
 
-- **Cadence.** It starts asynchronously with work and checks fingerprints every
-  minute, with a 30-second request deadline. Task identity, owner, status, brief
-  or error changes report on the next tick and reset the output-only interval to
+- **Cadence.** Its first check runs 20 seconds after work starts, so a batch that
+  ends sooner makes no request and leaves the footer slot empty; it then checks
+  fingerprints every minute, with a 30-second request deadline. Task identity,
+  owner, status, brief or error changes report on the next tick and reset the output-only interval to
   60 seconds. Output-only reports become eligible after one, then two, then four,
   then five minute ticks, capped at five. Unchanged state skips the call and
-  report even after that interval; token/cost usage changes alone do not count.
+  report even after that interval; token/cost usage changes alone do not count,
+  nor does output outside the snapshot below.
   Failed requests retry on the next minute tick without advancing the backoff.
   Stopping or invalidating tracking clears deduplication, forcing a status report
   that resets backoff.

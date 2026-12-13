@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readdirSync, readlinkSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -375,8 +376,12 @@ test('a worker holding typed-array memory past the cap is killed with a clear er
     assert.equal(await runWorkflow({...options, source: 'return 1;'}), 1);
     await assert.rejects(runWorkflow({...options, source: 'throw new Error("boom");'}), {message: 'boom'});
     await assert.rejects(runWorkflow({...options, source: 'await new Promise(() => {});', signal: AbortSignal.timeout(1500)}), /aborted/);
-    assert.equal(watched, 4);
+    await assert.rejects(runWorkflow({...options,
+      source: 'const keep: any[] = []; for (let i = 0; i < 2; i++) { const held = new Uint8Array(120 * 1024 * 1024); for (let page = 0; page < held.length; page += 4096) held[page] = 1; keep.push(held); if (!i) await api.readFile("missing").catch(() => {}); } await new Promise(() => {});', signal: AbortSignal.timeout(20000)}),
+    {message: 'Workflow worker exceeded its 256 MiB memory limit'});
+    assert.equal(watched, 5);
     assert.equal(watching.size, 0);
+    assert.deepEqual(readdirSync('/proc/self/fd').filter(fd => { try { return /^\/proc\/\d+\/status$/.test(readlinkSync(`/proc/self/fd/${fd}`)); } catch { return false; } }), []);
   } finally { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; }
 }));
 

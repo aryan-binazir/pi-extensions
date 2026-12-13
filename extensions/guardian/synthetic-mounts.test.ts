@@ -11,6 +11,7 @@ import {
   cleanupSyntheticMountTargets, existingTarget, hashPath, missingTarget, registerSyntheticMountTargets, shouldRemoveAfterBwrap,
   syntheticMountRegistryRoot,
 } from './synthetic-mounts.ts';
+import { SandboxPreparationError } from './seatbelt.ts';
 import { canonicalTempDir, FLOCK_CANDIDATES, flock, holdRegistryLock } from './test-support.ts';
 
 const registryTests = { skip: process.platform !== 'linux' || !flock ? 'Linux flock is required' : false };
@@ -195,6 +196,29 @@ test('a symlinked registry root is rejected', t => {
   mkdirSync(join(dir, 'elsewhere'));
   symlinkSync(join(dir, 'elsewhere'), root);
   assert.throws(() => syntheticMountRegistryRoot({ TMPDIR: dir }), /must not be a symlink/);
+});
+
+test('a missing TMPDIR is reported by name as a sandbox preparation failure', t => {
+  const gone = join(tempDir(t), 'gone');
+  assert.throws(() => syntheticMountRegistryRoot({ TMPDIR: gone }), error => error instanceof SandboxPreparationError && error.message.includes(`TMPDIR ${gone} does not exist`));
+});
+
+test('concurrent registrations in one process take turns instead of polling the lock against each other', registryTests, async t => {
+  const dir = tempDir(t), registry = join(dir, 'registry');
+  const original = childProcess.spawn;
+  let helpers = 0;
+  t.mock.method(childProcess, 'spawn', ((...args: Parameters<typeof spawn>) => { helpers++; return original(...args); }) as typeof spawn);
+  syncBuiltinESMExports();
+  try {
+    const all = await Promise.all(Array.from({ length: 12 }, (_, index) =>
+      registerSyntheticMountTargets([missingTarget(join(dir, `.codex-${index}`), 'empty-directory')], registry)));
+    await Promise.all(all.map(registrations => cleanupSyntheticMountTargets(registrations, registry)));
+    assert.equal(helpers, 24, 'each registration and each cleanup locks on its first attempt');
+    assert.deepEqual(readdirSync(registry), ['lock']);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test('held-lock deadlines and queued cancellation settle without entering registration, then recover', registryTests, async t => {

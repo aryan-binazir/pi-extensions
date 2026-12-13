@@ -164,7 +164,11 @@ test('unless-trusted never retries on the host when the sandbox itself failed to
   writeFileSync(launcher, `#!/bin/sh
 if [ "$1" = "--help" ]; then printf '%s\\n' --as-pid-1 --perms; exit 0; fi
 for arg do
-  if [ "$arg" = "--seccomp" ]; then echo "bwrap: Can't mount proc on /newroot/proc: Operation not permitted" >&2; exit 1; fi
+  if [ "$arg" = "--seccomp" ]; then
+    echo "bwrap: Can't mount proc on /newroot/proc: Operation not permitted" >&2
+    if [ -e '${bin}/signal' ]; then kill -SYS $$; fi
+    exit 1
+  fi
 done
 exit 0
 `);
@@ -172,11 +176,14 @@ exit 0
   const previousPath = process.env.PATH;
   process.env.PATH = bin;
   t.after(() => { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; rmSync(bin, { recursive: true, force: true }); });
-  const { cwd, run, requests } = setup(t, { config: { approvalPolicy: 'unless-trusted' }, decisions: [{ type: 'approved' }, { type: 'approved' }],
-    sandbox: bubblewrapSandbox({ program: launcher, source: 'system' }), shellSettings: { shellPath: '/bin/bash' } });
-  await assert.rejects(run({ command: 'echo ran > marker' }), /the sandbox failed before the command started, so nothing ran: bwrap: Can't mount proc.*Operation not permitted/);
-  assert.equal(existsSync(join(cwd, 'marker')), false, 'the approved command did not run on the host');
-  assert.equal(requests.length, 1);
+  for (const failure of [/the sandbox failed before the command started, so nothing ran: bwrap: Can't mount proc.*Operation not permitted/, /the sandbox was killed by SIGSYS/]) {
+    const { cwd, run, requests } = setup(t, { config: { approvalPolicy: 'unless-trusted' }, decisions: [{ type: 'approved' }, { type: 'approved' }],
+      sandbox: bubblewrapSandbox({ program: launcher, source: 'system' }), shellSettings: { shellPath: '/bin/bash' } });
+    await assert.rejects(run({ command: 'echo ran > marker' }), failure);
+    assert.equal(existsSync(join(cwd, 'marker')), false, 'the approved command did not run on the host');
+    assert.equal(requests.length, 1);
+    writeFileSync(join(bin, 'signal'), '');
+  }
 });
 
 test('on-request returns sandbox denials to the agent without retrying', sandboxed, async t => {

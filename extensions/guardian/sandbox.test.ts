@@ -364,6 +364,8 @@ done
 if [ -z "$fd" ]; then exit 0; fi
 if [ "$last" = ran ]; then eval "printf '{ \\"exit-code\\": 1 }\\n' >&$fd"; fi
 if [ "$last" = silent ]; then exit 3; fi
+if [ "$last" = sigsys ]; then kill -SYS $$; fi
+if [ "$last" = killed ]; then echo "bwrap: Operation not permitted" >&2; kill -KILL $$; fi
 echo "bwrap: Can't mount proc on /proc: Operation not permitted" >&2
 exit 1
 `);
@@ -382,6 +384,10 @@ exit 1
     assert.match(streamed, /Can't mount proc/, 'the caller still receives the launcher output');
   }
   assert.equal((await launch('silent', 0)).spawnError, 'the sandbox failed before the command started, so nothing ran (exit 3)');
+  const sigsys = await launch('sigsys', 0);
+  assert.equal(sigsys.exitCode, 128 + 31);
+  assert.equal(sigsys.spawnError, "the sandbox was killed by SIGSYS without reporting the command's result, so the command may not have run (exit 159)");
+  assert.match((await launch('killed', 4_096)).spawnError ?? '', /^the sandbox was killed by SIGKILL .* may not have run: bwrap: Operation not permitted$/);
   const ran = await launch('ran', 4_096);
   assert.equal(ran.exitCode, 1);
   assert.equal(ran.spawnError, undefined);

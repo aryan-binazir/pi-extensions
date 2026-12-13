@@ -25,8 +25,8 @@ export interface SandboxedProcess {
   child: SandboxedChild;
   /** Settles after exit and a bounded cleanup grace; pending lock acquisition retries while the process lives. */
   finished: Promise<void>;
-  /** After exit, whether the command ran at all. A sandbox that cannot tell a failed launch from a command's own failure omits it. */
-  commandRan?: Promise<boolean>;
+  /** After exit, why the result is the launcher's failure rather than the command's own; a sandbox that cannot tell omits it. */
+  launchFailure?: Promise<string | undefined>;
 }
 
 export interface SpawnSandboxedOptions {
@@ -61,19 +61,20 @@ const LAUNCH_ERROR_MAX = 500;
 
 /** Runs `command` under `policy`; one deadline and abort bound preparation, execution and the wait for cleanup. */
 export async function runSandboxed(sandbox: PlatformSandbox, command: readonly string[], policy: SandboxPolicy, { cwd, env, ...run }: SandboxedRunOptions): Promise<SandboxedRun> {
-  let preparationFailed = false, commandRan: Promise<boolean> | undefined, lastStderr: Buffer | undefined;
+  let preparationFailed = false, launchFailure: Promise<string | undefined> | undefined, lastStderr: Buffer | undefined;
   const result = await runStarted(async signal => {
     try {
       const started = await sandbox.spawn(command, policy, { cwd, env, stdin: run.stdin === undefined ? 'ignore' : 'pipe', signal });
-      commandRan = started.commandRan;
+      launchFailure = started.launchFailure;
       return started;
     } catch (error) { preparationFailed = error instanceof SandboxPreparationError; throw error; }
   }, { ...run, onData: (chunk, stream) => { if (stream === 'stderr') lastStderr = chunk; run.onData?.(chunk, stream); } });
   if (result.spawnError) return preparationFailed ? { ...result, preparationFailed: true } : result;
-  if (result.timedOut || result.aborted || !commandRan || await commandRan) return result;
+  const failure = result.timedOut || result.aborted ? undefined : await launchFailure;
+  if (!failure) return result;
   // The launcher's own failure is not the command's: its output must never be read as a sandbox denial of the command.
   const detail = (result.stderr.trim() || lastStderr?.toString().trim() || '').slice(-LAUNCH_ERROR_MAX);
-  return { ...result, spawnError: `the sandbox failed before the command started, so nothing ran${detail ? `: ${detail}` : ` (exit ${result.exitCode})`}` };
+  return { ...result, spawnError: `${failure}${detail ? `: ${detail}` : ` (exit ${result.exitCode})`}` };
 }
 
 export interface SandboxDetection {
@@ -113,10 +114,11 @@ function exited(child: SandboxedChild): Promise<void> {
 }
 
 /**
- * Whether bubblewrap ran the command. It writes an exit code to its status pipe only for a command it started; a
- * launcher that failed first, or could not exec the command, exits non-zero without one.
+ * Why bubblewrap's exit is not the command's result, if it is not. Bubblewrap writes an exit code to its status
+ * pipe only for a command it started; a launcher that failed first, could not exec the command, or was killed,
+ * ends without one.
  */
-function bubblewrapRanCommand(child: SandboxedChild, status: Readable | null | undefined): Promise<boolean> {
+function bubblewrapLaunchFailure(child: SandboxedChild, status: Readable | null | undefined): Promise<string | undefined> {
   let tail = '', reported = false;
   const closed = new Promise<void>(resolve => {
     if (!status) { resolve(); return; }
@@ -125,14 +127,17 @@ function bubblewrapRanCommand(child: SandboxedChild, status: Readable | null | u
     status.once('close', resolve);
   });
   return exited(child).then(async () => {
-    // Zero is the command's own success, and a signal killed the launcher rather than failing its launch.
-    if (!reported && child.exitCode) {
+    // Zero is the command's own success; bubblewrap reports before it exits, so only a missing report is waited for.
+    if (!reported && child.exitCode !== 0) {
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, CLEANUP_GRACE_MS); })]);
       clearTimeout(timer);
     }
     status?.destroy();
-    return reported || !child.exitCode;
+    if (reported || child.exitCode === 0) return undefined;
+    return child.exitCode === null
+      ? `the sandbox was killed by ${child.signalCode ?? 'a signal'} without reporting the command's result, so the command may not have run`
+      : 'the sandbox failed before the command started, so nothing ran';
   });
 }
 
@@ -215,7 +220,7 @@ export function bubblewrapSandbox(detected: BwrapLauncher): PlatformSandbox {
       seccomp?.on('error', () => {});
       seccomp?.end(filter);
       const finished = exited(child).then(() => boundedCleanup(registrations, registryRoot));
-      return { child, finished, commandRan: bubblewrapRanCommand(child, child.stdio[statusFd] as Readable | null | undefined) };
+      return { child, finished, launchFailure: bubblewrapLaunchFailure(child, child.stdio[statusFd] as Readable | null | undefined) };
     },
   };
 }

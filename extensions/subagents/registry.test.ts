@@ -87,7 +87,7 @@ test('explicit task briefs remain literal messages through Pi attachment parsing
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
-test('unused stream records avoid JSON decoding without changing accounting, updates or oversized drops', async t => {
+test('unused stream records avoid JSON decoding and never count as dropped, whatever their size', async t => {
   const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
   const ignored = ['message_start', 'tool_execution_update', 'turn_end', 'agent_end', 'entry_appended', 'compaction_end'].map(type => JSON.stringify({type, payload: 'unused'.repeat(1000)}));
   let decoded = 0;
@@ -111,7 +111,7 @@ test('unused stream records avoid JSON decoding without changing accounting, upd
     assert.equal(result.output, 'Complete');
     assert.deepEqual(result.usage, {input: 3, output: 2});
     assert.equal(result.usageIncomplete, undefined);
-    assert.equal(result.droppedRecords, 1);
+    assert.equal(result.droppedRecords, 0);
     assert.deepEqual(updates, ['partial']);
     assert.equal(decoded, 0);
   } finally { await registry.shutdown(); }
@@ -437,4 +437,27 @@ test('a task whose cwd vanished while it was queued fails naming the missing cwd
     const next = await registry.spawn({task: 'next', cwd: root, preset: 'writer'});
     assert.equal(registry.get(next.id)?.status, 'running', 'the failed launch released its slot');
   } finally { await registry.shutdown(); await rm(root, {recursive: true, force: true}); }
+});
+
+test('an oversized unread record split inside its type is not counted and does not hide a stall', async () => {
+  const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    const emit = (text: string) => child.stdout!.emit('data', text);
+    const failedRead = (id: string) => {
+      emit(JSON.stringify({type: 'tool_execution_start', toolCallId: id, toolName: 'read', args: {path: 'missing'}}) + '\n');
+      emit(JSON.stringify({type: 'tool_execution_end', toolCallId: id, toolName: 'read', result: {content: []}, isError: true}) + '\n');
+    };
+    failedRead('1'); failedRead('2');
+    const oversized = JSON.stringify({type: 'turn_end', payload: 'x'.repeat(300000)});
+    emit(oversized.slice(0, 14)); emit(oversized.slice(14) + '\n');
+    emit(oversized + '\n');
+    failedRead('3'); failedRead('4');
+    child.emit('exit', 0, null); child.emit('close', 0, null);
+    const result = await handle.done;
+    assert.equal(result.status, 'stalled');
+    assert.equal(result.droppedRecords, 0);
+    assert.equal(result.usageIncomplete, undefined);
+  } finally { await registry.shutdown(); }
 });

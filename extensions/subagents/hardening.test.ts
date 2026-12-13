@@ -311,14 +311,15 @@ for (const mode of ['different', 'missing', 'interleaved', 'consumed', 'evicted'
   });
 }
 
-for (const kind of ['turn_end', 'entry_appended', 'message_start', 'compaction_end']) {
-  test(`oversized redundant ${kind} preserves terminal outcome and complete usage`, async () => {
+for (const kind of ['turn_end', 'agent_end', 'entry_appended', 'message_start', 'compaction_end']) {
+  test(`oversized redundant ${kind} preserves terminal outcome and complete usage without counting as dropped`, async () => {
     const result = await eventResult(`
       const terminal=${JSON.stringify(terminal)};
       console.log(JSON.stringify(terminal));
       const message={...terminal.message,content:[{type:'text',text:'x'.repeat(400000)}]};
       const events={
         turn_end:{type:'turn_end',message,toolResults:[]},
+        agent_end:{type:'agent_end',messages:[message]},
         entry_appended:{type:'entry_appended',entry:{type:'message',id:'one',parentId:null,timestamp:new Date().toISOString(),message}},
         message_start:{type:'message_start',message},
         compaction_end:{type:'compaction_end',reason:'manual',result:{summary:'x'.repeat(400000),firstKeptEntryId:'one',tokensBefore:10},aborted:false,willRetry:false}
@@ -328,7 +329,7 @@ for (const kind of ['turn_end', 'entry_appended', 'message_start', 'compaction_e
     assert.equal(result.status, 'succeeded');
     assert.equal(result.usageIncomplete, undefined);
     assert.deepEqual(result.usage, terminal.message.usage);
-    assert.equal(result.droppedRecords, 1);
+    assert.equal(result.droppedRecords, 0);
   });
 }
 
@@ -742,4 +743,36 @@ test('workflow-runner aborts retain their source without claiming a user cancell
   assert.equal((await child.done).cancellationCause, 'workflow');
   t.mock.timers.tick(250);
   assert.deepEqual(notices, []);
+});
+
+test('completion notices keep what the parent acts on and drop the model-pattern warning and unusable metadata', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const notices: unknown[] = [];
+  const children: ChildProcess[] = [];
+  const registry = new SubagentRegistry({admission: supervisorAdmission,
+    invocation: () => {
+      const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
+      children.push(child);
+      return child;
+    },
+    notify: content => { notices.push(JSON.parse(content)); },
+  });
+  t.after(() => registry.shutdown());
+  const warning = 'Warning: No models match pattern "test/fixture"\n';
+  const succeeded = await registry.spawn({task: 'succeeds', cwd: tmpdir(), preset: 'reader'});
+  const failed = await registry.spawn({task: 'fails', cwd: tmpdir(), preset: 'reader'});
+  children[0].stderr!.emit('data', warning);
+  children[0].stdout!.emit('data', JSON.stringify(terminal) + '\n');
+  children[0].emit('close', 0, null);
+  children[1].stderr!.emit('data', `${warning}fatal: boom\n${warning}`);
+  children[1].stdout!.emit('data', JSON.stringify({type: 'message_end', message: {role: 'assistant', stopReason: 'toolUse', content: [{type: 'text', text: 'x'.repeat(400000)}]}}) + '\n');
+  children[1].emit('close', 2, null);
+  await Promise.all([succeeded.done, failed.done]);
+  assert.equal(registry.get(succeeded.id)?.stderr, warning);
+  t.mock.timers.tick(250);
+  const shared = {profile: 'fixture', model: 'test/fixture', thinking: 'low'};
+  assert.deepEqual(notices, [{additionalCompletions: 0, tasks: [
+    {id: succeeded.id, status: 'succeeded', ...shared, task: 'succeeds', output: 'Complete'},
+    {id: failed.id, status: 'failed', ...shared, task: 'fails', output: '', usageIncomplete: true, stderr: 'fatal: boom\n', error: 'Child exited with code 2', droppedRecords: 1},
+  ]}]);
 });

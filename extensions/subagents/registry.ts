@@ -11,7 +11,7 @@ import { READ_TOOLS, TIMEOUT_BOUNDS, validateTimeout, type SelectionProvenance, 
 import type { DelegationAdmission } from './scope.ts';
 import type {Duplex} from 'node:stream';
 import {attachConnectorBridge, type ConnectorBridge} from './connector-bridge.ts';
-import { clipJson, taskView } from './presentation.ts';
+import { taskSummary } from './presentation.ts';
 
 export type CancellationCause = 'user' | 'cancel-all' | 'timeout' | 'shutdown' | 'stall' | 'workflow';
 export interface TaskResult {
@@ -76,6 +76,7 @@ interface RegistryOptions {
 const CAP = 64 * 1024;
 const STDERR_CAP = 8192;
 const RETAINED = 50;
+const UNREAD_RECORD = /^\{"type":"(?:message_start|tool_execution_update|turn_end|agent_end|entry_appended|compaction_end)"[,}]/;
 const ACTIVE_STATUS = new Set<TaskResult['status']>(['queued', 'running']);
 const HOOKS_EXTENSION = fileURLToPath(new URL('../hooks/index.ts', import.meta.url));
 const GUARDIAN_EXTENSION = fileURLToPath(new URL('../guardian/index.ts', import.meta.url));
@@ -145,7 +146,7 @@ export async function prepareTask(spec: TaskSpec, selectTools: (task: TaskSpec) 
 
 export class SubagentRegistry {
   private entries = new Map<string, Entry>();
-  private notices: ReturnType<typeof taskView>[] = [];
+  private notices: TaskResult[] = [];
   private overflowNotices = 0;
   private noticeTriggersTurn = false;
   private noticeTimer?: NodeJS.Timeout;
@@ -322,7 +323,7 @@ export class SubagentRegistry {
   private queueNotice(task: TaskResult): void {
     if (this.closed || task.owner !== 'parent' || task.cancellationCause === 'cancel-all' || !this.options.notify) return;
     this.noticeTriggersTurn ||= task.status !== 'cancelled';
-    if (this.notices.length < 16) this.notices.push(taskView(task, 4096)); else this.overflowNotices++;
+    if (this.notices.length < 16) this.notices.push(task); else this.overflowNotices++;
     this.noticeTimer ??= setTimeout(() => this.flushNotices(), 250);
   }
   private flushNotices(): void {
@@ -331,13 +332,12 @@ export class SubagentRegistry {
     const triggerTurn = this.noticeTriggersTurn;
     this.notices = []; this.overflowNotices = 0; this.noticeTriggersTurn = false; this.noticeTimer = undefined;
     if (this.closed || !count) return;
-    const tasks: ReturnType<typeof taskView>[] = [];
-    for (const notice of pending) {
-      const output = clipJson(notice.output, 1024, true);
-      const compact = {...notice, output, outputTruncated: notice.outputTruncated || output.length < notice.output.length};
+    const tasks: ReturnType<typeof taskSummary>[] = [];
+    if (count > 1) for (const task of pending) {
+      const compact = taskSummary(task, 1024);
       if (Buffer.byteLength(JSON.stringify([...tasks, compact]), 'utf8') <= 12000) tasks.push(compact);
     }
-    const value = count === 1 ? pending[0] : {tasks, additionalCompletions: count - tasks.length};
+    const value = count === 1 ? taskSummary(pending[0], 4096) : {tasks, additionalCompletions: count - tasks.length};
     try { this.options.notify?.(JSON.stringify(value), {triggerTurn, deliverAs: triggerTurn ? 'followUp' : 'nextTurn'}); }
     catch (error) { this.notificationFailed(pending.map(task => task.id), error); }
   }
@@ -378,7 +378,7 @@ export class SubagentRegistry {
     const toolCalls = new Map<string, string>();
     let lastUpdateAt = 0;
     const consume = (line: string) => {
-      if (/^\{"type":"(?:message_start|tool_execution_update|turn_end|agent_end|entry_appended|compaction_end)"[,}]/.test(line)) return;
+      if (UNREAD_RECORD.test(line)) return;
       try {
         const event = JSON.parse(line);
         if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string' && event.toolCallId.length <= 256) {
@@ -440,6 +440,7 @@ export class SubagentRegistry {
         while (offset < text.length) {
           const end = text.indexOf('\n', offset);
           const segment = text.slice(offset, end < 0 ? text.length : end);
+          if (!skipping && !pending && UNREAD_RECORD.test(segment)) skipping = true;
           if (!skipping) {
             const bytes = Buffer.byteLength(segment, 'utf8');
             if (pendingBytes + bytes > CAP * 4) {
@@ -452,9 +453,8 @@ export class SubagentRegistry {
                 entry.result.usageIncomplete = true;
               }
               skipping = true;
-              entry.result.droppedRecords++;
               pending = '';
-              failedCall = ''; consecutiveFailures = 0; toolCalls.clear();
+              if (!UNREAD_RECORD.test(prefix)) { entry.result.droppedRecords++; failedCall = ''; consecutiveFailures = 0; toolCalls.clear(); }
             } else { pending += segment; pendingBytes += bytes; }
           }
           if (end < 0) break;

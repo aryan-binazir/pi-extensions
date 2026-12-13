@@ -1,4 +1,4 @@
-import { fixtureModelRegistry } from '../extensions/subagents/test-support.ts';
+import { fixtureModelRegistry, parsed } from '../extensions/subagents/test-support.ts';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,19 +28,19 @@ test('stock Pi permissions gate preset children and workflow replay', async () =
     const baseContext = runner.createToolContext('stock-fixture', undefined);
     const ctx = Object.assign({...baseContext, tools: baseContext.tools, executeTool: baseContext.executeTool},
       {model: {provider: 'test', id: 'fixture'}, thinkingLevel: 'off', modelRegistry: fixtureModelRegistry()});
-    const execute = async (name: string, params: any) => await session!.getToolDefinition(name)!.execute(name, params, undefined, undefined, ctx) as any;
+    const execute = async (name: string, params: any) => parsed(await session!.getToolDefinition(name)!.execute(name, params, undefined, undefined, ctx) as any);
     const expectedTools = new Map<string, string[]>();
     for (const preset of [undefined, 'reader', 'writer']) {
       const result = await execute('subagent', {task: 'Synthetic child', ...(preset ? {preset} : {})});
-      assert.ok(result.details.id);
-      expectedTools.set(result.details.id, preset === 'reader' ? ['read'] : ['bash', 'edit', 'read', 'write']);
+      assert.ok(result.value.id);
+      expectedTools.set(result.value.id, preset === 'reader' ? ['read'] : ['bash', 'edit', 'read', 'write']);
     }
     await assert.rejects(execute('subagent', {task: 'Forbidden explicit tool', tools: ['grep']}), /parent permissions/);
     const deadline = Date.now() + 5000;
-    let tasks = (await execute('subagent_status', {})).details;
+    let tasks = (await execute('subagent_status', {})).value;
     while (tasks.some((task: any) => !['succeeded', 'failed'].includes(task.status)) && Date.now() < deadline) {
       await new Promise(done => setTimeout(done, 20));
-      tasks = (await execute('subagent_status', {})).details;
+      tasks = (await execute('subagent_status', {})).value;
     }
     assert.equal(tasks.length, 3);
     for (const task of tasks) {
@@ -54,11 +54,11 @@ test('stock Pi permissions gate preset children and workflow replay', async () =
     await runner.emitInput('Retry this exact workflow', [], 'interactive');
     await execute('workflow', {source});
     assert.equal(replayPrompts, 1);
-    assert.equal((await execute('subagent_status', {})).details.length, 4, 'replay must not launch another child');
+    assert.equal((await execute('subagent_status', {})).value.length, 4, 'replay must not launch another child');
     session.setActiveToolsByName(session.getActiveToolNames().filter(name => name !== 'write'));
     await runner.emitInput('Permissions changed; run again', [], 'interactive');
     await execute('workflow', {source});
-    assert.equal((await execute('subagent_status', {})).details.length, 5, 'changed permissions require a fresh journal');
+    assert.equal((await execute('subagent_status', {})).value.length, 5, 'changed permissions require a fresh journal');
   } finally {
     await session?.extensionRunner?.emit({type: 'session_shutdown', reason: 'quit'});
     session?.dispose();

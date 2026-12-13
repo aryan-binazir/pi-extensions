@@ -14,7 +14,14 @@ test('Codex review limits', () => {
 test('review retry only retries recoverable errors', () => {
   const transient = ['503 Service Unavailable', 'HTTP 429 Too Many Requests', 'server overloaded', 'Rate limit exceeded', 'socket hang up', 'ECONNRESET', 'HTTP 502 Bad Gateway', 'stream disconnected'];
   for (const message of transient) assert.ok(isTransientProviderError(message), message);
-  for (const message of ['400 Bad Request', 'invalid prompt', 'Unauthorized', 'usage limit reached', 'context window exceeded']) {
+  for (const message of ['503', '529 {"type":"error","error":{"type":"api_error"}}', 'Provider API error (500): internal', 'request failed with status 504', 'status=502; url=x', 'status code 520']) {
+    assert.ok(isTransientProviderError(message), message);
+  }
+  for (const message of [
+    '400 Bad Request', 'invalid prompt', 'Unauthorized', 'usage limit reached', 'context window exceeded',
+    'Prompt is too long: 215512 tokens > 200000 maximum (request 512 KB)', "This model's maximum context length is 512 tokens",
+    'prompt is too long: 500 tokens > 400 maximum', 'claude -p failed (400): Prompt is too long (request 512 KB)',
+  ]) {
     assert.ok(!isTransientProviderError(message), message);
   }
   for (const [outcome, expected] of [
@@ -82,4 +89,10 @@ test('completion maps outcomes to Codex decisions and warnings', () => {
     decision: { type: 'denied', message: `Automatic approval review failed: guardian assessment was not valid JSON\n${REVIEW_FAILURE_INSTRUCTIONS}` },
     warning: 'Automatic approval review failed: guardian assessment was not valid JSON',
   });
+});
+
+test('a long provider error is capped in the denial and its warning', () => {
+  const completion = completeReview({ type: 'error', error: { type: 'session', message: `<html>${'E'.repeat(2_000_000)}`, transient: false } });
+  assert.ok(completion.decision.type === 'denied' && completion.decision.message.length < 1_500 && completion.decision.message.endsWith(REVIEW_FAILURE_INSTRUCTIONS));
+  assert.ok(completion.warning!.length < 1_100 && completion.warning!.startsWith('Automatic approval review failed: <html>E'));
 });

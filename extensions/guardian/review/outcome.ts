@@ -1,6 +1,7 @@
 // Ported from openai/codex codex-rs/ext/guardian-reviewer/src/{lib,outcome,retry,completion}.rs @ ce0323f (Apache-2.0);
 // see docs/licenses/README.md. Pi reports provider failures as text, so transient errors are recognized from
 // the message instead of Codex's structured error info.
+import { truncateText } from './context.ts';
 import { type GuardianAssessment, type GuardianAssessmentOutcome, parseGuardianAssessment } from './assessment.ts';
 import { REJECTION_INSTRUCTIONS, renderGuardianRejection, REVIEW_FAILURE_INSTRUCTIONS, TIMEOUT_INSTRUCTIONS } from './prompts.ts';
 
@@ -23,9 +24,17 @@ export type ReviewDecision =
   | { type: 'timed_out'; message: string }
   | { type: 'abort' };
 
-/** Rate limits, overload, 408/429/5xx and dropped connections: the failures Codex retries. */
+const MAX_ERROR_TOKENS = 250;
+
+export const isTransientStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status <= 599);
+
+/**
+ * Rate limits, overload, 408/429/5xx and dropped connections: the failures Codex retries. A status counts only
+ * where providers put one (leading, in parentheses, or after status/HTTP/code/error), not any 5xx-looking number.
+ */
 export function isTransientProviderError(message: string): boolean {
-  return /\b(408|429|5\d\d)\b|overload|rate.?limit|temporar|unavailable|timed? ?out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|disconnect|fetch failed|network/i.test(message);
+  return /^\s*(?:408|429|5\d\d)\b|\((?:408|429|5\d\d)\)|\b(?:status|http|code|error)\W{0,3}(?:408|429|5\d\d)\b/i.test(message)
+    || /overload|rate.?limit|temporar|unavailable|timed? ?out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|disconnect|fetch failed|network/i.test(message);
 }
 
 export function assessmentOutcome(text: string): ReviewOutcome {
@@ -79,7 +88,7 @@ export function completeReview(outcome: ReviewOutcome): ReviewCompletion {
       return { decision: { type: 'timed_out', message: TIMEOUT_INSTRUCTIONS }, warning: 'Automatic approval review timed out while evaluating the requested approval.' };
     }
     if (error.type === 'cancelled') return { decision: { type: 'abort' } };
-    const rationale = `Automatic approval review failed: ${error.message}`;
+    const rationale = `Automatic approval review failed: ${truncateText(error.message, MAX_ERROR_TOKENS)}`;
     return { decision: { type: 'denied', message: `${rationale}\n${REVIEW_FAILURE_INSTRUCTIONS}` }, warning: rationale };
   }
   const { assessment } = outcome;

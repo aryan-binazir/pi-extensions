@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Type } from 'typebox';
 import type { ExtensionFactory, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import type { createGuardianBashTool } from './bash.ts';
-import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, registerSessionResourceCleanup, type TranscriptContext } from '@earendil-works/pi-ai';
 import { withPi } from '../../tests/pi-session.ts';
 import { DEFAULT_GUARDIAN_CONFIG, GUARDIAN_ENABLED_EVENT, GUARDIAN_STATUS_EVENT } from './config.ts';
 import { APPROVAL_AUDIT_ENTRY_TYPE, type ApprovalAuditEntry } from './approvals.ts';
@@ -496,6 +496,92 @@ test('a Guardian that cannot start still replaces bash, write and edit with tool
   assert.match(notices.join('\n'), /Guardian could not start/);
 });
 
+
+/** Makes the next Guardian built in this process get `probe` as its sandbox probe, by running in a cwd that already has one. */
+function useSandboxProbe(t: test.TestContext, probe: Promise<unknown>): string {
+  const dir = canonicalTempDir(t, 'guardian-probe-'), previous = process.cwd();
+  const registry = globalThis as unknown as Record<symbol, Map<string, Promise<unknown>> | undefined>;
+  const probes = registry[Symbol.for('pi-interactive:guardian.sandbox-probes.v1')]!;
+  probe.catch(() => {});
+  probes.set(dir, probe);
+  process.chdir(dir);
+  t.after(() => { process.chdir(previous); probes.delete(dir); });
+  return dir;
+}
+
+test('Guardian loads without waiting for the sandbox probe, decides nothing until it settles, and a failed probe blocks everything', async t => {
+  let fail!: (error: Error) => void;
+  const dir = useSandboxProbe(t, new Promise((_resolve, reject) => { fail = reject; }));
+  const target = join(dir, 'ran.txt');
+  type Handler = (...args: unknown[]) => Promise<unknown>;
+  const tools = new Map<string, Handler>(), handlers = new Map<string, Handler>(), notices: string[] = [];
+  let command!: Handler;
+  await guardian({
+    registerTool: (tool: { name: string; execute: Handler }) => { tools.set(tool.name, tool.execute); },
+    on: (event: string, handler: Handler) => { handlers.set(event, handler); },
+    registerCommand: (_name: string, options: { handler: Handler }) => { command = options.handler; },
+    getAllTools: () => [{ name: 'mutate', description: 'Synthetic mutation', sourceInfo: { path: 'builtin:mcp' } }],
+    events: { emit() {} }, getSettings: () => ({}), getCommands: () => [], appendEntry() {}, sendMessage() {},
+  } as never);
+  const ctx = { cwd: dir, hasUI: true, ui: { notify: (message: string) => { notices.push(message); }, setStatus() {} }, sessionManager: { getSessionId: () => 'session', getBranch: () => [] } };
+  const event = { systemPromptOptions: { contextFiles: [], sections: {} as Record<string, unknown> } };
+  const calls = {
+    bash: tools.get('bash')!('1', { command: `touch ${target}` }, undefined, undefined, ctx),
+    write: tools.get('write')!('2', { path: target, content: 'x' }, undefined, undefined, ctx),
+    edit: tools.get('edit')!('3', { path: target, edits: [{ oldText: 'a', newText: 'b' }] }, undefined, undefined, ctx),
+    connector: handlers.get('tool_call')!({ toolName: 'mutate', toolCallId: '4', input: {} }, ctx),
+    sessionStart: handlers.get('session_start')!({}, ctx),
+    beforeAgentStart: handlers.get('before_agent_start')!(event, ctx),
+    command: command('off', ctx),
+  };
+  let settled = 0;
+  for (const call of Object.values(calls)) call.then(() => { settled++; }, () => { settled++; });
+  await delay(100);
+  assert.equal(settled, 0, 'nothing is decided while the probe is pending');
+  assert.ok(!existsSync(target));
+
+  fail(new Error('synthetic probe failure'));
+  const blocked = /Guardian could not start, so commands, file changes and review-required connector calls are blocked: synthetic probe failure\. Fix it and run \/reload\./;
+  for (const name of ['bash', 'write', 'edit'] as const) await assert.rejects(calls[name], blocked);
+  const gate = await calls.connector as { block: boolean; reason: string };
+  assert.equal(gate.block, true);
+  assert.match(gate.reason, blocked);
+  await Promise.all([calls.sessionStart, calls.beforeAgentStart, calls.command]);
+  assert.equal(notices.length, 2, 'session start and /guardian each report the failure');
+  for (const notice of notices) assert.match(notice, blocked);
+  assert.deepEqual(event.systemPromptOptions.sections, {}, 'a Guardian that could not start describes no permissions');
+  await assert.rejects(tools.get('bash')!('5', { command: `touch ${target}` }, undefined, undefined, ctx), blocked, '/guardian off did not turn the failed Guardian off');
+  assert.ok(!existsSync(target));
+});
+
+test('a failed sandbox probe blocks every command and file change in a real session', async t => {
+  const dir = useSandboxProbe(t, Promise.reject(new Error('synthetic probe failure')));
+  const target = join(dir, 'ran.txt');
+  await withPi({ extensions: [guardian], responses: [
+    fauxAssistantMessage([fauxToolCall('bash', { command: `touch ${target}` }), fauxToolCall('write', { path: target, content: 'x' })]),
+    fauxAssistantMessage('Stopped.'),
+  ] }, async ({ session }) => {
+    await session.prompt('Go.');
+    const results = toolResults(session.messages);
+    assert.equal(results.length, 2);
+    for (const result of results) {
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text ?? '', /Guardian could not start[\s\S]*synthetic probe failure/);
+    }
+    assert.ok(!existsSync(target));
+  });
+});
+
+test('ending a session releases what the reviewer\'s provider pooled under Guardian\'s session id', async t => {
+  const released: string[] = [];
+  t.after(registerSessionResourceCleanup(id => { released.push(id); }));
+  let sessionId!: string;
+  await withPi({ extensions: [guardian] }, async ({ session }) => {
+    sessionId = session.sessionManager.getSessionId();
+    assert.deepEqual(released.filter(id => id.startsWith('guardian-')), []);
+  });
+  assert.deepEqual(released.filter(id => id.startsWith('guardian-')), [`guardian-${sessionId}`]);
+});
 
 test('a late human decision cannot append an old audit into the current Pi session', async () => {
   let bash!: ReturnType<typeof createGuardianBashTool>;

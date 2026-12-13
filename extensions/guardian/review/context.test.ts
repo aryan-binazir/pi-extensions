@@ -576,6 +576,11 @@ test('a call keeps its record when an argument is not shown by the planned actio
   assert.equal(kept(bash, { command: 'test' }), true, 'part of a command is not the command');
   assert.equal(kept(bash, { command: 'make test', justification: '' }), true);
   assert.equal(kept(bash, { command: 'make test', timeout: null, prefix_rule: undefined }), false, 'an unset argument says nothing');
+  assert.equal(kept(bash, { command: 'make test', prefix_rule: ['bash', '-lc', 'set -e\nmake test'] }), true, 'a value shown under another key');
+  assert.equal(kept(bash, { command: 'make test', dir: '/repo', tool: 'bash' }), true);
+  assert.equal(kept(bash, { command: 'make test', cwd: '/repo' }), false);
+  assert.equal(kept({ ...bash, command: ['bash', '-lc', 'ls /tmp/30'] }, { command: 'ls /tmp/30', timeout: '30' }), true);
+  assert.equal(kept(bash, { path: 'test' }), true, 'only a command is read against the script');
 
   const edits = [{ oldText: 'a', newText: 'b' }];
   const edit = { tool: 'edit', cwd: '/repo', files: ['/repo/src/a.ts'], edits, environment_id: 'local' };
@@ -591,4 +596,11 @@ test('a call keeps its record when an argument is not shown by the planned actio
   assert.equal(kept(connector, structuredClone(input)), false);
   assert.equal(kept(connector, { ...input, nested: { ...input.nested, count: 3 } }), true);
   assert.equal(kept({ ...connector, arguments: {} }, {}), false);
+  assert.equal(kept(connector, { ...input, cwd: '/repo' }), true);
+  assert.equal(kept(connector, { channel: 'C1' }), true);
+
+  const call = { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'make deploy' } };
+  const again = { id: 'c1', action: { tool: 'bash', command: ['bash', '-lc', 'make deploy'], cwd: '/repo' } };
+  assert.deepEqual(collectReviewEvidence([assistant([call]), toolResult('c1', 'bash', 'ok'), assistant([call])] as never, { pendingCall: again }).transcript.map(entry => entry.text),
+    ['{"command":"make deploy"}', 'ok'], 'an earlier call that reused the id keeps its record');
 });

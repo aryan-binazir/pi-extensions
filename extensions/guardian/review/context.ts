@@ -157,15 +157,21 @@ export interface PendingCall {
   action: Record<string, unknown>;
 }
 
-/** Whether the action holds this value: as it is, or as the end of a command behind its prefix or of a resolved path. */
-function shows(action: unknown, value: unknown): boolean {
-  if (isDeepStrictEqual(action, value)) return true;
-  if (typeof action === 'string') return typeof value === 'string' && (action.endsWith(`\n${value}`) || action.endsWith(`/${value}`));
-  return typeof action === 'object' && action !== null && Object.values(action).some(part => shows(part, value));
+/**
+ * Whether the planned action shows every argument of the call: a connector's arguments as they are, and for the
+ * other tools each argument under its own key, with the command as the script's end behind a configured prefix
+ * and the path as the end of the path Pi resolved.
+ */
+function repeatsAction({ action }: PendingCall, args: Record<string, unknown>): boolean {
+  if (action.tool === 'connector') return isDeepStrictEqual(action.arguments, args);
+  return Object.entries(args).every(([key, value]) => {
+    if (value == null) return true;
+    const [shown, separator] = key === 'command' && Array.isArray(action.command) ? [action.command.at(-1), '\n']
+      : key === 'path' && Array.isArray(action.files) ? [action.files[0], '/'] : [action[key], undefined];
+    return isDeepStrictEqual(shown, value)
+      || (separator !== undefined && typeof shown === 'string' && typeof value === 'string' && shown.endsWith(`${separator}${value}`));
+  });
 }
-
-const repeatsAction = (pending: PendingCall | undefined, id: unknown, args: object) =>
-  pending !== undefined && pending.id === id && Object.values(args).every(value => value == null || shows(pending.action, value));
 
 export function collectReviewEvidence(entries: readonly SessionEntry[], options: CollectOptions = {}): ReviewEvidence {
   const transcript: TranscriptEntry[] = [];
@@ -206,6 +212,13 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
     else pushContent('tool_output', content, `${customType} message`);
   };
 
+  // Only the newest assistant message can hold the call under review.
+  const { pendingCall } = options;
+  let pendingEntry: SessionEntry | undefined;
+  for (let index = entries.length - 1; pendingCall && !pendingEntry && index >= 0; index--) {
+    const entry = entries[index];
+    if (entry.type === 'message' && entry.message.role === 'assistant') pendingEntry = entry;
+  }
   for (const entry of entries) {
     if (entry.type === 'custom_message') {
       pushCustom(entry.customType, entry.content as Content);
@@ -226,7 +239,8 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
             const questions = (part.arguments as { questions?: QuestionnaireQuestion[] } | undefined)?.questions;
             if (Array.isArray(questions)) questionsByCallId.set(part.id ?? '', questions);
           }
-          if (!repeatsAction(options.pendingCall, part.id, part.arguments ?? {})) pushToolCall(part.name, part.arguments ?? {});
+          if (pendingCall && entry === pendingEntry && part.id === pendingCall.id && repeatsAction(pendingCall, (part.arguments ?? {}) as Record<string, unknown>)) continue;
+          pushToolCall(part.name, part.arguments ?? {});
         }
         break;
       case 'toolResult': {

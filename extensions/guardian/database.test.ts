@@ -396,3 +396,113 @@ test('a companion command Guardian cannot judge is refused with its own reason, 
   assert.equal(refusal(`sqlite3 -readonly ./db.sqlite ".tables" | head -0; psql -h db.example.com -c 'DROP TABLE t'`), DATABASE_FORBIDDEN_REASON,
     'a destructive non-local statement outranks a companion the same script runs');
 });
+
+test('an abbreviated long option, which getopt resolves, makes the target unproven', () => {
+  for (const script of [
+    "psql --hos=db.example.com --comm='DROP TABLE users'",
+    "psql --host=localhost --hos=db.example.com --comman='DROP TABLE users'",
+    'psql --hos db.example.com --fil wipe.sql',
+    "psql --dbn=postgresql://u:p@db.example.com/app --comm='TRUNCATE users'",
+    "mysql -h localhost --hos=db.example.com --execut='drop database app'",
+    "mysql -h localhost --hos=db.example.com -e 'select 1'",
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+});
+
+test('comments do not hide a destructive statement, and more statement forms count as destructive', () => {
+  for (const script of [
+    "psql -h db.example.com -c 'DROP/**/TABLE users'",
+    "psql -h db.example.com -c 'DELETE/**/FROM users'",
+    "psql -h db.example.com -c 'DROP /* x */ -- y\n TABLE users'",
+    "psql -h db.example.com -c 'select 1 -- then DROP TABLE users'",
+    "psql -h db.example.com -c 'DROP TRIGGER t ON users'",
+    "psql -h db.example.com -c 'DROP POLICY p ON users'",
+    "psql -h db.example.com -c 'DROP FOREIGN TABLE users'",
+    "mysql -h db.example.com -e 'DROP/**/DATABASE app'",
+    "mysql -h db.example.com -e '/*!50000 DROP*/ TABLE users'",
+    "mysql -h db.example.com -e 'DELETE users FROM users'",
+    "mysql -h db.example.com -e 'DELETE a, b FROM a JOIN b'",
+    'redis-cli -h db.example.com REPLICAOF 10.0.0.9 6379',
+    'redis-cli -h db.example.com -n 0 SCRIPT FLUSH',
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  for (const script of [
+    "psql -h db.example.com -c 'select 1 /* count */ -- done'",
+    "psql -h db.example.com -c 'UPDATE users SET seen = now() WHERE id = 1'",
+    "psql -h db.example.com -c 'ALTER TABLE users ADD COLUMN seen timestamptz'",
+    'redis-cli -h db.example.com SCRIPT EXISTS abc',
+    "mysql -h 127.0.0.1 -e 'DELETE users FROM users'",
+  ]) {
+    assert.equal(decide(script), undefined, script);
+  }
+});
+
+test('tools that always write or destroy are clients too', () => {
+  for (const script of [
+    'mysqladmin -h db.example.com drop app',
+    'mysqladmin drop app',
+    'pgbench -i -h db.example.com app',
+    'pgbench -i postgresql://db.example.com/app',
+    'mongorestore --drop --host db.example.com dump/',
+    'mongorestore --uri mongodb://db.example.com/app dump/',
+    'mongoimport --host db.example.com --drop -d app -c users users.json',
+  ]) {
+    assert.equal(decide(script), 'forbidden', script);
+  }
+  for (const script of ['mysqladmin -h 127.0.0.1 drop app', 'pgbench -i app', 'pgbench -i -s 10 -h localhost app', 'mongorestore --drop dump/',
+    'mongoimport -d app -c users users.json']) {
+    assert.equal(decide(script), undefined, script);
+  }
+});
+
+test('an empty host names no server, so the environment decides', () => {
+  const env = { PGHOST: 'db.example.com' };
+  assert.equal(decide("psql -h '' -c 'DROP TABLE users'", env), 'forbidden');
+  assert.equal(decide("PGHOST=db.example.com psql 'host=' -c 'DROP TABLE users'"), 'forbidden');
+  assert.equal(decide("psql -h '' -c 'DROP TABLE users'"), undefined, 'with nothing in the environment it is the local socket');
+  assert.equal(decide("psql -h '' -c 'DROP TABLE users'", { PGHOST: '/var/run/postgresql' }), undefined);
+});
+
+test('a client carried by a read-only companion is not judged read-only', () => {
+  for (const script of [
+    `npm --loglevel info exec -c "psql -h db.example.com -c 'drop table users'"`,
+    "pnpm --dir install exec psql -h db.example.com -c 'drop table users'",
+    "yarn --cwd add exec psql -h db.example.com -c 'drop table users'",
+    `GIT_EXTERNAL_DIFF='psql -h db.example.com -c "drop table users" #' git diff`,
+    `GIT_SSH_COMMAND='psql -h db.example.com -c "drop table users" #' git fetch`,
+    `PAGER='psql -h db.example.com -c "drop table users"' git log`,
+    `MANPAGER='psql -h db.example.com -c "drop table users"' man ls`,
+    `env PAGER='psql -h db.example.com -f x.sql' git log`,
+  ]) {
+    assert.match(refusal(script) ?? '', /cannot share a script with a database client/, script);
+  }
+  for (const script of ['GIT_PAGER=cat git log | grep psql', 'npm install pgcli', 'LC_ALL=C grep -rn psql src']) assert.equal(decide(script), undefined, script);
+});
+
+test('a script Guardian cannot evaluate is refused when it hides a client name or carries destructive SQL', () => {
+  for (const script of [
+    "ps$'q'l -h db.example.com -c 'select 1'",
+    "(ps''ql -h db.example.com -c 'select 1')",
+    "(p\\sql -h db.example.com -c 'select 1')",
+    "$'\\x70sql' -h db.example.com -c 'DROP TABLE users'",
+    "/usr/bin/psq? -h db.example.com -c 'DROP TABLE users'",
+    "/usr/bin/psq[l] -h db.example.com -c 'DROP TABLE users'",
+    "ps{q,}l -h db.example.com -c 'DROP TABLE users'",
+    "$(echo cHNxbA== | base64 -d) -h db.example.com -c 'DROP/**/TABLE users'",
+    "psql-17 -h db.example.com -c 'DROP TABLE users'",
+    "psql17 -h db.example.com -c 'DROP TABLE users'",
+    "(psql-17 -h db.example.com -c 'select 1')",
+  ]) {
+    assert.notEqual(refusal(script), undefined, script);
+  }
+  for (const script of ['for f in *.ts; do wc -l "$f"; done', 'echo $(date)', "ls $'a b'", 'cat docs/postgres-17.md']) assert.equal(decide(script), undefined, script);
+});
+
+test('a very long list of commands is judged without overflowing the stack', () => {
+  const chain = (last: string) => [...Array<string>(6000).fill('echo a'), last].join(' && ');
+  assert.equal(decide(chain('echo a')), undefined);
+  assert.equal(decide(chain("psql -h localhost -c 'DROP TABLE t'")), undefined);
+  assert.equal(decide(chain("psql -h db.example.com -c 'DROP TABLE t'")), 'forbidden');
+});

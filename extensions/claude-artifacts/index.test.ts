@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import claudeArtifacts from './index.ts';
 import { withPi } from '../../tests/pi-session.ts';
+import { terminalText } from '../terminal-text.ts';
 
 const fakeClaude = fileURLToPath(new URL('../../tests/fixtures/fake-claude.mjs', import.meta.url));
 const noTmux = spawnSync('tmux', ['-V']).status === 0 ? false : 'tmux is not installed';
@@ -33,14 +34,33 @@ async function setup(t: TestContext, scenario: Record<string, unknown> = {}) {
     await rm(root, { recursive: true, force: true });
   });
   const fakeLog = async () => (await readFile(env.FAKE_CLAUDE_LOG, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  return { root, cwd, ctx, tools, handlers, confirms, fakeLog, run: (name: string, params: object, context: object = ctx, signal?: AbortSignal) => tools.get(name).execute(`call-${name}`, params, signal, undefined, context) };
+  return { root, bin, cwd, ctx, tools, handlers, confirms, fakeLog, run: (name: string, params: object, context: object = ctx, signal?: AbortSignal) => tools.get(name).execute(`call-${name}`, params, signal, undefined, context) };
 }
 
-test('list returns the artifacts Claude Code reports', { skip: noTmux }, async t => {
-  const { run } = await setup(t, { responses: { list: { artifacts: [deck], total: 1, pins_enabled: true } } });
+const data = (result: { content: { text: string }[] }) => JSON.parse(result.content[0].text);
+
+test('list returns the artifacts Claude Code reports, one per line and only once', { skip: noTmux }, async t => {
+  const { run } = await setup(t, { responses: { list: { artifacts: [deck, { ...deck, title: 'Two\tlines\nhere' }], total: 2, pins_enabled: true } } });
   const result = await run('claude_artifact_list', {});
-  assert.deepEqual(result.details, { artifacts: [deck], total: 1 });
-  assert.match(result.content[0].text, /Deck/);
+  assert.equal(result.content[0].text, `2 of 2 artifacts\nupdatedAt\turl\ttitle\n${deck.updatedAt}\t${deck.url}\tDeck\n${deck.updatedAt}\t${deck.url}\tTwo lines here`);
+  assert.equal(result.details, undefined);
+});
+
+test('after the handshake the job polls tmux once per tick without capturing the screen', { skip: noTmux }, async t => {
+  const { run, root, bin, fakeLog } = await setup(t, { stall: 'list' });
+  const tmuxLog = join(root, 'tmux.log'), realTmux = spawnSync('sh', ['-c', 'command -v tmux']).stdout.toString().trim();
+  await writeFile(join(bin, 'tmux'), `#!/bin/sh\necho "$*" >> "${tmuxLog}"\nexec "${realTmux}" "$@"\n`); await chmod(join(bin, 'tmux'), 0o755);
+  const controller = new AbortController();
+  const job = run('claude_artifact_list', {}, undefined, controller.signal).catch((error: Error) => error.message);
+  for (const deadline = Date.now() + 10_000; !(await fakeLog().catch(() => [])).some(entry => entry.event === 'PreToolUse') && Date.now() < deadline;) await delay(50);
+  await delay(1_000);
+  controller.abort();
+  assert.match(await job, /cancelled/);
+  const calls = (await readFile(tmuxLog, 'utf8')).trim().split('\n').map(line => line.replace(/^-S \S+ /, ''));
+  const polls = calls.filter(call => call.includes('#{pane_dead}')), bare = polls.filter(call => !call.includes('capture-pane'));
+  assert.ok(bare.length >= 2, calls.join('\n'));
+  assert.deepEqual(polls.slice(-bare.length), bare);
+  assert.deepEqual(calls.filter(call => !call.includes('#{pane_dead}')).map(call => call.split(' ').find(word => /^[a-z]+-[a-z]+$/.test(word))), ['new-session', 'kill-server']);
 });
 
 test('a folder-trust dialog stops the job and says how to trust the helper folder once', { skip: noTmux }, async t => {
@@ -85,7 +105,7 @@ test('an approved publish shows the staged page, survives a forced call and retu
   const { run, cwd, root, confirms, fakeLog } = await setup(t, { calls: [{ from: 0, add: { force: true } }, { from: 0, add: { icon: 'chart' } }], responses: { publish: published } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_publish', { path: 'q3.html', title: 'Q3 numbers' });
-  assert.deepEqual(result.details, { url: published.url, version: '1792524027-15b0', title: 'Q3', artifactId: published.artifact_id, audience: 'owner', warnings: published.warnings });
+  assert.deepEqual(data(result), { url: published.url, version: '1792524027-15b0', title: 'Q3', artifactId: published.artifact_id, audience: 'owner', warnings: published.warnings });
   assert.match(confirms[0], new RegExp(`${join(cwd, 'q3.html')}[\\s\\S]*Q3 numbers[\\s\\S]*${pageHash}[\\s\\S]*<h1>Q3 numbers</h1>`));
   const calls = (await fakeLog()).filter(entry => entry.event === 'PreToolUse');
   assert.deepEqual(calls.map(entry => entry.output.hookSpecificOutput.permissionDecision), ['deny', 'allow']);
@@ -102,7 +122,7 @@ test('update reads the live artifact and republishes when it is still at base_ve
   const { run, cwd, confirms, fakeLog } = await setup(t, { responses: { read: read('1792524027-15b0'), publish: updated } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
-  assert.deepEqual(result.details, { published: true, url: published.url, version: '1792524571-abe6', baseVersion: '1792524027-15b0' });
+  assert.deepEqual(data(result), { published: true, url: published.url, version: '1792524571-abe6', baseVersion: '1792524027-15b0' });
   assert.match(confirms[0], new RegExp(`${published.url}[\\s\\S]*1792524027-15b0`));
   const allowed = (await fakeLog()).filter(entry => entry.event === 'PreToolUse').map(entry => entry.body.tool_input);
   assert.deepEqual(allowed.map(input => input.action), ['read', 'publish']);
@@ -113,9 +133,9 @@ test('update publishes nothing when the live artifact moved past base_version, a
   const { run, cwd, fakeLog } = await setup(t, { responses: { read: read('1792524210-5480'), publish: updated } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
-  assert.equal(result.details.published, false);
-  assert.equal(result.details.liveVersion, '1792524210-5480');
-  assert.equal(await readFile(result.details.sourceFile, 'utf8'), liveSource);
+  assert.equal(data(result).published, false);
+  assert.equal(data(result).liveVersion, '1792524210-5480');
+  assert.equal(await readFile(data(result).sourceFile, 'utf8'), liveSource);
   assert.ok(!(await fakeLog()).some(entry => entry.event === 'PreToolUse' && entry.body.tool_input.action === 'publish'));
 });
 
@@ -124,8 +144,8 @@ test('a publish the service refuses because someone else published first comes b
   const { run, cwd } = await setup(t, { responses: { read: read('1792524027-15b0') }, failures: { publish: refusal } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
-  assert.deepEqual([result.details.published, result.details.liveVersion], [false, '1792524802-1a28']);
-  assert.equal(await readFile(result.details.sourceFile, 'utf8'), refusal);
+  assert.deepEqual([data(result).published, data(result).liveVersion], [false, '1792524802-1a28']);
+  assert.equal(await readFile(data(result).sourceFile, 'utf8'), refusal);
 });
 
 test('any other Artifact failure is an error, not a conflict', { skip: noTmux }, async t => {
@@ -137,8 +157,9 @@ test('any other Artifact failure is an error, not a conflict', { skip: noTmux },
 test('read needs no approval and saves the live source for the model', { skip: noTmux }, async t => {
   const { run, ctx, confirms } = await setup(t, { responses: { read: read('1792524210-5480') } });
   const result = await run('claude_artifact_read', { url: published.url }, { ...ctx, hasUI: false });
-  assert.deepEqual({ ...result.details, sourceFile: undefined }, { url: published.url, title: 'Q3', version: '1792524210-5480', owned: true, sourceFile: undefined });
-  assert.equal(await readFile(result.details.sourceFile, 'utf8'), liveSource);
+  assert.deepEqual({ ...data(result), sourceFile: undefined }, { url: published.url, title: 'Q3', version: '1792524210-5480', owned: true, sourceFile: undefined });
+  assert.equal(await readFile(data(result).sourceFile, 'utf8'), liveSource);
+  assert.equal(result.details, undefined);
   assert.deepEqual(confirms, []);
 });
 
@@ -296,7 +317,7 @@ test('an update publishes only after the read result shows base_version, even wh
   const { run, cwd, fakeLog } = await setup(t, { parallel: true, responses: { read: read('1792524210-5480'), publish: updated } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
-  assert.equal(result.details.published, false);
+  assert.equal(data(result).published, false);
   const decisions = (await fakeLog()).filter(entry => entry.event === 'PreToolUse').map(entry => [entry.body.tool_input.action, entry.output?.hookSpecificOutput?.permissionDecision]);
   assert.deepEqual(decisions, [['read', 'allow'], ['publish', 'deny']]);
 });
@@ -307,8 +328,8 @@ test('a refusal that names no live version points the model to claude_artifact_r
   const { run, cwd } = await setup(t, { responses: { read: read('1792524027-15b0') }, failures: { publish: refusal } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
-  assert.deepEqual([result.details.published, result.details.liveVersion], [false, undefined]);
-  assert.match(result.details.reason, /claude_artifact_read/);
+  assert.deepEqual([data(result).published, data(result).liveVersion], [false, undefined]);
+  assert.match(data(result).reason, /claude_artifact_read/);
 });
 
 test('a result missing the fields the tool reports is an error, not an empty success', { skip: noTmux }, async t => {
@@ -319,7 +340,7 @@ test('a result missing the fields the tool reports is an error, not an empty suc
 test('Claude Code dying after the job started fails it without waiting for the timeout', { skip: noTmux }, async t => {
   const { run } = await setup(t, { exitAfterPrompt: true });
   const started = Date.now();
-  await assert.rejects(run('claude_artifact_list', {}), /exited/);
+  await assert.rejects(run('claude_artifact_list', {}), /exited before finishing the job\.\nLast screen:\n[\s\S]*fake claude crashed/);
   assert.ok(Date.now() - started < 10_000);
 });
 
@@ -341,6 +362,29 @@ test('the approval preview shows the first lines and marks the rest as clipped',
   await assert.rejects(run('claude_artifact_publish', { path: 'long.html' }, { ...ctx, ui: { confirm: async (_title: string, message: string) => { shown = message; return false; } } }), /declined/);
   assert.match(shown, /<p>line 20<\/p>\n…$/);
   assert.doesNotMatch(shown, /line 21/);
+});
+
+test('the approval preview of any page equals the first 20 lines and 2,000 characters of its whole text', async t => {
+  const { run, cwd, ctx } = await setup(t);
+  const pages = {
+    short: 'one\ntwo\n',
+    'trailing blank lines': `${'x\n'.repeat(19)}\n\n \n`,
+    'long line': 'a'.repeat(9_000),
+    'many lines': '<p>line</p>\n'.repeat(3_000),
+    'three-byte characters': '\u20ac'.repeat(5_000),
+    'four-byte characters': '\u{1F600}'.repeat(3_000),
+    'text, then only spaces past the head': `a${' '.repeat(20_000)}`,
+    'short text, more after the head': `a\n${' '.repeat(9_000)}b`,
+    'invalid bytes': Buffer.concat([Buffer.from([0xff, 0xfe, 0xc3]), Buffer.alloc(9_000, 'z')]),
+  };
+  for (const [name, content] of Object.entries(pages)) {
+    await writeFile(join(cwd, 'page.html'), content);
+    let shown = '';
+    await assert.rejects(run('claude_artifact_publish', { path: 'page.html' }, { ...ctx, ui: { confirm: async (_title: string, message: string) => { shown = message; return false; } } }), /declined/);
+    const bytes = Buffer.from(content), text = bytes.toString('utf8'), preview = text.split('\n').slice(0, 20).join('\n').slice(0, 2_000);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    assert.equal(shown, terminalText([`File: ${join(cwd, 'page.html')}`, `SHA-256: ${sha256}`, `Size: ${bytes.length} bytes`, '', preview + (preview.length < text.trimEnd().length ? '\n…' : '')].join('\n')), name);
+  }
 });
 
 test('publish refuses pages over 10 MiB before asking', async t => {
@@ -449,7 +493,7 @@ for (const mutation of ['publish', 'update'] as const) {
     const { run, cwd, root, fakeLog } = await setup(t, { responses, ignoreHangup: true, observeStagedCleanup: true });
     await writeFile(join(cwd, 'q3.html'), page);
     const result = await run(tool, params);
-    assert.equal(result.details.version, published.version);
+    assert.equal(data(result).version, published.version);
     const log = await fakeLog(), sessions = log.filter(entry => entry.argv && entry.argv[0] !== '--version');
     assert.equal(sessions.length, 1);
     assert.equal(log.filter(entry => entry.event === 'UserPromptSubmit').length, 1);
@@ -502,20 +546,34 @@ test('a conflict keeps the whole refusal in the source file', { skip: noTmux }, 
   const { run, cwd } = await setup(t, { responses: { read: read('v1') }, failures: { publish: refusal } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: 'v1' });
-  assert.equal(result.details.liveVersion, 'v7');
-  assert.equal(await readFile(result.details.sourceFile, 'utf8'), refusal);
+  assert.equal(data(result).liveVersion, 'v7');
+  assert.equal(await readFile(data(result).sourceFile, 'utf8'), refusal);
 });
 
-test('a huge listing is cut to 500 entries with short fields, and says how many are missing', { skip: noTmux }, async t => {
+test('a listing shows 50 entries by default, up to 500 on request, with short fields and a count of the rest', { skip: noTmux }, async t => {
   const artifacts = Array.from({ length: 620 }, (_, index) => ({ title: `T${index}`, url: 'u', updatedAt: '2' }));
   artifacts[0] = { title: 'T'.repeat(20_000), url: 'u'.repeat(20_000), updatedAt: '2'.repeat(20_000) };
-  const { run } = await setup(t, { responses: { list: { artifacts, total: 620 } } });
-  const { details, content } = await run('claude_artifact_list', {});
-  assert.equal(details.artifacts.length, 500);
-  assert.equal(details.artifacts[0].title, 'T'.repeat(200));
-  assert.equal(details.total, 620);
-  assert.match(details.note, /120 more not shown/);
-  assert.ok(content[0].text.length < 30_000, `${content[0].text.length} chars`);
+  const { run } = await setup(t, { responses: { list: { artifacts, total: 700 } } });
+  const lines = async (params: object) => (await run('claude_artifact_list', params)).content[0].text.split('\n');
+  const byDefault = await lines({});
+  assert.equal(byDefault.length, 53);
+  assert.equal(byDefault[0], '50 of 620 artifacts (the service listed 620 of 700)');
+  assert.equal(byDefault[2], `${'2'.repeat(40)}\t${'u'.repeat(200)}\t${'T'.repeat(200)}`);
+  assert.equal(byDefault[51], '2\tu\tT49');
+  assert.equal(byDefault[52], '570 more not shown: raise limit (max 500) or use query.');
+  const most = await lines({ limit: 500 });
+  assert.equal(most.length, 503);
+  assert.equal(most[502], '120 more not shown: use query.');
+  assert.ok(most.join('\n').length < 10_000, `${most.join('\n').length} chars`);
+});
+
+test('a listing query matches titles without regard to case and counts only the matches', { skip: noTmux }, async t => {
+  const artifacts = [{ ...deck, title: 'Q3 Deck' }, { ...deck, title: 'Roadmap' }, { ...deck, title: 'old deck' }, { url: deck.url }];
+  const { run } = await setup(t, { responses: { list: { artifacts, total: 4 } } });
+  const text = async (params: object) => (await run('claude_artifact_list', params)).content[0].text;
+  assert.equal(await text({ query: 'DECK' }), `2 of 2 artifacts matching "DECK"\nupdatedAt\turl\ttitle\n${deck.updatedAt}\t${deck.url}\tQ3 Deck\n${deck.updatedAt}\t${deck.url}\told deck`);
+  assert.equal(await text({ query: 'deck', limit: 1 }), `1 of 2 artifacts matching "deck"\nupdatedAt\turl\ttitle\n${deck.updatedAt}\t${deck.url}\tQ3 Deck\n1 more not shown: raise limit (max 500) or use query.`);
+  assert.equal(await text({ query: 'nothing' }), '0 of 0 artifacts matching "nothing"');
 });
 
 test('a line break in the file name, title or base version cannot add lines to the approval dialog', async t => {

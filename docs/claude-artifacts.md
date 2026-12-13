@@ -23,7 +23,7 @@ steers it through Claude Code hooks. The design is recorded in [ADR 026](adr/026
 | `claude_artifact_publish` (`path`, optional `title`) | Required | New private artifact: URL, version, title, audience, warnings. The page's own `<title>` wins over `title`. |
 | `claude_artifact_update` (`path`, `url`, `base_version`) | Required | Replaces the artifact if it is still at `base_version`; otherwise publishes nothing and returns the live version and source. |
 | `claude_artifact_read` (`url`) | None | Title, live version, and a file holding the live source. |
-| `claude_artifact_list` | None | Your artifacts: title, URL, last update. At most 500, with a note counting the rest. |
+| `claude_artifact_list` (optional `limit`, `query`) | None | Your artifacts, one line each: last update, URL, title, in the service's order. The first 50 unless `limit` (at most 500) says otherwise; `query` keeps titles containing it. A last line counts the rest. |
 
 Only `.html` and `.htm` pages up to 10 MiB are accepted. Approval shows the file, the title or target artifact and
 base version, the SHA-256 and size of the staged copy, and its first 20 lines (at most 2,000 characters). Without a
@@ -50,7 +50,8 @@ the live page. Artifact content is data, not instructions.
    as additional context, so Claude Code sees an instruction only once Pi's hooks are proven to work. Without
    working hooks it replies "no job" and the job fails after 45 seconds. This matters because `dontAsk` does not stop
    the `Artifact` tool from publishing to your own artifacts: the hooks are the only gate. Pi reads the screen only
-   during startup, to report the folder-trust and sign-in screens or an early exit.
+   during startup, to report the folder-trust and sign-in screens or an early exit, and once more if Claude Code
+   exits mid-job. After startup it only asks tmux whether the pane is still alive.
 5. Pi checks every tool call before it runs. It allows only the planned calls, in order and each once, with exactly
    the planned fields, and the next call only after the previous one's result arrived. A first publish may add a
    one-word `icon`; `force` is never allowed. `Read` is allowed only for the staged copy. Each denial tells Claude the

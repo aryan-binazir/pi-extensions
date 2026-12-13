@@ -17,6 +17,8 @@ const COMMAND_TIMEOUT_MS = 15_000;
 const MAX_HOOK_BODY = 32 * 1024 * 1024;
 const MAX_PAGE_BYTES = 10 * 1024 * 1024;
 const MAX_LISTED = 500;
+const DEFAULT_LISTED = 50;
+const PREVIEW_LINES = 20, PREVIEW_CHARS = 2_000, PREVIEW_HEAD_BYTES = 8_192;
 const MAX_SOCKET_PATH = 100;
 
 interface HookInput {
@@ -37,7 +39,7 @@ async function saveSource(name: string, text: string) {
   return file;
 }
 
-export interface ApprovalPage { source: string; sha256: string; bytes: number; text: string }
+export interface ApprovalPage { source: string; sha256: string; bytes: number; preview: string; clipped: boolean }
 interface ArtifactRead { read?: { result?: string; title?: string }; artifactRead?: { slug?: string; ver?: string }; owned?: boolean }
 interface Published { url?: string; path?: string; artifact_id?: string; title?: string; version?: string; audience?: string; warnings?: string[] }
 interface PublicationOptions {
@@ -55,8 +57,8 @@ export function publishPage(path: string, options: PublicationOptions & { update
 export async function publishPage(path: string, { approve, signal, title, update }: PublicationOptions): Promise<Publication> {
   const staged = await stage(path);
   try {
-    const { source, sha256, bytes, text } = staged;
-    await approve({ source, sha256, bytes, text });
+    const { source, sha256, bytes, preview, clipped } = staged;
+    await approve({ source, sha256, bytes, preview, clipped });
     const input = { action: 'publish', file_path: staged.name, ...(update ? { url: update.url } : title ? { title } : {}) };
     const plan: Plan = { steps: update ? [{ input: { action: 'read', url: update.url } }, { input }] : [{ input, allowIcon: true }], readableFile: staged.file };
     const conflict = async (liveVersion: string | undefined, source: string): Promise<Publication> => ({
@@ -97,7 +99,10 @@ async function stage(path: string): Promise<Staged> {
       if (!same) throw new Error(`Claude Code reported uploading ${String(reportedPath).slice(0, 300)}, not the approved file.`);
       if (hash(await readFile(file)) !== sha256) throw new Error('The approved copy changed before Claude Code uploaded it.');
     };
-    return { source, dir, file, name, sha256, bytes: content.length, text: content.toString('utf8'), verify, dispose };
+    const head = content.subarray(0, PREVIEW_HEAD_BYTES).toString('utf8');
+    const preview = head.slice(0, PREVIEW_CHARS).split('\n').slice(0, PREVIEW_LINES).join('\n');
+    const clipped = preview.length < head.trimEnd().length || content.subarray(PREVIEW_HEAD_BYTES).some(byte => byte !== 32 && (byte < 9 || byte > 13));
+    return { source, dir, file, name, sha256, bytes: content.length, preview, clipped, verify, dispose };
   } catch (error) { await dispose(); throw error; }
 }
 
@@ -115,13 +120,20 @@ async function readPage(source: string) {
 
 const hash = (content: Buffer) => createHash('sha256').update(content).digest('hex');
 
-export async function listArtifacts(signal: AbortSignal) {
+export async function listArtifacts(signal: AbortSignal, { limit = DEFAULT_LISTED, query }: { limit?: number; query?: string } = {}) {
   const listing = await converse({ action: 'list' }, signal) as { artifacts?: { title?: string; url?: string; updatedAt?: string }[]; total?: number } | undefined;
   if (!Array.isArray(listing?.artifacts)) throw unexpected('list', listing);
-  const clip = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length) : undefined;
-  const artifacts = listing.artifacts.slice(0, MAX_LISTED).map(({ title, url, updatedAt }) => ({ title: clip(title, 200), url: clip(url, 200), updatedAt: clip(updatedAt, 40) }));
-  const hidden = listing.artifacts.length - artifacts.length;
-  return { artifacts, total: listing.total ?? listing.artifacts.length, ...(hidden ? { note: `${hidden} more not shown: only the first ${MAX_LISTED} are listed.` } : {}) };
+  const all = listing.artifacts, needle = query?.toLowerCase();
+  const matched = needle ? all.filter(({ title }) => typeof title === 'string' && title.toLowerCase().includes(needle)) : all;
+  const shown = matched.slice(0, Math.min(limit, MAX_LISTED));
+  const field = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length).replace(/[\s\p{Cc}]+/gu, ' ') : '';
+  const more = matched.length - shown.length, total = listing.total ?? all.length;
+  return [
+    `${shown.length} of ${matched.length} artifacts${needle ? ` matching ${JSON.stringify(query)}` : ''}${total > all.length ? ` (the service listed ${all.length} of ${total})` : ''}`,
+    ...shown.length ? ['updatedAt\turl\ttitle'] : [],
+    ...shown.map(({ title, url, updatedAt }) => `${field(updatedAt, 40)}\t${field(url, 200)}\t${field(title, 200)}`),
+    ...more ? [`${more} more not shown: ${shown.length < MAX_LISTED ? `raise limit (max ${MAX_LISTED}) or use query` : 'use query'}.`] : [],
+  ].join('\n');
 }
 
 export async function readArtifact(url: string, signal: AbortSignal) {
@@ -205,19 +217,22 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
   const tmux = (...args: string[]) => run('tmux', ['-S', socket, ...args], env);
   const watch = async () => {
     const deadline = Date.now() + START_TIMEOUT_MS;
+    const paneDead = ['display-message', '-p', '-t', 'job', '#{pane_dead}'], capture = ['capture-pane', '-p', '-t', 'job'];
     while (!settled) {
       await delay(250);
-      const screen = await tmux('capture-pane', '-p', '-t', 'job').catch(() => '');
-      const dead = (await tmux('display-message', '-p', '-t', 'job', '#{pane_dead}').catch(() => '1')).trim() === '1';
+      const withScreen = !started;
+      const output = await tmux(...paneDead, ...withScreen ? [';', ...capture] : []).catch(() => '1');
+      const flagEnd = output.indexOf('\n'), dead = (flagEnd < 0 ? output : output.slice(0, flagEnd)).trim() === '1';
+      const screen = flagEnd < 0 ? '' : output.slice(flagEnd + 1);
       if (settled) return;
-      if (started) { if (dead) settle(fail(`Claude Code exited before finishing the job.${lastScreen(screen)}`)); continue; }
+      if (started) { if (dead) settle(fail(`Claude Code exited before finishing the job.${lastScreen(withScreen ? screen : await tmux(...capture).catch(() => ''))}`)); continue; }
       const blocker = startupBlocker(screen, dead, helperRoot());
       if (blocker) settle(fail(blocker));
       else if (Date.now() > deadline) settle(fail(`Claude Code did not reach Pi's hooks within ${START_TIMEOUT_MS / 1000} s, so nothing was sent to it.${lastScreen(screen)}`));
     }
   };
 
-  let hooks: Awaited<ReturnType<typeof listen>> | undefined;
+  let hooks: Awaited<ReturnType<typeof listen>> | undefined, pid = 0;
   try {
     if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) socket = join(socketDir = await mkdtemp('/tmp/pi-ca-'), 'tmux.sock');
     hooks = await listen(token, respond);
@@ -225,9 +240,9 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     await writeFile(tmuxConf, 'set -g remain-on-exit on\n', { mode: 0o600 });
     const hook = { type: 'http', url: hooks.url, timeout: 30, onFailure: 'block' };
     await writeFile(settings, JSON.stringify({ hooks: Object.fromEntries(HOOK_EVENTS.map(event => [event, [{ matcher: '*', hooks: [hook] }]])) }), { mode: 0o600 });
-    await run('tmux', ['-S', socket, '-f', tmuxConf, 'new-session', '-d', '-s', 'job', '-x', '200', '-y', '50', '-c', jobDir,
+    pid = Number(await run('tmux', ['-S', socket, '-f', tmuxConf, 'new-session', '-d', '-P', '-F', '#{pane_pid}', '-s', 'job', '-x', '200', '-y', '50', '-c', jobDir,
       'claude', '--restricted', '--tools', 'Artifact,Read', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk',
-      '--model', 'haiku', '--session-id', sessionId, '--settings', settings, handshake], env);
+      '--model', 'haiku', '--session-id', sessionId, '--settings', settings, handshake], env));
     const timer = setTimeout(() => settle(fail('The Claude artifact job timed out.')), JOB_TIMEOUT_MS);
     const cancel = () => settle(fail('The Claude artifact job was cancelled.'));
     signal?.addEventListener('abort', cancel, { once: true });
@@ -241,7 +256,6 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
   } finally {
     settled = true;
-    const pid = Number(await tmux('display-message', '-p', '-t', 'job', '#{pane_pid}').catch(() => ''));
     await tmux('kill-server').catch(() => {});
     await waitOrKill(pid);
     await hooks?.close();

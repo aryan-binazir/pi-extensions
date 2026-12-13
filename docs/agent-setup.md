@@ -282,16 +282,16 @@ plain text. Inside tmux, also set `set -as terminal-features ',*:hyperlinks'`.
 
 The extension runs
 `gh pr view --json number,url,state,isDraft,headRefName -- <branch>` in the
-session directory when the footer's branch or directory changes and its last
-answer has aged out, after
-agent Bash calls that can change the branch or its PR (`git push`, `pull`,
-`switch`, `checkout`, `merge`, `rebase`, `reset`, `branch`; `gh pr create`,
-`new`, `merge`, `close`, `reopen`, `ready`, `edit`, `checkout`, `co`), and
-after an agent turn once the last answer is a minute old, or ten minutes old
-when it was no PR or a merged or closed one; it does not poll. So a PR opened
-outside the session, or by a command the footer cannot read such as a script
-or `bash -c`, can take ten minutes to appear. Such a command Ar runs with `!` or
-`!!` updates the link as it starts and again after the next turn.
+session directory at these moments; it does not poll. When the footer's branch
+or directory changes, unless it already holds a fresh answer for the new one.
+After an agent Bash call that can change the branch or its PR: `git push`,
+`pull`, `switch`, `checkout`, `merge`, `rebase`, `reset`, `branch`, or
+`gh pr create`, `new`, `merge`, `close`, `reopen`, `ready`, `edit`,
+`checkout`, `co`. When Ar runs one of those with `!` or `!!`, as it starts and
+again after the next turn. And after an agent turn once the last answer is a
+minute old, or ten minutes old when it was no PR or a merged or closed one.
+So a PR opened outside the session, or by something the footer cannot read
+such as a script or `bash -c`, can take ten minutes to appear.
 Without a PR, `gh`, sign-in or network, the footer shows no link and no
 error. gh searches the repository it resolves as the base (it prefers an
 `upstream` remote) for a PR whose head branch has the local branch's name; PRs

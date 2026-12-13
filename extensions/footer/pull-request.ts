@@ -35,29 +35,35 @@ const parse = (result: ExecResult, branch: string): PullRequest | undefined => {
   return { number: pr.number as number, url, state: pr.state as PullRequest['state'], isDraft: pr.isDraft };
 };
 
-const shellPrefix = /^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$\(|`|\()+/;
-/** Whether a command can change the branch or its PR. An unreadable gh pr subcommand counts as one. */
+const substitution = /^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$\(|`|\()+/;
+const leading = new Set(['{', '(', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', '!', 'command', 'env', '--']);
+/**
+ * Whether a command can change the branch or its PR. A command is read at the start of a simple
+ * command and of a substitution or subshell, quoted or not; an unreadable gh pr subcommand counts.
+ */
 export function changesPullRequest(command: string): boolean {
   return invocations(command).some(invocation => {
-    // Also reads `url=$(gh pr create)`, `(gh ...)`, `{ gh ...; }`, `then gh ...` and `time gh ...`.
-    let args = [...invocation.assignments, invocation.name, ...invocation.args], i = 0;
-    while (['{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', '!', 'command', 'env', '--'].includes(args[i])
-      || (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[i] ?? '') && !shellPrefix.test(args[i]))) i++;
-    const name = basename((args[i] ?? '').replace(shellPrefix, ''));
-    if (name !== 'git' && name !== 'gh') return false;
-    args = args.slice(i + 1); i = 0;
-    const word = () => {
-      while (args[i]?.startsWith('-')) {
-        const flag = args[i++];
-        if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
-        if (flag === '--') break;
-      }
-      return (args[i++] ?? '').replace(/[)`;]+$/, '');
-    };
-    if (name === 'git') return ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
-    if (word() !== 'pr') return false;
-    const sub = word();
-    return /[$`]/.test(sub) || ['create', 'new', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout', 'co'].includes(sub);
+    const words = [...invocation.assignments, invocation.name, ...invocation.args].flatMap(word => /\$\(|`/.test(word) ? word.split(/\s+/).filter(Boolean) : [word]);
+    let first = 0;
+    while (leading.has(words[first]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first] ?? '')) first++;
+    return words.some((start, at) => {
+      if (at !== first && !substitution.test(start)) return false;
+      const name = basename(start.replace(substitution, ''));
+      if (name !== 'git' && name !== 'gh') return false;
+      let i = at + 1;
+      const word = () => {
+        while (words[i]?.startsWith('-')) {
+          const flag = words[i++];
+          if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
+          if (flag === '--') break;
+        }
+        return (words[i++] ?? '').replace(/[)`;]+$/, '');
+      };
+      if (name === 'git') return ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
+      if (word() !== 'pr') return false;
+      const sub = word();
+      return /[$`]/.test(sub) || ['create', 'new', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout', 'co'].includes(sub);
+    });
   });
 }
 

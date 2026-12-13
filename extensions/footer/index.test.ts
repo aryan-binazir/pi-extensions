@@ -278,13 +278,15 @@ test('mutation command words handle quoting, assignments, global flags and comma
     'gh pr create --draft', 'gh -R owner/repo pr edit --title x', 'gh --repo=owner/repo pr merge', 'gh pr -R owner/repo close 7',
     'gh pr reopen 7', 'gh pr ready', 'gh pr checkout 7', 'gh pr new --draft', 'gh pr co 7', 'gh pr $SUB', 'gh pr "$(echo create)"',
     'url=$(gh pr create --draft)', 'url=`gh pr create`', '(gh pr close 3)', '{ gh pr create; }', 'if true; then gh pr merge; fi',
-    'for b in a; do git push; done', 'time gh pr create', '! git push',
+    'for b in a; do git push; done', 'time gh pr create', '! git push', 'GH_TOKEN=$(token) gh pr create --draft', 'A=$(true) git push',
+    'x=$( gh pr create )', 'url="$(gh pr create --draft)"', 'export URL=$(gh pr create)', 'echo $(gh pr create)', '( gh pr create )',
     'cd sub && FOO=bar /usr/bin/git -C "folder with space" -c key=value push',
     'command git --no-pager push', 'env FLAG=value git pull', "'git' 'push'", 'git status; gh pr create --draft',
   ]) assert.equal(changesPullRequest(command), true, command);
   for (const command of ['git status', 'git diff', 'git log', 'git -c x=push status', 'echo "git push"', "printf '%s' 'gh pr create'", 'ls .github', 'echo digit', 'rg legit', '# git push',
     'gh pr view', 'gh -R owner/repo pr view', 'gh pr checks --watch', 'gh pr list --state merged', 'gh pr status', 'gh pr diff', 'gh pr', 'gh pr view create',
-    'url=$(gh pr view --json url)', '(gh pr checks)', 'x=git push', 'echo then git push', 'gh pr comment -b x', 'gh pr update-branch']) {
+    'url=$(gh pr view --json url)', '(gh pr checks)', 'x=git push', 'echo then git push', 'git commit -m "then gh pr create"', 'gh pr list --search "create"',
+    'url="$(gh pr view --json url)"', 'echo "see $(gh pr checks)"', 'gh pr comment -b x', 'gh pr update-branch']) {
     assert.equal(changesPullRequest(command), false, command);
   }
 });

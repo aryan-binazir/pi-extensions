@@ -122,7 +122,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
     const current = link;
     if (!current) return;
     follow.update();
-    await current.retarget();
+    await current.retarget({ ifStale: true });
     const batch = await current.prepareMentions();
     const notices: string[] = [];
     if (batch.undelivered) notices.push(`${batch.undelivered} editor send${batch.undelivered === 1 ? '' : 's'} could not be resolved. Re-send the file from the editor.`);

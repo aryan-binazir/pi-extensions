@@ -24,6 +24,7 @@ test('shell quoting and command boundaries distinguish execution from literal te
       'gh pr create --title "a --draft title"', 'gh pr create --title --draft',
       'gh pr create --draft; gh pr create', 'gh pr create # --draft',
       'gh pr create\n# --draft', 'gh pr create --body "first\n--draft"',
+      'echo ${x:- #}; gh pr merge 1 --admin', 'echo ${x:- #}; gh pr create --title t --body b',
     ]) assert.equal((await call(command))?.block, true, command);
     for (const command of [
       'echo "gh pr merge --admin"', 'echo gh pr create', '# gh pr create',
@@ -31,6 +32,7 @@ test('shell quoting and command boundaries distinguish execution from literal te
       'gh pr create --title "a \\"quoted\\" title" --draft',
       'gh pr merge --body "--admin"', 'gh pr merge --subject=--admin',
       'gh pr merge --body-file -', 'gh pr create --draft \\\n --body-file -',
+      'echo ${x:-gh pr create}', 'echo ${x:- #}; gh pr create --draft',
     ]) assert.equal(await call(command), undefined, command);
   });
 });

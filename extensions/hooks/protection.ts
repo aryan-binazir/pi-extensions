@@ -7,7 +7,10 @@ import type { ToolCall } from './types.ts';
 
 const switchesFile = `${sep}personal-settings${sep}hooks.yaml`;
 // A NUL is an undecodable $'...' escape, which stands for one unknown character.
-const switchesName = new RegExp(['hooks.yaml', 'personal-settings'].map(name => [...name].map(char => `[${char}\\0]`).join('')).join('|'), 'i');
+// A name counts only as a whole path component, or glued to a short option as in -ohooks.yaml.
+const switchesName = new RegExp(`(?:(?<![\\w.-])|(?<=(?:^|\\s)-[a-z]+))(?:${['hooks.yaml', 'personal-settings'].map(name => [...name].map(char => `[${char}\\0]`).join('')).join('|')})(?![\\w.-])`, 'i');
+// Bash hands the previous command's last argument to the next one, so prose is not inert on these lines.
+const reusesLastArgument = /\$\{?_|!\$/;
 const substitution = /`|\$\(|[<>]\(/;
 const proseOptions: Record<string, string[]> = { git: ['-m', '--message'], gh: ['-b', '--body', '-t', '--title'] };
 const readOnlyCommands = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'stat', 'readlink', 'realpath', 'grep', 'cd', 'pwd', 'echo', 'true']);
@@ -46,8 +49,9 @@ function isProse(name: string, args: readonly string[], i: number): boolean {
 
 function mentionsSwitches(command: string): boolean {
   if (substitution.test(command) && switchesName.test(command.replace(/['"\\]/g, ''))) return true;
+  const reused = reusesLastArgument.test(command);
   return invocations(command).some(({ assignments, name, args }) =>
-    [...assignments, name].some(word => switchesName.test(word)) || args.some((arg, i) => switchesName.test(arg) && !isProse(name, args, i)));
+    [...assignments, name].some(word => switchesName.test(word)) || args.some((arg, i) => switchesName.test(arg) && (reused || !isProse(name, args, i))));
 }
 
 function onlyReadsOrCommits(command: string): boolean {

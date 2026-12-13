@@ -4,7 +4,7 @@ const numericEscape = /x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{
 
 function commands(source: string): string[][] {
   const result: string[][] = [];
-  let words: string[] = [], word = '', quote = '', started = false;
+  let words: string[] = [], word = '', quote = '', started = false, braces = 0;
   const flushWord = () => { if (started) words.push(word); word = ''; started = false; };
   const flushCommand = () => { flushWord(); if (words.length) result.push(words); words = []; };
   for (let i = 0; i < source.length; i++) {
@@ -27,6 +27,11 @@ function commands(source: string): string[][] {
       quote = next === '"' ? next : '$'; started = true; i++;
     } else if (char === '"' || char === "'") {
       quote = char; started = true;
+    } else if (char === '$' && next === '{') {
+      braces++; word += '${'; started = true; i++;
+    } else if (braces) { // Inside ${...} Bash neither splits words nor starts a comment.
+      if (char === '}') braces--;
+      word += char;
     } else if (char === '#' && !started) {
       while (i < source.length && source[i] !== '\n') i++;
       flushCommand();

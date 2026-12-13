@@ -469,7 +469,7 @@ export class SubagentRegistry {
             if (pendingBytes + bytes > CAP * 4) {
               const prefix = (pending + segment.slice(0, 4096)).slice(0, 4096);
               const kind = /^\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(prefix)?.[1];
-              const nonAssistantMessage = kind === 'message_end' && /"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|user|system)"/.test(prefix);
+              const nonAssistantMessage = /^\s*\{\s*"type"\s*:\s*"message_end"\s*,\s*"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|user|system)"/.test(prefix);
               if (!nonAssistantMessage && (!kind || !['tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'message_update', 'agent_end', 'turn_end', 'entry_appended', 'message_start', 'compaction_end'].includes(kind))) {
                 lastStopReason = undefined;
                 assistantError = undefined;

@@ -589,7 +589,8 @@ for (const role of ['toolResult', 'user', 'system']) for (const first of [65536,
   const line = JSON.stringify(message) + '\n';
   const failed = ['tool_execution_start', 'tool_execution_end'].map(type => recordedLine(event => event.type === type && event.toolCallId === 'call_1') + '\n');
   const child = fakeChild();
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+  let updates = 0;
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'output') updates++; }});
   try {
     const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
     const emit = (text: string) => child.stdout!.emit('data', text);
@@ -601,6 +602,23 @@ for (const role of ['toolResult', 'user', 'system']) for (const first of [65536,
     const result = await handle.done;
     assert.equal(result.status, 'stalled');
     assert.equal(result.droppedRecords, 0);
+    assert.equal(updates, first === 14 ? 0 : 1);
     assert.equal(result.usageIncomplete, undefined);
+  } finally { await registry.shutdown(); }
+});
+
+for (const role of ['toolResult', 'user', 'system']) test(`an oversized assistant message whose tool arguments hold a ${role} message cannot reuse an earlier success`, async () => {
+  const success = recorded.filter(line => line.startsWith('{"type":"message_end","message":{"role":"assistant"')).at(-1)!;
+  const oversized = JSON.stringify({type: 'message_end', message: {role: 'assistant', content: [{type: 'toolCall', id: '1', name: 'write', arguments: {message: {role, content: 'x'.repeat(300000)}}}], stopReason: 'toolUse'}});
+  const child = fakeChild();
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    child.stdout!.emit('data', `${success}\n${oversized}\n`);
+    close(child);
+    const result = await handle.done;
+    assert.equal(result.status, 'incomplete');
+    assert.equal(result.usageIncomplete, true);
+    assert.equal(result.droppedRecords, 1);
   } finally { await registry.shutdown(); }
 });

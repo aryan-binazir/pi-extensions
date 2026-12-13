@@ -55,18 +55,23 @@ export function projectDisplay(text: string): {
   offsets: Uint32Array;
   lines: string[];
 } {
-  let display = "";
   const offsets = new Uint32Array(text.length + 1);
+  let display = "",
+    copied = 0,
+    shift = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    if (code === 9) display += "    ";
-    else if (code === 10) display += "\n";
-    else if (code < 32) display += String.fromCharCode(0x2400 + code);
-    else if (code === 127) display += "␡";
-    else if (code >= 128 && code < 160) display += `\\x${code.toString(16)}`;
-    else display += text[i];
-    offsets[i + 1] = display.length;
+    offsets[i] = i + shift;
+    if (code >= 160 || code === 10 || (code >= 32 && code < 127)) continue;
+    const shown = code === 9 ? "    "
+      : code < 32 ? String.fromCharCode(0x2400 + code)
+      : code === 127 ? "␡" : `\\x${code.toString(16)}`;
+    display += text.slice(copied, i) + shown;
+    copied = i + 1;
+    shift += shown.length - 1;
   }
+  offsets[text.length] = text.length + shift;
+  display += text.slice(copied);
   return { text: display, offsets, lines: display.split("\n") };
 }
 
@@ -109,6 +114,27 @@ export function clearBaseUndo(editor: Editor): void {
   internal.undoStack.clear();
   internal.snappedFromCursorCol = null;
 }
+/** Base undo deep-clones every paste payload per snapshot; the snapshots `input` adds keep the live strings instead. */
+export function shareUndoPayloads(editor: Editor, input: () => void): void {
+  const internal = editor as unknown as {
+    pastes?: Map<number, string>;
+    undoStack?: { stack?: { pastes?: Map<number, string> }[] };
+  };
+  const stack = internal.undoStack?.stack;
+  if (!Array.isArray(stack)) throw new Error("Unsupported Pi undo layout");
+  const depth = stack.length;
+  input();
+  const live = internal.pastes;
+  if (!live?.size) return;
+  for (let i = stack.length < depth ? 0 : depth; i < stack.length; i++) {
+    const cloned = stack[i].pastes;
+    if (!(cloned instanceof Map)) throw new Error("Unsupported Pi undo layout");
+    for (const [id, payload] of cloned) {
+      const shared = live.get(id);
+      if (shared === payload) cloned.set(id, shared);
+    }
+  }
+}
 // Also clears the pending debounce timer and aborts an in-flight suggestion request.
 export function cancelAutocomplete(editor: Editor): void {
   const internal = editor as unknown as { cancelAutocomplete?: () => void };
@@ -120,6 +146,9 @@ export function cancelAutocomplete(editor: Editor): void {
 export type PasteState = { pastes: Map<number, string>; counter: number };
 export function hasPasteRegistry(editor: Editor): boolean {
   return (editor as unknown as { pastes?: unknown }).pastes instanceof Map;
+}
+export function hasPastes(editor: Editor): boolean {
+  return pasteInternal(editor).pastes.size > 0;
 }
 function pasteInternal(editor: Editor) {
   const internal = editor as unknown as {
@@ -159,7 +188,9 @@ export function pasteMarkers(editor: Editor, text = editor.getText()): RegExpExe
   return [...text.matchAll(MARKER)].filter((match) => pastes.has(Number(match[1])));
 }
 export function expandPastes(editor: Editor, text: string): string {
-  const { pastes } = pasteInternal(editor);
+  return expandPayloads(pasteInternal(editor).pastes, text);
+}
+export function expandPayloads(pastes: PasteState["pastes"], text: string): string {
   if (pastes.size === 0) return text;
   return text.replace(MARKER,
     (marker, id: string) => pastes.get(Number(id)) ?? marker);

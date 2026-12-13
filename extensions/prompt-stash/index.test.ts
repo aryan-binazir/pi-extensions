@@ -206,6 +206,25 @@ test("a replaced stash factory restores through the current UI instead of a deta
   } finally { h.emit("session_shutdown"); }
 });
 
+test("a replaced stash factory restores a collapsed paste expanded once, with nested marker text left literal", () => {
+  const h = stashHost(CustomEditor, true);
+  try {
+    const detached = h.editor;
+    const payload = "pasted [paste #1 +12 lines] line\n".repeat(12);
+    detached.handleInput("typed ");
+    detached.handleInput(`\x1b[200~${payload}\x1b[201~`);
+    detached.handleInput(" [paste #7]");
+    const expanded = detached.getExpandedText();
+    assert.equal(expanded, `typed ${payload} [paste #7]`);
+    detached.handleInput("\x13");
+    h.ctx.ui.setEditorComponent((...args: ConstructorParameters<typeof CustomEditor>) => new CustomEditor(...args));
+    assert.notEqual(h.editor, detached);
+    h.editor.handleInput("\x13");
+    assert.equal(h.editor.getExpandedText(), expanded);
+    assert.equal(h.status, undefined);
+  } finally { h.emit("session_shutdown"); }
+});
+
 for (const EditorClass of [CustomEditor, ViEditor]) {
   test(`${EditorClass.name}: a closer split into single bytes releases stash suppression`, () => {
     const h = stashHost(EditorClass);

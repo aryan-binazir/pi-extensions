@@ -2548,3 +2548,87 @@ test("dd on an empty last line still puts back an empty line", () => {
   const e = editor(); e.setText("a\n\n"); keys(e, "\x1bGdd2p");
   assert.equal(e.getText(), "a\n\n\n");
 });
+
+function clonedPayloadCounts(run: () => void): number[] {
+  const original = globalThis.structuredClone, counts: number[] = [];
+  globalThis.structuredClone = ((value: { pastes?: unknown }, options?: StructuredSerializeOptions) => {
+    if (value?.pastes instanceof Map) counts.push(value.pastes.size);
+    return original(value, options);
+  }) as typeof structuredClone;
+  try { run(); } finally { globalThis.structuredClone = original; }
+  return counts;
+}
+
+test("words typed after a collapsed paste undo and redo natively and in vi with the payload intact", () => {
+  const e = editor(), payload = "paste\t\r\n".repeat(200);
+  try {
+    e.handleInput(`\x1b[200~${payload}\x1b[201~`);
+    const marker = e.getText();
+    keys(e, " one two three");
+    assert.equal(e.getExpandedText(), `${payload} one two three`);
+    e.handleInput("\x1f");
+    assert.equal(e.getExpandedText(), `${payload} one two`);
+    e.handleInput("\x1f");
+    assert.equal(e.getExpandedText(), `${payload} one`);
+    assert.equal(e.getText(), `${marker} one`);
+    keys(e, " four\x1bu");
+    assert.equal(e.getText(), marker);
+    assert.equal(e.getExpandedText(), payload);
+    keys(e, "u");
+    assert.equal(e.getExpandedText(), "");
+    keys(e, "\x12");
+    assert.equal(e.getText(), marker);
+    assert.equal(e.getExpandedText(), payload);
+    keys(e, "\x12");
+    assert.equal(e.getText(), `${marker} one four`);
+    assert.equal(e.getExpandedText(), `${payload} one four`);
+    assert.deepEqual([...readPastes(e).pastes.values()], [payload]);
+  } finally { e.dispose(); }
+});
+
+test("vi edits around a collapsed paste never deep-clone its payload for the base undo they discard", () => {
+  const e = editor(), payload = "clone\n".repeat(200);
+  try {
+    e.handleInput(`\x1b[200~${payload}\x1b[201~`);
+    keys(e, " word");
+    const counts = clonedPayloadCounts(() => keys(e, "\x1bxuraywPdd\x12uo\x1bu"));
+    assert.ok(counts.length > 0, "base setText still snapshots");
+    assert.deepEqual(counts.filter(Boolean), []);
+    assert.equal(e.getExpandedText(), `${payload} woraa`);
+  } finally { e.dispose(); }
+});
+
+test("typing after a large collapsed paste does not retain a payload copy per word", async () => {
+  const v8 = await import("node:v8"), vm = await import("node:vm");
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc") as () => void;
+  const used = () => { gc(); gc(); const { heapUsed, external } = process.memoryUsage(); return heapUsed + external; };
+  const e = editor(), payload = "0123456789abcdef".repeat(56_000);
+  try {
+    e.handleInput(`\x1b[200~${payload}\x1b[201~`);
+    const before = used();
+    for (let word = 0; word < 40; word++) keys(e, "word ");
+    const retained = used() - before;
+    assert.ok((e as unknown as { undoStack: { length: number } }).undoStack.length >= 40);
+    assert.ok(retained < 12 * 1024 * 1024, `retained ${Math.round(retained / 1024 / 1024)} MB for 40 words`);
+    for (let word = 0; word < 10; word++) e.handleInput("\x1f");
+    const undone = e.getExpandedText();
+    assert.ok(undone.startsWith(payload) && undone.length < payload.length + 40 * 5, "native undo keeps the payload");
+  } finally { e.dispose(); }
+});
+
+test("r counts a collapsed paste at its expanded size against the draft limit", () => {
+  const e = editor(), limit = 1024 * 1024;
+  try {
+    e.handleInput(`\x1b[200~${"z".repeat(limit - 2)}\x1b[201~`);
+    keys(e, "ab\x1b");
+    const full = e.getExpandedText();
+    assert.equal(full.length, limit);
+    keys(e, "r😀");
+    assert.ok(e.getExpandedText() === full, "a wider replacement would pass the limit");
+    keys(e, "rc");
+    assert.ok(e.getExpandedText() === full.slice(0, -1) + "c");
+    keys(e, "u");
+    assert.ok(e.getExpandedText() === full);
+  } finally { e.dispose(); }
+});

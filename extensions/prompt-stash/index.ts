@@ -1,9 +1,12 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { installEditorInput, registerMainEditorBinding } from "../editor-input.ts";
-import { installSinglePassPasteExpansion, readPastes, restoreRawDraft } from "../vi-mode/adapter.ts";
+import { expandPayloads, installSinglePassPasteExpansion, readPastes, restoreRawDraft, type PasteState } from "../vi-mode/adapter.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
+type RawDraft = { editor: CustomEditor; factory: EditorFactory | undefined; text: string; payloads: PasteState };
+/** `text` is omitted when it is exactly `raw` expanded, so a large paste is held once. */
+type Stash = { text?: string; raw?: RawDraft };
 
 const ESC = 0x1b;
 const CTRL_S_BYTE = "s".charCodeAt(0) & 0x1f;
@@ -13,7 +16,7 @@ const CTRL_S_CODEPOINT = String("s".charCodeAt(0));
 const CONTROL_BYTES = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
 
 export default function promptStash(pi: ExtensionAPI): void {
-  let slot: { text: string; restore?: () => boolean } | undefined;
+  let slot: Stash | undefined;
   let installed: EditorFactory | undefined;
   let previous: EditorFactory | undefined;
   let enabled = false;
@@ -28,19 +31,19 @@ export default function promptStash(pi: ExtensionAPI): void {
     } else ctx.ui.setEditorText(text);
   };
 
+  const expand = (raw: RawDraft) => expandPayloads(raw.payloads.pastes, raw.text);
+  const restore = (ctx: ExtensionContext, { text, raw }: Stash) => {
+    if (raw && active && (active === raw.editor || ctx.ui.getEditorComponent() === raw.factory))
+      restoreRawDraft(active, raw.text, raw.payloads);
+    else setText(ctx, text ?? (raw ? expand(raw) : ""));
+  };
+
   const toggle = (ctx: ExtensionContext) => {
     const current = ctx.ui.getEditorText();
     if (slot === undefined && current === "") return;
-    const captured: { text: string; restore?: () => boolean } = { text: current };
-    const capturedEditor = active;
-    const draft = capturedEditor && { text: capturedEditor.getText(), payloads: readPastes(capturedEditor) };
-    const factory = installed;
-    if (draft) captured.restore = () => {
-      if (!active || (active !== capturedEditor && ctx.ui.getEditorComponent() !== factory)) return false;
-      restoreRawDraft(active, draft.text, draft.payloads);
-      return true;
-    };
-    if (!slot?.restore?.()) setText(ctx, slot?.text ?? "");
+    const raw = active && { editor: active, factory: installed, text: active.getText(), payloads: readPastes(active) };
+    const captured: Stash = raw && expand(raw) === current ? { raw } : { text: current, raw };
+    restore(ctx, slot ?? {});
     slot = current === "" ? undefined : captured;
     ctx.ui.setStatus(
       "prompt-stash",

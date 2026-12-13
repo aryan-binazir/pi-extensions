@@ -37,23 +37,34 @@ test('Linux descriptions keep the instructions that results no longer repeat', {
 const shot = (id: number, toolName = 'computer_screenshot') => ({ role: 'toolResult', toolCallId: `call-${id}`, toolName, isError: false, timestamp: id, content: [{ type: 'image', data: `image-${id}`, mimeType: 'image/png' }, { type: 'text', text: `{"output":"O","n":${id}}` }] });
 const imagesIn = (messages: any[]) => messages.flatMap(message => Array.isArray(message.content) ? message.content.filter((block: any) => block.type === 'image').map((block: any) => block.data) : []);
 
-test('old screenshots leave the model context in batches, newest kept, originals untouched', () => {
+test('old screenshots leave the model context in batches, newest kept, message list left as Pi gave it', () => {
   const context = register().handlers.get('context')!;
   const user = { role: 'user', content: [{ type: 'image', data: 'user-image', mimeType: 'image/png' }], timestamp: 0 };
-  const other = shot(99, 'read');
-  const history = (count: number) => [user, other, ...Array.from({ length: count }, (_, index) => shot(index + 1))];
-  for (const count of [0, 3, 5]) assert.equal(context({ type: 'context', messages: history(count) }), undefined, `${count} screenshots stay`);
-  const kept = (count: number) => imagesIn(context({ type: 'context', messages: history(count) }).messages);
-  assert.deepEqual(kept(6), ['user-image', 'image-99', 'image-4', 'image-5', 'image-6']);
-  assert.deepEqual(kept(7), ['user-image', 'image-99', 'image-4', 'image-5', 'image-6', 'image-7']);
-  assert.deepEqual(kept(8), ['user-image', 'image-99', 'image-4', 'image-5', 'image-6', 'image-7', 'image-8']);
-  assert.deepEqual(kept(9), ['user-image', 'image-99', 'image-7', 'image-8', 'image-9']);
-  const messages = history(6), original = structuredClone(messages);
-  const result = context({ type: 'context', messages }).messages;
-  assert.deepEqual(messages, original);
-  assert.deepEqual(result[2].content, [{ type: 'text', text: '[Older screenshot removed from context; take a new one if needed.]' }, { type: 'text', text: '{"output":"O","n":1}' }]);
-  assert.equal(result[2].toolCallId, 'call-1');
-  assert.equal(result[5], messages[5]);
+  const history = (count: number) => [user, shot(99, 'read'), ...Array.from({ length: count }, (_, index) => shot(index + 1, index % 2 ? 'computer_click' : 'computer_screenshot'))];
+  const kept = (count: number) => {
+    const messages = structuredClone(history(count)), given = messages.slice();
+    assert.equal(context({ type: 'context', messages }), undefined, 'returning a list would make Pi fold mid-conversation system messages into the head');
+    assert.ok(messages.length === given.length && messages.every((message, index) => message === given[index]));
+    return imagesIn(messages).filter(data => data.startsWith('image-') && data !== 'image-99').map(data => Number(data.slice(6)));
+  };
+  assert.deepEqual([0, 3, 5].map(count => kept(count).length), [0, 3, 5]);
+  assert.deepEqual(kept(6), [4, 5, 6]);
+  assert.deepEqual(kept(7), [4, 5, 6, 7]);
+  assert.deepEqual(kept(8), [4, 5, 6, 7, 8]);
+  assert.deepEqual(kept(9), [7, 8, 9]);
+  const messages: any[] = structuredClone(history(6));
+  context({ type: 'context', messages });
+  assert.deepEqual(imagesIn(messages.slice(0, 2)), ['user-image', 'image-99']);
+  assert.deepEqual(messages[2].content, [{ type: 'text', text: '[Older screenshot removed from context; take a new one if needed.]' }, { type: 'text', text: '{"output":"O","n":1}' }]);
+  assert.equal(messages[2].toolCallId, 'call-1');
+});
+
+test('a prune batch can end inside a result that holds several images', () => {
+  const context = register().handlers.get('context')!;
+  const messages: any[] = [1, 3, 5, 7].map(id => ({ ...shot(id), content: [...shot(id).content, { type: 'image', data: `image-${id + 1}`, mimeType: 'image/png' }] }));
+  messages[1].content.shift();
+  context({ type: 'context', messages });
+  assert.deepEqual(imagesIn(messages), ['image-5', 'image-6', 'image-7', 'image-8']);
 });
 
 test('screenshot rejects invalid output and retains PNG dimensions', () => {

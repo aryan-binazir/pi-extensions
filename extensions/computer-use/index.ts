@@ -8,7 +8,7 @@ import { boundImages, pruneScreenshots } from './images.ts';
 import { startIsolatedDesktop, type IsolatedDesktop } from './isolated.ts';
 
 export default function computerUse(pi: ExtensionAPI) {
-  pi.on('context', event => { const messages = pruneScreenshots(event.messages); return messages && { messages }; });
+  pi.on('context', event => { pruneScreenshots(event.messages); });
   if (process.platform === 'darwin') return registerMacTools(pi);
   const fresh = () => ({ session: new DesktopSession(nativeDesktop, 15_000), target: 'host' as 'host' | 'isolated', desktop: undefined as IsolatedDesktop | undefined, queue: Promise.resolve() as Promise<unknown>, closed: false, active: undefined as AbortController | undefined });
   let state = fresh(), lifecycle = 0;

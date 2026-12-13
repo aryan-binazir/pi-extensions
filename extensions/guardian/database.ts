@@ -785,9 +785,9 @@ export function databaseRefusal(shell: Shell, command: readonly string[], env: N
   const root: Lookup = name => env[name];
   const evaluated = evaluateScript(shell, script, root);
   if (!evaluated) {
-    // What made it unreadable may be the client's own name, as in `ps$'q'l` or `psq?`, so quoting is removed and destructive SQL counts by itself.
+    // What made it unreadable may be the client's own name, as in `ps$'q'l` or `psq?`, so the name is looked for again with quoting removed.
     const unquoted = script.replace(/\\\n/g, '').replace(/\$'|['"\\]/g, '');
-    return mentionsClient(script) || mentionsClient(unquoted) || isDestructive(script) ? DATABASE_FORBIDDEN_REASON : undefined;
+    return mentionsClient(script) || mentionsClient(unquoted) ? DATABASE_FORBIDDEN_REASON : undefined;
   }
   if (!involvesClient(evaluated.commands)) return undefined;
   return refusal(evaluated.commands, root, evaluated.writes);

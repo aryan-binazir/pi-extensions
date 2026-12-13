@@ -481,16 +481,11 @@ test('a client carried by a read-only companion is not judged read-only', () => 
   for (const script of ['GIT_PAGER=cat git log | grep psql', 'npm install pgcli', 'LC_ALL=C grep -rn psql src']) assert.equal(decide(script), undefined, script);
 });
 
-test('a script Guardian cannot evaluate is refused when it hides a client name or carries destructive SQL', () => {
+test('a script Guardian cannot evaluate is refused when quoting hides a client name, and destructive words alone do not refuse it', () => {
   for (const script of [
     "ps$'q'l -h db.example.com -c 'select 1'",
     "(ps''ql -h db.example.com -c 'select 1')",
     "(p\\sql -h db.example.com -c 'select 1')",
-    "$'\\x70sql' -h db.example.com -c 'DROP TABLE users'",
-    "/usr/bin/psq? -h db.example.com -c 'DROP TABLE users'",
-    "/usr/bin/psq[l] -h db.example.com -c 'DROP TABLE users'",
-    "ps{q,}l -h db.example.com -c 'DROP TABLE users'",
-    "$(echo cHNxbA== | base64 -d) -h db.example.com -c 'DROP/**/TABLE users'",
     "psql-17 -h db.example.com -c 'DROP TABLE users'",
     "psql17 -h db.example.com -c 'DROP TABLE users'",
     "(psql-17 -h db.example.com -c 'select 1')",
@@ -498,6 +493,10 @@ test('a script Guardian cannot evaluate is refused when it hides a client name o
     assert.notEqual(refusal(script), undefined, script);
   }
   for (const script of ['for f in *.ts; do wc -l "$f"; done', 'echo $(date)', "ls $'a b'", 'cat docs/postgres-17.md']) assert.equal(decide(script), undefined, script);
+  // Searching for destructive SQL is ordinary work; a client name spelled only by expansion is left to the sandbox and review.
+  for (const script of ['rg "DROP TABLE" migrations/*.sql', 'grep -rn "DROP TABLE" $(git ls-files)', 'for f in *.sql; do grep -l "DELETE FROM" "$f"; done', "/usr/bin/psq? -h db.example.com -c 'DROP TABLE users'"]) {
+    assert.equal(decide(script), undefined, script);
+  }
 });
 
 test('a very long list of commands is judged without overflowing the stack', () => {

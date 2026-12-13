@@ -435,7 +435,7 @@ class ViMode {
     for (const [id, payload] of s.payloads.pastes) pastes.set(id, payload);
     writePastes(this.editor, { pastes, counter: s.payloads.counter });
     this.writeText(s.text);
-    this.cursorTo(s.pos);
+    this.cursorTo(this.mode === "normal" ? this.onGrapheme(s.pos) : s.pos);
   }
   private cursorTo(offset: number): void {
     cancelAutocomplete(this.editor);
@@ -482,10 +482,8 @@ class ViMode {
     return this.lineEnd(starts[Math.min(starts.length - 1, this.editor.getCursor().line + n - 1)]);
   }
   private lines(op: string, count: number): void {
-    const length = this.text().length;
-    let b = this.pos();
-    for (let i = 0; i < Math.min(10000, count) && b < length; i++) b = Math.min(length, this.lineEnd(b) + 1);
-    this.apply(op, this.lineStart(), b, true, op === "c", this.lineTarget(this.editor.getCursor().line + 1));
+    const b = this.countedLineEnd(Math.min(10000, count)) + 1;
+    this.apply(op, this.lineStart(), b, true, op === "c", op === "y" ? this.pos() : this.lineTarget(this.editor.getCursor().line + 1));
   }
   private join(count: number): void {
     const text = this.text(),
@@ -565,9 +563,10 @@ class ViMode {
       else if (key === "b" || key === "B") {
         const text = this.text(), wide = key === "B";
         p = this.previous(p);
-        while (p > 0 && this.wordClass(p, text, wide) === 0) p = this.previous(p);
+        while (p > 0 && this.wordClass(p, text, wide) === 0 && !(text[p] === "\n" && text[p - 1] === "\n"))
+          p = this.previous(p);
         const kind = this.wordClass(p, text, wide);
-        while (p > 0 && this.wordClass(this.previous(p), text, wide) === kind)
+        while (kind && p > 0 && this.wordClass(this.previous(p), text, wide) === kind)
           p = this.previous(p);
       } else return undefined;
       if (p === before) break;
@@ -607,9 +606,9 @@ class ViMode {
       this.apply(
         this.op,
         this.lineStart(Math.min(pos, p)),
-        Math.min(length, this.lineEnd(Math.max(pos, p)) + 1),
+        this.lineEnd(Math.max(pos, p)) + 1,
         true,
-        false,
+        true,
         Math.min(pos, p),
       );
       return;
@@ -618,6 +617,8 @@ class ViMode {
       this.op,
       Math.min(pos, p),
       Math.min(length, inclusive ? this.next(Math.max(pos, p)) : Math.max(pos, p)),
+      false,
+      true,
     );
   }
   private matchBracket(): number | undefined {
@@ -702,15 +703,16 @@ class ViMode {
     const a = Math.min(this.anchor, this.pos()),
       b = Math.max(this.anchor, this.pos());
     return linewise
-      ? [
-          this.lineStart(a),
-          Math.min(this.text().length, this.lineEnd(b) + 1),
-        ]
+      ? [this.lineStart(a), this.lineEnd(b) + 1]
       : [a, this.next(b)];
   }
+  /** A linewise `b` is one past the range's last line break, so it exceeds the text when the range takes the last line. */
   private apply(op: string, a: number, b: number, line = false, insertOnEmpty = false, cursor = a): void {
     this.preferredColumn = undefined;
-    const text = this.text();
+    const text = this.text(),
+      operatorPending = this.mode === "normal",
+      lastLine = line && b > text.length;
+    b = Math.min(b, text.length);
     for (const marker of this.markers()) {
       const end = marker.index + marker[0].length;
       if (a < end && b > marker.index) {
@@ -718,8 +720,8 @@ class ViMode {
         b = Math.max(b, end);
       }
     }
-    if (line && op === "d" && a === b && a > 0 && text[a - 1] === "\n") a--;
-    if (a >= b) {
+    const cut = op === "d" && lastLine && a > 0 ? a - 1 : a;
+    if (cut >= b) {
       if (op === "c" && insertOnEmpty) {
         this.move(a);
         this.insertion = this.snapshot();
@@ -748,27 +750,22 @@ class ViMode {
       this.cursorShape();
       return;
     }
-    const value = { text: expandPastes(this.editor, text.slice(a, b)), line };
+    const value = { text: expandPastes(this.editor, text.slice(a < b ? a : cut, b)), line };
     this.registers.set(this.register, value);
     this.registers.set('"', value);
     this.register = '"';
     if (op !== "y") {
       if (op === "c") this.insertion = this.snapshot();
       else this.checkpoint();
-      let replacement = "";
-      if (line && op === "c" && text.slice(a, b).endsWith("\n"))
-        replacement = "\n";
-      if (
-        line &&
-        op === "d" &&
-        b === text.length &&
-        a > 0 &&
-        text[a - 1] === "\n"
-      )
-        a--;
-      this.writeText(text.slice(0, a) + replacement + text.slice(b));
+      const replacement = line && op === "c" && !lastLine ? "\n" : "";
+      this.writeText(text.slice(0, cut) + replacement + text.slice(b));
     }
-    this.move(op === "c" ? a : this.onGrapheme(a));
+    if (op === "c") this.move(a);
+    else if (!line) this.move(this.onGrapheme(a));
+    else if (op === "d") {
+      this.move(cut);
+      this.move(this.lineTarget(this.editor.getCursor().line + 1));
+    } else this.move(operatorPending ? this.onGrapheme(cursor) : a);
     this.mode = op === "c" ? "insert" : "normal";
     this.resetPending();
     this.cursorShape();
@@ -826,8 +823,8 @@ class ViMode {
       const kind = kindAt(p);
       let a = p,
         b = p;
-      while (a > 0 && kindAt(this.previous(a)) === kind) a = this.previous(a);
-      while (b < t.length && kindAt(b) === kind) b = this.next(b);
+      while (a > 0 && t[this.previous(a)] !== "\n" && kindAt(this.previous(a)) === kind) a = this.previous(a);
+      while (b < t.length && t[b] !== "\n" && kindAt(b) === kind) b = this.next(b);
       if (around)
         while (b < t.length && t[b] !== "\n" && this.wordClass(b, t) === 0) b = this.next(b);
       return [a, b];
@@ -1159,6 +1156,13 @@ class ViMode {
     const wide = data === "W";
     const changeWord =
       this.op === "c" && (data === "w" || wide) && this.wordClass(this.pos()) !== 0;
+    const here = this.text()[this.pos()];
+    if (this.op === "c" && (data === "w" || wide) && n * this.opCount === 1 && (here === undefined || here === "\n"))
+      p = this.pos();
+    if (this.op && (data === "b" || data === "B") && p === this.pos()) {
+      this.cancel();
+      return;
+    }
     if (changeWord) {
       p = this.pos();
       for (let i = 0; i < Math.min(10000, n * this.opCount); i++) {
@@ -1293,8 +1297,8 @@ class ViMode {
           line.slice(contentStart, end) + line.slice(end + "\x1b[0m".length);
       });
     }
-    const [rawStart, rawEnd] = this.range();
     const raw = this.text();
+    const [rawStart, rawEnd] = this.range().map((offset) => Math.min(raw.length, offset));
     const projection = this.projected();
     const display = (offset: number) => (projection ? projection.offsets[offset] : offset);
     const a = display(rawStart),

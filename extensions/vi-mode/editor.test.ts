@@ -599,7 +599,7 @@ test("consecutive multiline insertions undo independently without later typing",
   e.insertTextAtCursor("\nnext");
   keys(e, "\x1bu");
   assert.equal(e.getExpandedText(), "abc\nimage");
-  assert.deepEqual(e.getCursor(), { line: 1, col: 5 });
+  assert.deepEqual(e.getCursor(), { line: 1, col: 4 });
   for (const text of ["abc", ""]) {
     keys(e, "u");
     assert.equal(e.getExpandedText(), text);
@@ -653,7 +653,7 @@ test("programmatic insertion after undo replaces the old redo branch", () => {
   assert.equal(e.getExpandedText(), "abc");
   e.insertTextAtCursor("NEW");
   keys(e, "\x12");
-  assert.equal(e.getExpandedText(), "abcNEW");
+  assert.equal(e.getExpandedText(), "abNEWc");
   keys(e, "u");
   assert.equal(e.getExpandedText(), "abc");
   keys(e, "u");
@@ -2505,4 +2505,46 @@ test("normal mode keeps the cursor on the last character after outside draft cha
     assert.equal(e.getText(), "hell", name);
     e.dispose();
   }
+});
+
+for (const [name, text, line, col, input, want] of [
+  ["dd above an empty last line keeps that line", "foo\nbar\n", 1, 0, "dd", ["foo\n", 1, 0]],
+  ["dd on an empty last line after an empty line deletes one line", "a\n\n", 2, 0, "dd", ["a\n", 1, 0]],
+  ["dG through an empty last line deletes it too", "foo\nx\n", 1, 0, "dG", ["foo", 0, 0]],
+  ["Vd above an empty last line keeps that line", "foo\nbar\n", 1, 0, "Vd", ["foo\n", 1, 0]],
+  ["cG through an empty last line leaves one line", "x\n", 0, 0, "cGX\x1b", ["X", 0, 0]],
+  ["cc above an empty last line keeps that line", "foo\nx\n", 1, 0, "ccX\x1b", ["foo\nX\n", 1, 0]],
+  ["counted S through empty last lines leaves one line", "\n\n", 0, 0, "3SX\x1b", ["X", 0, 0]],
+  ["cG on an empty last line inserts", "x\n", 1, 0, "cGX\x1b", ["x\nX", 1, 0]],
+  ["diw on an empty line deletes nothing", "foo\n\n\nbar", 1, 0, "diw", ["foo\n\n\nbar", 1, 0]],
+  ["ciw on a blank line stays on that line", "foo\n   \nbar", 1, 1, "ciwX\x1b", ["foo\nX\nbar", 1, 0]],
+  ["diW on leading blanks stays on that line", "foo\n  bar", 1, 1, "diW", ["foo\nbar", 1, 0]],
+  ["yiw on an empty line leaves the cursor", "ab\n\ncd", 1, 0, "yiw", ["ab\n\ncd", 1, 0]],
+  ["cw on an empty draft inserts", "", 0, 0, "cwhello\x1b", ["hello", 0, 4]],
+  ["c0 at column 0 inserts", "word", 0, 0, "c0dd\x1b", ["ddword", 0, 1]],
+  ["c$ on an empty line inserts", "a\n\nb", 1, 0, "c$X\x1b", ["a\nX\nb", 1, 0]],
+  ["ch at column 0 inserts", "word", 0, 0, "chX\x1b", ["Xword", 0, 0]],
+  ["cb at the start of the draft is cancelled", "word", 0, 0, "cbX\x1b", ["word", 0, 0]],
+  ["cw on an empty line keeps the line break", "a\n\nb", 1, 0, "cwjdd\x1b", ["a\njdd\nb", 1, 2]],
+  ["cW on an empty last line inserts there", "a\n", 1, 0, "cWX\x1b", ["a\nX", 1, 0]],
+  ["yy leaves the cursor", "hello world", 0, 6, "yy", ["hello world", 0, 6]],
+  ["yG leaves the cursor", "a b\nb c\nc d", 0, 2, "yG", ["a b\nb c\nc d", 0, 2]],
+  ["ygg lands where gg does", " a b\nb c\nc d", 2, 2, "ygg", [" a b\nb c\nc d", 0, 1]],
+  ["yk lands where k does", "a b\nb c\nc d", 2, 2, "yk", ["a b\nb c\nc d", 1, 2]],
+  ["Vy lands on the start of the selection", "a b\nb c", 1, 2, "Vky", ["a b\nb c", 0, 0]],
+  ["dd on the last line lands on the first non-blank above", "  one\n  two\nend", 2, 0, "dd", ["  one\n  two", 1, 2]],
+  ["dd lands on the first non-blank of the next line", "  a\n\tfn\nend", 0, 0, "dd", ["\tfn\nend", 0, 1]],
+  ["undo clamps the NORMAL cursor to the last character", "one", 0, 0, "AX\x1bu", ["one", 0, 2]],
+  ["b stops on each empty line", "a\n\n\n", 3, 0, "b", ["a\n\n\n", 2, 0]],
+  ["counted b counts each empty line", "a\n\n\nb", 3, 0, "2b", ["a\n\n\nb", 1, 0]],
+  ["B skips a blank line of spaces", "a\n \n\nb", 3, 0, "2B", ["a\n \n\nb", 0, 0]],
+] as const) test(`matches Vim: ${name}`, () => {
+  const e = editor(); e.setText(text); keys(e, `\x1b${line + 1}G0${col ? `${col}l` : ""}`);
+  assert.deepEqual(e.getCursor(), { line, col });
+  keys(e, input);
+  assert.deepEqual([e.getText(), e.getCursor().line, e.getCursor().col], want);
+});
+test("dd on an empty last line still puts back an empty line", () => {
+  const e = editor(); e.setText("a\n\n"); keys(e, "\x1bGdd2p");
+  assert.equal(e.getText(), "a\n\n\n");
 });

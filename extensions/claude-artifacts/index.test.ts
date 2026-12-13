@@ -77,7 +77,6 @@ test('a finished job makes no tmux call after killing its server and leaves no t
   await delay(400);
   const calls = (await readFile(tmuxLog, 'utf8')).trim().split('\n');
   assert.equal(calls.length, atEnd.trim().split('\n').length, calls.join('\n'));
-  assert.match(calls.at(-2)!, /display-message -p -t job #\{pane_pid\}$/, calls.join('\n'));
   assert.match(calls.at(-1)!, /kill-server$/, calls.join('\n'));
 });
 

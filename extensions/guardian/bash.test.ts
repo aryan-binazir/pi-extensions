@@ -205,12 +205,13 @@ test('one call parses its script once for each reader, also when the failure hin
   parser.parse = function (this: unknown, ...args: unknown[]) { parses++; return parse.apply(this, args); };
   t.after(() => { delete parser.parse; });
   const parsesFor = async (command: string) => { parses = 0; const result = await run({ command }); return { parses, output: text(result) }; };
-  // The Railway boundary with and without placeholders, the database boundary, and the rules.
-  assert.equal((await parsesFor('echo hi')).parses, 4);
-  assert.equal((await parsesFor('exit 1')).parses, 4);
+  // The Railway boundary, the database boundary, and the rules.
+  assert.equal((await parsesFor('echo hi')).parses, 3);
+  assert.equal((await parsesFor('exit 1')).parses, 3);
+  assert.equal((await parsesFor('echo "$HOME"')).parses, 4, 'an argument that is not statically known is walked again with its placeholder');
   const hinted = await parsesFor('curl --version >/dev/null; echo "HTTP 401"; exit 1');
   assert.match(hinted.output, /network access is disabled/i);
-  assert.equal(hinted.parses, 4, 'a script the rules cannot read as plain words is still walked once');
+  assert.equal(hinted.parses, 3, 'a script the rules cannot read as plain words is still walked once');
 });
 
 test('never-policy hints do not recommend forbidden escalation', sandboxed, async t => {

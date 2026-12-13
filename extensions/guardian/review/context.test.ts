@@ -504,6 +504,12 @@ test('a malformed block whose text is not a string is still retained when it fit
   assert.equal(JSON.parse(items[1]).text, '[object Object]');
 });
 
+test('a block whose text cannot be read fails the collection even when a review would not retain it', () => {
+  const result = (content: unknown) => message({ role: 'toolResult', toolCallId: 'p', toolName: 'bash', content, isError: false });
+  const branch = [user('go'), result([...blocks('ok'), { type: 'text', text: { toString: 1 } }]), ...Array.from({ length: 60 }, () => result(blocks('fine')))];
+  assert.throws(() => collectReviewEvidence(branch as never), TypeError);
+});
+
 test('a delegated task brief in blocks is joined, and a blank one is omitted', () => {
   const { transcript } = collectReviewEvidence([user(blocks('Deploy', 'to staging')), user(blocks(' ', '\n')), user('  ')] as never, { delegated: true });
   assert.deepEqual(transcript.map(({ kind, label, text }) => [kind, label, text]), [['assistant', 'delegated task from the parent agent', 'Deploy\nto staging']]);

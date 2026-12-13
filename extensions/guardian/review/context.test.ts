@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
   clearSessionTranscriptWindow, collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_DEVELOPER_PREFIX, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript,
-  prepareTranscript,
+  prepareTranscript, SYNC_RETENTION,
   renderPlannedAction, renderRecord, type TranscriptEntry, truncateText,
 } from './context.ts';
 
@@ -521,4 +521,74 @@ test('clearing the session window drops what the previous review sent', () => {
   entries.push(...toolTurn(25), ...toolTurn(26));
   clearSessionTranscriptWindow();
   assert.deepEqual(prepareSessionTranscript('window-cleared', entries), prepareTranscript(entries));
+});
+
+const reviewText = (entries: unknown[], pendingCall: { id: string; action: Record<string, unknown> } | undefined, actionJson: string) => {
+  const evidence = collectReviewEvidence(entries as never, { pendingCall });
+  return composeReviewRequest({ transcript: prepareTranscript(evidence.transcript), sessionId: 's', trustedUserAnswers: evidence.trustedUserAnswers,
+    environmentId: 'local', plannedAction: { json: actionJson } }).join('');
+};
+const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
+
+test('the call under review is sent once, as the planned action, and its sibling calls keep their records', () => {
+  const action = { tool: 'bash', command: ['bash', '-lc', 'git push origin UNIQUE-BRANCH'], cwd: '/repo', sandbox_permissions: 'require_escalated', justification: 'Push?' };
+  const actionJson = JSON.stringify(action, null, 2);
+  const entries = [user('Push it.'), assistant([
+    { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'git status' } },
+    { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'git push origin UNIQUE-BRANCH', sandbox_permissions: 'require_escalated', justification: 'Push?', timeout: null } },
+    { type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'git log' } },
+  ])];
+  assert.equal(occurrences(reviewText(entries, undefined, actionJson), 'UNIQUE-BRANCH'), 2, 'without the call id it is sent twice, as before');
+
+  const { transcript } = collectReviewEvidence(entries as never, { pendingCall: { id: 'c2', action } });
+  assert.deepEqual(transcript.map(entry => entry.text), ['Push it.', '{"command":"git status"}', '{"command":"git log"}']);
+  const text = reviewText(entries, { id: 'c2', action }, actionJson);
+  assert.equal(occurrences(text, 'UNIQUE-BRANCH'), 1);
+  assert.ok(text.slice(text.indexOf('Planned action JSON')).includes('git push origin UNIQUE-BRANCH'));
+});
+
+test('the planned action is sent whole when the call under review is not in the transcript', () => {
+  const action = { tool: 'write', cwd: '/repo', files: ['/repo/a.txt'], content: 'UNIQUE-CONTENT', environment_id: 'local' };
+  const actionJson = JSON.stringify(action, null, 2);
+  const pendingCall = { id: 'c9', action };
+  const sameArguments = { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'UNIQUE-CONTENT' } };
+  for (const entries of [[], [user('Write it.')], [user('Write it.'), assistant([sameArguments])]]) {
+    const text = reviewText(entries, pendingCall, actionJson);
+    assert.equal(occurrences(text.slice(text.indexOf('>>> APPROVAL REQUEST START')), 'UNIQUE-CONTENT'), 1);
+    assert.deepEqual(collectReviewEvidence(entries as never, { pendingCall }), collectReviewEvidence(entries as never), 'another call keeps its record, whatever its arguments');
+  }
+  // Newer records fill the window, so the call under review would not have been retained either way.
+  const crowded = [user('Write it.'), assistant([{ ...sameArguments, id: 'c9' },
+    ...Array.from({ length: SYNC_RETENTION.maxRecentNonUserEntries }, (_, index) => ({ type: 'toolCall', id: `x${index}`, name: 'bash', arguments: { command: 'ls' } }))])];
+  const text = reviewText(crowded, pendingCall, actionJson);
+  assert.equal(occurrences(text, 'UNIQUE-CONTENT'), 1);
+  assert.equal(occurrences(reviewText(crowded, undefined, actionJson), 'UNIQUE-CONTENT'), 1);
+});
+
+test('a call keeps its record when an argument is not shown by the planned action', () => {
+  const kept = (action: Record<string, unknown>, args: Record<string, unknown>) =>
+    collectReviewEvidence([assistant([{ type: 'toolCall', id: 'c1', name: 'x', arguments: args }])] as never, { pendingCall: { id: 'c1', action } }).transcript.length === 1;
+  const bash = { tool: 'bash', command: ['bash', '-lc', 'set -e\nmake test'], cwd: '/repo', sandbox_permissions: 'require_escalated', justification: 'Run?' };
+  assert.equal(kept(bash, { command: 'make test', sandbox_permissions: 'require_escalated', justification: 'Run?' }), false, 'a command behind the configured prefix is shown');
+  assert.equal(kept(bash, { command: 'make test', timeout: 30 }), true, 'timeout');
+  assert.equal(kept(bash, { command: 'make test', prefix_rule: ['make', 'test'] }), true, 'prefix rule');
+  assert.equal(kept(bash, { command: 'make test', sandbox_permissions: 'use_default' }), true, 'the permissions asked for differ from those reviewed');
+  assert.equal(kept(bash, { command: 'test' }), true, 'part of a command is not the command');
+  assert.equal(kept(bash, { command: 'make test', justification: '' }), true);
+  assert.equal(kept(bash, { command: 'make test', timeout: null, prefix_rule: undefined }), false, 'an unset argument says nothing');
+
+  const edits = [{ oldText: 'a', newText: 'b' }];
+  const edit = { tool: 'edit', cwd: '/repo', files: ['/repo/src/a.ts'], edits, environment_id: 'local' };
+  assert.equal(kept(edit, { path: '/repo/src/a.ts', edits: structuredClone(edits) }), false);
+  assert.equal(kept(edit, { path: 'src/a.ts', edits: structuredClone(edits) }), false, 'a relative path is the end of the resolved one');
+  assert.equal(kept(edit, { path: './src/a.ts', edits }), true, 'a path spelled another way');
+  assert.equal(kept(edit, { path: 'a.ts', edits: [{ oldText: 'a', newText: 'c' }] }), true);
+  assert.equal(kept(edit, { path: 'a.ts', edits: [...edits, ...edits] }), true);
+  assert.equal(kept(edit, { path: 'a.ts', edits, replaceAll: true }), true, 'an argument Pi does not know');
+
+  const input = { channel: 'C1', nested: { text: 'hi', count: 2, flag: false } };
+  const connector = { tool: 'connector', name: 'post', source: 'builtin:mcp', cwd: '/repo', description: 'Post', annotations: undefined, arguments: input };
+  assert.equal(kept(connector, structuredClone(input)), false);
+  assert.equal(kept(connector, { ...input, nested: { ...input.nested, count: 3 } }), true);
+  assert.equal(kept({ ...connector, arguments: {} }, {}), false);
 });

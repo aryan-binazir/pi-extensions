@@ -1,7 +1,7 @@
 // Ported from openai/codex codex-rs/shell-command/src/{bash,shell_detect,command_safety/is_dangerous_command}.rs @ ce0323f (Apache-2.0);
 // see docs/licenses/README.md. Uses the same tree-sitter-bash grammar version Codex pins, via WebAssembly.
 import { createRequire } from 'node:module';
-import { Language, type Node, Parser } from 'web-tree-sitter';
+import { Language, type Node, Parser, type Tree } from 'web-tree-sitter';
 
 export type DangerousCommandMatch = 'forced_rm' | 'other';
 export const MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH = 8;
@@ -207,13 +207,35 @@ export class Shell {
     return this.withTree(src, read);
   }
 
+  private trees: Map<string, Tree | null> | undefined;
+
+  /**
+   * One bash call asks several questions of the same script. Inside `judge`, which must be synchronous, each
+   * distinct source is parsed once; the trees are keyed by their exact source and freed when `judge` returns or throws.
+   */
+  withTreeScope<T>(judge: () => T): T {
+    if (this.trees) return judge();
+    const trees = this.trees = new Map<string, Tree | null>();
+    try {
+      return judge();
+    } finally {
+      this.trees = undefined;
+      for (const tree of trees.values()) tree?.delete();
+    }
+  }
+
   private withTree<T>(src: string, read: (root: Node) => T | undefined): T | undefined {
-    const tree = this.parser.parse(src);
+    const scope = this.trees;
+    let tree = scope?.get(src);
+    if (tree === undefined) {
+      tree = this.parser.parse(src);
+      scope?.set(src, tree);
+    }
     if (!tree) return undefined;
     try {
       return tree.rootNode.hasError ? undefined : read(tree.rootNode);
     } finally {
-      tree.delete();
+      if (!scope) tree.delete();
     }
   }
 

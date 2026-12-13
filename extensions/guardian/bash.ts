@@ -110,29 +110,35 @@ export function createGuardianBashTool(runtime: BashRuntime, defaultCwd: string)
       const script = settings.commandPrefix ? `${settings.commandPrefix}\n${params.command}` : params.command;
       const command = ['bash', '-lc', script];
       const unrestricted = config.sandbox.mode === 'danger-full-access';
-      const railway = railwayDecision(runtime.shell, command);
-      if (railway === 'forbidden') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_FORBIDDEN_REASON}`);
-      const database = databaseRefusal(runtime.shell, command);
-      if (database) throw new Error(`\`${params.command}\` rejected: ${database}`);
-      if (!config.enabled) {
-        if (railway === 'prompt') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_REVIEW_REASON}, and Guardian is disabled`);
-        return run(false);
-      }
+      // The boundaries and the rules read one parse of the script, which is freed before anything is awaited.
+      const judged = runtime.shell.withTreeScope(() => {
+        const railway = railwayDecision(runtime.shell, command);
+        if (railway === 'forbidden') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_FORBIDDEN_REASON}`);
+        const database = databaseRefusal(runtime.shell, command);
+        if (database) throw new Error(`\`${params.command}\` rejected: ${database}`);
+        if (!config.enabled) {
+          if (railway === 'prompt') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_REVIEW_REASON}, and Guardian is disabled`);
+          return undefined;
+        }
 
-      const requested = (params.sandbox_permissions ?? 'use_default') as SandboxPermissions;
-      if (requested !== 'use_default' && requested !== 'require_escalated') throw new Error(`unsupported sandbox_permissions: ${requested}`);
-      if (requested === 'require_escalated' && config.approvalPolicy === 'never') throw new Error(NEVER_ESCALATE);
-      const sandboxPermissions: SandboxPermissions = !unrestricted && !platform ? 'require_escalated' : requested;
-      const requirement = createExecApprovalRequirement(runtime.shell, runtime.policy(), {
-        command, approvalPolicy: config.approvalPolicy, fileSystem: unrestricted ? 'unrestricted' : 'restricted', sandboxPermissions,
-        ...(params.prefix_rule ? { prefixRule: params.prefix_rule } : {}),
+        const requested = (params.sandbox_permissions ?? 'use_default') as SandboxPermissions;
+        if (requested !== 'use_default' && requested !== 'require_escalated') throw new Error(`unsupported sandbox_permissions: ${requested}`);
+        if (requested === 'require_escalated' && config.approvalPolicy === 'never') throw new Error(NEVER_ESCALATE);
+        const sandboxPermissions: SandboxPermissions = !unrestricted && !platform ? 'require_escalated' : requested;
+        const requirement = createExecApprovalRequirement(runtime.shell, runtime.policy(), {
+          command, approvalPolicy: config.approvalPolicy, fileSystem: unrestricted ? 'unrestricted' : 'restricted', sandboxPermissions,
+          ...(params.prefix_rule ? { prefixRule: params.prefix_rule } : {}),
+        });
+        if (requirement.type === 'forbidden') throw new Error(requirement.reason);
+        if (railway === 'prompt' && config.approvalPolicy === 'never') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_REVIEW_REASON}, and approval policy is never`);
+        const effective = railway === 'prompt'
+          ? { type: 'needs_approval' as const, reason: RAILWAY_REVIEW_REASON,
+            proposedExecpolicyAmendment: requirement.type === 'needs_approval' ? requirement.proposedExecpolicyAmendment : undefined }
+          : requirement;
+        return { sandboxPermissions, effective };
       });
-      if (requirement.type === 'forbidden') throw new Error(requirement.reason);
-      if (railway === 'prompt' && config.approvalPolicy === 'never') throw new Error(`\`${params.command}\` rejected: ${RAILWAY_REVIEW_REASON}, and approval policy is never`);
-      const effective = railway === 'prompt'
-        ? { type: 'needs_approval' as const, reason: RAILWAY_REVIEW_REASON,
-          proposedExecpolicyAmendment: requirement.type === 'needs_approval' ? requirement.proposedExecpolicyAmendment : undefined }
-        : requirement;
+      if (!judged) return run(false);
+      const { sandboxPermissions, effective } = judged;
 
       const approvalContext = ctx as unknown as ApprovalContext;
       const approve = async (permissions: SandboxPermissions, reason: string | undefined, proposed: string[] | undefined) => {
@@ -143,6 +149,7 @@ export function createGuardianBashTool(runtime: BashRuntime, defaultCwd: string)
           ...(params.justification ? { justification: params.justification } : {}),
           ...(reason === undefined ? {} : { reason }),
           ...(amendment ? { amendment } : {}),
+          toolCallId,
         }, approvalContext, signal);
         if (decision.type !== 'approved') throw new Error(decision.message);
         if (signal?.aborted) throw new Error('Operation aborted');
@@ -165,10 +172,10 @@ export function createGuardianBashTool(runtime: BashRuntime, defaultCwd: string)
         : NEVER_WITHOUT_SANDBOX);
       const result = await run(!bypass);
       const exitCode = (result as { structuredContent?: { exit_code?: number } }).structuredContent?.exit_code ?? 0;
-      const output = result.content.map(part => part.type === 'text' ? part.text : '').join('');
-      const sandboxDenied = isLikelySandboxDenied(exitCode, output, platform?.kind);
-      let hint: string | undefined;
+      let hint: string | undefined, sandboxDenied = false, output = '';
       if (!bypass && exitCode !== 0) {
+        output = result.content.map(part => part.type === 'text' ? part.text : '').join('');
+        sandboxDenied = isLikelySandboxDenied(exitCode, output, platform?.kind);
         const networkClient = () => runtime.shell.expandLiteralCommands(command).some(argv => NETWORK_CLIENTS.has(argv[0]?.split('/').pop() ?? ''));
         if (!config.sandbox.networkAccess && (NETWORK_FAILURE.test(output) || (AUTH_FAILURE.test(output) && networkClient()))) {
           hint = 'Sandbox hint: network access is disabled. The original error may also have another cause.';

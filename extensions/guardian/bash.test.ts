@@ -121,6 +121,7 @@ test('escalation requests are reviewed with the action JSON and run unsandboxed 
     justification: 'Write the shared cache?', environment_id: 'local',
   });
   assert.equal(requests[0].justification, 'Write the shared cache?');
+  assert.equal(requests[0].toolCallId, 'call-1');
 });
 
 test('rejected escalations return the rejection to the agent without running', async t => {
@@ -197,21 +198,37 @@ test('network hints cover DNS failures without blaming ordinary failures or enab
   assert.doesNotMatch(text(socket), /network access is disabled/i);
 });
 
-test('one call parses its script once for each reader, also when the failure hint reads it again', sandboxed, async t => {
+test('one call parses its script once for all its readers, also when the failure hint reads it again', sandboxed, async t => {
   const { run } = setup(t);
-  const parser = (shell as unknown as { parser: { parse?: (...args: unknown[]) => unknown } }).parser;
+  const parser = (shell as unknown as { parser: { parse?: (...args: unknown[]) => { delete(): void } | null } }).parser;
   const parse = parser.parse!;
-  let parses = 0;
-  parser.parse = function (this: unknown, ...args: unknown[]) { parses++; return parse.apply(this, args); };
+  let parses = 0, live = 0;
+  parser.parse = function (this: unknown, ...args: unknown[]) {
+    const tree = parse.apply(this, args);
+    parses++;
+    if (!tree) return tree;
+    const free = tree.delete.bind(tree);
+    live++;
+    tree.delete = () => { live--; free(); };
+    return tree;
+  };
   t.after(() => { delete parser.parse; });
-  const parsesFor = async (command: string) => { parses = 0; const result = await run({ command }); return { parses, output: text(result) }; };
-  // The Railway boundary, the database boundary, and the rules.
-  assert.equal((await parsesFor('echo hi')).parses, 3);
-  assert.equal((await parsesFor('exit 1')).parses, 3);
-  assert.equal((await parsesFor('echo "$HOME"')).parses, 4, 'an argument that is not statically known is walked again with its placeholder');
+  const parsesFor = async (command: string) => {
+    parses = 0;
+    const result = await run({ command });
+    assert.equal(live, 0, 'no tree outlives the call');
+    return { parses, output: text(result) };
+  };
+  // The Railway boundary, the database boundary, and the rules read the same tree.
+  assert.equal((await parsesFor('echo hi')).parses, 1);
+  assert.equal((await parsesFor('exit 1')).parses, 1);
+  assert.equal((await parsesFor('echo "$HOME"')).parses, 1, 'the walk with a placeholder reads the same tree');
+  assert.equal((await parsesFor('bash -c "echo inner" && echo \\\necho')).parses, 3, 'an inner script and a joined line continuation are other sources');
   const hinted = await parsesFor('curl --version >/dev/null; echo "HTTP 401"; exit 1');
   assert.match(hinted.output, /network access is disabled/i);
-  assert.equal(hinted.parses, 3, 'a script the rules cannot read as plain words is still walked once');
+  assert.equal(hinted.parses, 1, 'the failure hint reuses the walk');
+  await assert.rejects(run({ command: 'railway volume delete pg-data' }), /permanently blocked/);
+  assert.equal(live, 0, 'a refused call frees its tree');
 });
 
 test('never-policy hints do not recommend forbidden escalation', sandboxed, async t => {

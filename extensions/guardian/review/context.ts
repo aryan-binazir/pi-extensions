@@ -4,6 +4,7 @@
 // Codex's retained-instructions section, and compaction summaries are not duplicated. Codex's whole-request
 // admission (guardian-context/src/enforcement.rs) is reduced to a transcript budget: Pi does not know every
 // reviewer's input limit, so a fixed budget stands in for it, and older user entries yield first.
+import { isDeepStrictEqual } from 'node:util';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 
 export const AGENT_NAME = 'Pi';
@@ -144,7 +145,27 @@ export interface CollectOptions {
    * attributes to the agent: a delegated claim of approval must not become trusted user authorization.
    */
   delegated?: boolean;
+  /**
+   * The tool call under review. The planned action is always sent whole, so the call's own transcript record is
+   * left out when it would only repeat it; a call with an argument the planned action does not show keeps its record.
+   */
+  pendingCall?: PendingCall | undefined;
 }
+
+export interface PendingCall {
+  id: string;
+  action: Record<string, unknown>;
+}
+
+/** Whether the action holds this value: as it is, or as the end of a command behind its prefix or of a resolved path. */
+function shows(action: unknown, value: unknown): boolean {
+  if (isDeepStrictEqual(action, value)) return true;
+  if (typeof action === 'string') return typeof value === 'string' && (action.endsWith(`\n${value}`) || action.endsWith(`/${value}`));
+  return typeof action === 'object' && action !== null && Object.values(action).some(part => shows(part, value));
+}
+
+const repeatsAction = (pending: PendingCall | undefined, id: unknown, args: object) =>
+  pending !== undefined && pending.id === id && Object.values(args).every(value => value == null || shows(pending.action, value));
 
 export function collectReviewEvidence(entries: readonly SessionEntry[], options: CollectOptions = {}): ReviewEvidence {
   const transcript: TranscriptEntry[] = [];
@@ -205,7 +226,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
             const questions = (part.arguments as { questions?: QuestionnaireQuestion[] } | undefined)?.questions;
             if (Array.isArray(questions)) questionsByCallId.set(part.id ?? '', questions);
           }
-          pushToolCall(part.name, part.arguments ?? {});
+          if (!repeatsAction(options.pendingCall, part.id, part.arguments ?? {})) pushToolCall(part.name, part.arguments ?? {});
         }
         break;
       case 'toolResult': {

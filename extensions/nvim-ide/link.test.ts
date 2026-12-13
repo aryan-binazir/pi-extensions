@@ -1212,7 +1212,7 @@ test('the retry timer still rescans a refused editor that submitted turns no lon
     link.start();
     await until(() => refusals === 1 && link.state.port === undefined);
     t.mock.timers.tick(0);
-    await delay(50);
+    await link.retarget();
     const before = probes;
     await link.retarget({ ifStale: true });
     assert.equal(probes, before);
@@ -1244,4 +1244,31 @@ test('with no watch armed, a submitted turn still scans', async () => {
     await link.retarget({ ifStale: true });
     await until(() => link.connected);
   } finally { await link.stop(); await ide.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('a re-armed watch and a dropped connection each make the next submitted turn scan', async () => {
+  const ide = fakeIde();
+  await once(ide.server, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  let probes = 0;
+  const link = new IdeLink({ cwd: '/w', lockDir: dir, alive: () => { probes++; return true; } });
+  const watches = link as unknown as Record<'watcher' | 'parentWatcher', import('node:fs').FSWatcher>;
+  try {
+    await writeFile(join(dir, `${ide.port()}.lock`), lockFile());
+    await settled();
+    link.start();
+    await until(() => link.connected);
+    for (const name of ['watcher', 'parentWatcher'] as const) {
+      const before = probes;
+      await link.retarget({ ifStale: true });
+      assert.equal(probes, before);
+      watches[name].emit('error', new Error('lost'));
+      await link.retarget({ ifStale: true });
+      assert.ok(probes > before, `a lost ${name} is followed by a scan`);
+    }
+    for (const client of ide.server.clients) client.terminate();
+    await until(() => !link.connected);
+    await link.retarget({ ifStale: true });
+    await until(() => link.connected);
+  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
 });

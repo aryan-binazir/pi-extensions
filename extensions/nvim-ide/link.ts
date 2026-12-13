@@ -287,7 +287,7 @@ export class IdeLink {
       const lost = (reason: string) => {
         trace?.(`parent watch ${reason}`);
         if (this.parentWatcher !== watcher) return;
-        watcher.close(); this.parentWatcher = undefined;
+        watcher.close(); this.parentWatcher = undefined; this.scannedCwd = undefined;
         this.schedule();
       };
       const watcher = watch(dirname(dir), { persistent: false }, (event, name) => {
@@ -322,7 +322,7 @@ export class IdeLink {
       watcher.on('error', error => {
         trace?.(`watch error ${error.message}`);
         if (this.watcher !== watcher) return;
-        watcher.close(); this.watcher = undefined;
+        watcher.close(); this.watcher = undefined; this.scannedCwd = undefined;
         this.schedule();
       });
       this.lockDirMissing = false;

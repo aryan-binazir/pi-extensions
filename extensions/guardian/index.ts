@@ -12,7 +12,7 @@ import { createGuardianFileTools } from './files.ts';
 import { createConnectorGate } from './connectors.ts';
 import { permissionsInstructions, sandboxText } from './permissions.ts';
 import { defaultRulesPath, extraPolicy, guardianConfigPath, type LoadedPolicies, loadPolicies, persistableAmendment, retainPolicies, userRulesDir } from './policies.ts';
-import { collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript, prepareTranscript, truncateText } from './review/context.ts';
+import { clearSessionTranscriptWindow, collectReviewEvidence, composeReviewRequest, MANUAL_APPROVAL_MESSAGE_TYPE, prepareSessionTranscript, prepareTranscript, truncateText } from './review/context.ts';
 import { runClaudeCliReview } from './review/claude-cli.ts';
 import { resolveReviewer } from './review/model.ts';
 import { MAX_REVIEW_ATTEMPTS, REVIEW_TIMEOUT_MS, type ReviewOutcome, runWithRetry } from './review/outcome.ts';
@@ -235,6 +235,7 @@ export default async function guardian(pi: ExtensionAPI): Promise<void> {
     reviewStatusOwner = undefined;
     if (ctx.hasUI) ctx.ui.setStatus(REVIEW_STATUS_KEY, undefined);
     auditSession = undefined;
+    clearSessionTranscriptWindow();
     approvals.clearDenied();
     approvals.clearTurn(String(turn));
     turn++;

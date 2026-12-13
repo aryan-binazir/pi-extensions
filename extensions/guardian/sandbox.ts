@@ -25,6 +25,8 @@ export interface SandboxedProcess {
   child: SandboxedChild;
   /** Settles after exit and a bounded cleanup grace; pending lock acquisition retries while the process lives. */
   finished: Promise<void>;
+  /** After exit, whether the command ran at all. A sandbox that cannot tell a failed launch from a command's own failure omits it. */
+  commandRan?: Promise<boolean>;
 }
 
 export interface SpawnSandboxedOptions {
@@ -55,14 +57,23 @@ export interface SandboxedRun extends BoundedRun {
   preparationFailed?: true;
 }
 
+const LAUNCH_ERROR_MAX = 500;
+
 /** Runs `command` under `policy`; one deadline and abort bound preparation, execution and the wait for cleanup. */
 export async function runSandboxed(sandbox: PlatformSandbox, command: readonly string[], policy: SandboxPolicy, { cwd, env, ...run }: SandboxedRunOptions): Promise<SandboxedRun> {
-  let preparationFailed = false;
+  let preparationFailed = false, commandRan: Promise<boolean> | undefined, lastStderr: Buffer | undefined;
   const result = await runStarted(async signal => {
-    try { return await sandbox.spawn(command, policy, { cwd, env, stdin: run.stdin === undefined ? 'ignore' : 'pipe', signal }); }
-    catch (error) { preparationFailed = error instanceof SandboxPreparationError; throw error; }
-  }, run);
-  return preparationFailed && result.spawnError ? { ...result, preparationFailed: true } : result;
+    try {
+      const started = await sandbox.spawn(command, policy, { cwd, env, stdin: run.stdin === undefined ? 'ignore' : 'pipe', signal });
+      commandRan = started.commandRan;
+      return started;
+    } catch (error) { preparationFailed = error instanceof SandboxPreparationError; throw error; }
+  }, { ...run, onData: (chunk, stream) => { if (stream === 'stderr') lastStderr = chunk; run.onData?.(chunk, stream); } });
+  if (result.spawnError) return preparationFailed ? { ...result, preparationFailed: true } : result;
+  if (result.timedOut || result.aborted || !commandRan || await commandRan) return result;
+  // The launcher's own failure is not the command's: its output must never be read as a sandbox denial of the command.
+  const detail = (result.stderr.trim() || lastStderr?.toString().trim() || '').slice(-LAUNCH_ERROR_MAX);
+  return { ...result, spawnError: `the sandbox failed before the command started, so nothing ran${detail ? `: ${detail}` : ` (exit ${result.exitCode})`}` };
 }
 
 export interface SandboxDetection {
@@ -98,6 +109,30 @@ function exited(child: SandboxedChild): Promise<void> {
   return new Promise(resolve => {
     child.once('exit', () => resolve());
     child.on('error', () => { if (!child.pid) resolve(); });
+  });
+}
+
+/**
+ * Whether bubblewrap ran the command. It writes an exit code to its status pipe only for a command it started; a
+ * launcher that failed first, or could not exec the command, exits non-zero without one.
+ */
+function bubblewrapRanCommand(child: SandboxedChild, status: Readable | null | undefined): Promise<boolean> {
+  let tail = '', reported = false;
+  const closed = new Promise<void>(resolve => {
+    if (!status) { resolve(); return; }
+    status.on('error', () => {});
+    status.on('data', (chunk: Buffer) => { tail = (tail + chunk.toString()).slice(-32); reported ||= tail.includes('"exit-code"'); });
+    status.once('close', resolve);
+  });
+  return exited(child).then(async () => {
+    // Zero is the command's own success, and a signal killed the launcher rather than failing its launch.
+    if (!reported && child.exitCode) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, CLEANUP_GRACE_MS); })]);
+      clearTimeout(timer);
+    }
+    status?.destroy();
+    return reported || !child.exitCode;
   });
 }
 
@@ -157,8 +192,8 @@ export function bubblewrapSandbox(detected: BwrapLauncher): PlatformSandbox {
       const mountProc = await (signal ? raceAbort(preflight, signal) : preflight);
       signal?.throwIfAborted();
       const built = createBwrapCommandArgs(command, roots, cwd, { mountProc, networkMode, registryRoot });
-      const seccompFd = FIRST_BIND_DATA_FD + built.bindDataFds;
-      const args = withAsPid1(withOptionsBeforeCommand(built.args, ['--seccomp', String(seccompFd)]));
+      const seccompFd = FIRST_BIND_DATA_FD + built.bindDataFds, statusFd = seccompFd + 1;
+      const args = withAsPid1(withOptionsBeforeCommand(built.args, ['--seccomp', String(seccompFd), '--json-status-fd', String(statusFd)]));
       const filter = seccompProgram(networkSeccompMode(policy.networkAccess));
 
       const registrations = await registerSyntheticMountTargets(built.syntheticMountTargets, registryRoot, { signal });
@@ -167,7 +202,7 @@ export function bubblewrapSandbox(detected: BwrapLauncher): PlatformSandbox {
       try {
         signal?.throwIfAborted();
         for (let index = 0; index < built.bindDataFds; index++) emptyFiles.push(openSync('/dev/null', 'r'));
-        child = spawn(launcher.program, args, { cwd, env: environment, detached: true, stdio: [stdin, 'pipe', 'pipe', ...emptyFiles, 'pipe'] }) as SandboxedChild;
+        child = spawn(launcher.program, args, { cwd, env: environment, detached: true, stdio: [stdin, 'pipe', 'pipe', ...emptyFiles, 'pipe', 'pipe'] }) as SandboxedChild;
       } catch (error) {
         const cleanup = boundedCleanup(registrations, registryRoot);
         await (signal ? raceAbort(cleanup, signal) : cleanup);
@@ -180,7 +215,7 @@ export function bubblewrapSandbox(detected: BwrapLauncher): PlatformSandbox {
       seccomp?.on('error', () => {});
       seccomp?.end(filter);
       const finished = exited(child).then(() => boundedCleanup(registrations, registryRoot));
-      return { child, finished };
+      return { child, finished, commandRan: bubblewrapRanCommand(child, child.stdio[statusFd] as Readable | null | undefined) };
     },
   };
 }

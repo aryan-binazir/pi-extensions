@@ -340,6 +340,54 @@ test('asynchronous launch failure releases registrations even when launch races 
   }
 });
 
+test('a command that fails keeps its own result; one bubblewrap never started is a launch failure', bubblewrap, async t => {
+  const cwd = tempDir(t);
+  const denied = await run(['/bin/sh', '-c', 'echo "sh: Permission denied" >&2; exit 1'], workspace(), cwd);
+  assert.equal(denied.exitCode, 1);
+  assert.match(denied.stderr, /Permission denied/);
+  const unstarted = await runSandboxed(sandbox!, [join(cwd, 'missing-program')], workspace(), { cwd, env: process.env, stdin: '', timeoutMs: 20_000, maxBytes: 4_096 });
+  assert.match(unstarted.spawnError ?? '', /failed before the command started, so nothing ran: .*execvp/s);
+  assert.equal(unstarted.preparationFailed, undefined);
+});
+
+test('a launcher failure is reported as one, with or without captured output, unless the launcher reports the command ran', async t => {
+  const cwd = tempDir(t), launcherDir = tempDir(t);
+  isolatedRegistry(t);
+  const launcher = join(launcherDir, 'bwrap');
+  writeFileSync(launcher, `#!/bin/sh
+if [ "$1" = "--help" ]; then printf '%s\\n' --as-pid-1 --perms; exit 0; fi
+fd= previous= last=
+for arg do
+  if [ "$previous" = "--json-status-fd" ]; then fd=$arg; fi
+  previous=$arg last=$arg
+done
+if [ -z "$fd" ]; then exit 0; fi
+if [ "$last" = ran ]; then eval "printf '{ \\"exit-code\\": 1 }\\n' >&$fd"; fi
+if [ "$last" = silent ]; then exit 3; fi
+echo "bwrap: Can't mount proc on /proc: Operation not permitted" >&2
+exit 1
+`);
+  chmodSync(launcher, 0o755);
+  const previousPath = process.env.PATH;
+  process.env.PATH = launcherDir;
+  t.after(() => { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; });
+  const fixture = bubblewrapSandbox({ program: launcher, source: 'system' });
+  const launch = (marker: string, maxBytes: number, onData?: (chunk: Buffer) => void) =>
+    runSandboxed(fixture, ['/bin/echo', marker], { mode: 'read-only', networkAccess: false }, { cwd, env: process.env, timeoutMs: 5_000, maxBytes, onData });
+  for (const maxBytes of [4_096, 0]) {
+    let streamed = '';
+    const failed = await launch('unstarted', maxBytes, chunk => { streamed += chunk; });
+    assert.equal(failed.exitCode, 1);
+    assert.equal(failed.spawnError, "the sandbox failed before the command started, so nothing ran: bwrap: Can't mount proc on /proc: Operation not permitted");
+    assert.match(streamed, /Can't mount proc/, 'the caller still receives the launcher output');
+  }
+  assert.equal((await launch('silent', 0)).spawnError, 'the sandbox failed before the command started, so nothing ran (exit 3)');
+  const ran = await launch('ran', 4_096);
+  assert.equal(ran.exitCode, 1);
+  assert.equal(ran.spawnError, undefined);
+  assert.match(ran.stderr, /Operation not permitted/);
+});
+
 test('proc preflights reap pipe holders, preserve fallback and cache each network mode', async t => {
   const cwd = tempDir(t), launcherDir = tempDir(t), pidFile = join(launcherDir, 'descendant.pids'), count = join(launcherDir, 'probes');
   isolatedRegistry(t);

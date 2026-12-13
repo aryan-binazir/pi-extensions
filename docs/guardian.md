@@ -441,6 +441,11 @@ an `unless-trusted` retry still returns its own result. A hint is diagnostic con
 the sandbox caused the error, and it does not change approval or retry decisions. With approval policy
 `never`, hints state that escalation is disabled.
 
+A sandbox that fails before the command starts is a different case: nothing ran, so the call fails with
+the launcher's error instead of an exit status. On Linux, bubblewrap reports on a status pipe whether it
+started the command. Its own failure, such as a refused `/proc` mount, is never treated as a sandbox denial
+of the command, so `unless-trusted` does not retry it on the host.
+
 An ignored scratch directory may contain user work, so being ignored does not bypass review.
 
 Git writes such as `add`, `fetch`, `checkout` and `commit` need escalation

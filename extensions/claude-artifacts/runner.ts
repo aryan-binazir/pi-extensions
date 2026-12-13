@@ -223,10 +223,9 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     while (!settled) {
       await delay(250);
       const withScreen = !started;
-      const output = await tmux(...paneDead, ...withScreen ? [';', ...capture] : []).catch(() => undefined);
-      const flagEnd = output?.indexOf('\n') ?? -1, exited = output !== undefined && (flagEnd < 0 ? output : output.slice(0, flagEnd)).trim() === '1';
-      const dead = exited || output === undefined, screen = flagEnd < 0 ? '' : output!.slice(flagEnd + 1);
-      if (exited) pid = 0;
+      const output = await tmux(...paneDead, ...withScreen ? [';', ...capture] : []).catch(() => '1');
+      const flagEnd = output.indexOf('\n'), dead = (flagEnd < 0 ? output : output.slice(0, flagEnd)).trim() === '1';
+      const screen = flagEnd < 0 ? '' : output.slice(flagEnd + 1);
       if (settled) return;
       if (started) { if (dead) settle(fail(`Claude Code exited before finishing the job.${lastScreen(withScreen ? screen : await tmux(...capture).catch(() => ''))}`)); continue; }
       const blocker = startupBlocker(screen, dead, helperRoot());
@@ -235,7 +234,7 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     }
   };
 
-  let hooks: Awaited<ReturnType<typeof listen>> | undefined, pid = 0;
+  let hooks: Awaited<ReturnType<typeof listen>> | undefined;
   try {
     if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) socket = join(socketDir = await mkdtemp('/tmp/pi-ca-'), 'tmux.sock');
     hooks = await listen(token, respond);
@@ -243,9 +242,9 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     await writeFile(tmuxConf, 'set -g remain-on-exit on\n', { mode: 0o600 });
     const hook = { type: 'http', url: hooks.url, timeout: 30, onFailure: 'block' };
     await writeFile(settings, JSON.stringify({ hooks: Object.fromEntries(HOOK_EVENTS.map(event => [event, [{ matcher: '*', hooks: [hook] }]])) }), { mode: 0o600 });
-    pid = Number(await run('tmux', ['-S', socket, '-f', tmuxConf, 'new-session', '-d', '-P', '-F', '#{pane_pid}', '-s', 'job', '-x', '200', '-y', '50', '-c', jobDir,
+    await run('tmux', ['-S', socket, '-f', tmuxConf, 'new-session', '-d', '-s', 'job', '-x', '200', '-y', '50', '-c', jobDir,
       'claude', '--restricted', '--tools', 'Artifact,Read', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk',
-      '--model', 'haiku', '--session-id', sessionId, '--settings', settings, handshake], env));
+      '--model', 'haiku', '--session-id', sessionId, '--settings', settings, handshake], env);
     const timer = setTimeout(() => settle(fail('The Claude artifact job timed out.')), JOB_TIMEOUT_MS);
     const cancel = () => settle(fail('The Claude artifact job was cancelled.'));
     signal?.addEventListener('abort', cancel, { once: true });
@@ -259,6 +258,7 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
   } finally {
     settled = true;
+    const pid = Number(await tmux('display-message', '-p', '-t', 'job', '#{pane_pid}').catch(() => ''));
     await tmux('kill-server').catch(() => {});
     await waitOrKill(pid);
     await hooks?.close();

@@ -47,20 +47,21 @@ test('list returns the artifacts Claude Code reports, one per line and only once
 });
 
 test('after the handshake the job polls tmux once per tick without capturing the screen', { skip: noTmux }, async t => {
-  const { run, root, bin, fakeLog } = await setup(t, { stall: 'list' });
+  const { run, root, bin } = await setup(t, { stall: 'list' });
   const tmuxLog = join(root, 'tmux.log'), realTmux = spawnSync('sh', ['-c', 'command -v tmux']).stdout.toString().trim();
   await writeFile(join(bin, 'tmux'), `#!/bin/sh\necho "$*" >> "${tmuxLog}"\nexec "${realTmux}" "$@"\n`); await chmod(join(bin, 'tmux'), 0o755);
   const controller = new AbortController();
   const job = run('claude_artifact_list', {}, undefined, controller.signal).catch((error: Error) => error.message);
-  for (const deadline = Date.now() + 10_000; !(await fakeLog().catch(() => [])).some(entry => entry.event === 'PreToolUse') && Date.now() < deadline;) await delay(50);
-  await delay(1_000);
+  const logged = async () => (await readFile(tmuxLog, 'utf8').catch(() => '')).trim().split('\n').map(line => line.replace(/^-S \S+ /, ''));
+  const barePolls = (calls: string[]) => calls.filter(call => call.includes('#{pane_dead}') && !call.includes('capture-pane')).length;
+  for (const deadline = Date.now() + 15_000; barePolls(await logged()) < 2 && Date.now() < deadline;) await delay(50);
   controller.abort();
   assert.match(await job, /cancelled/);
-  const calls = (await readFile(tmuxLog, 'utf8')).trim().split('\n').map(line => line.replace(/^-S \S+ /, ''));
+  const calls = await logged();
   const polls = calls.filter(call => call.includes('#{pane_dead}')), bare = polls.filter(call => !call.includes('capture-pane'));
   assert.ok(bare.length >= 2, calls.join('\n'));
   assert.deepEqual(polls.slice(-bare.length), bare);
-  assert.deepEqual(calls.filter(call => !call.includes('#{pane_dead}')).map(call => call.split(' ').find(word => /^[a-z]+-[a-z]+$/.test(word))), ['new-session', 'kill-server']);
+  assert.deepEqual(calls.filter(call => !call.includes('#{pane_dead}')).map(call => call.split(' ').find(word => /^[a-z]+-[a-z]+$/.test(word))), ['new-session', 'display-message', 'kill-server']);
 });
 
 test('a folder-trust dialog stops the job and says how to trust the helper folder once', { skip: noTmux }, async t => {

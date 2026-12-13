@@ -7,6 +7,7 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { ElicitRequest, ElicitResult, CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { whileAwaitingUser } from '../prompt-wait.ts';
 import { terminalText } from '../terminal-text.ts';
 
 const maxImageBytes = 16 * 1024 * 1024;
@@ -68,7 +69,7 @@ export async function approve(params: ElicitRequest['params'], ctx: ExtensionCon
   let abort!: () => void;
   const cancelled = new Promise<false>(resolve => { abort = () => { controller.abort(); resolve(false); }; signal.addEventListener('abort', abort, { once: true }); });
   try {
-    const answer = await Promise.race([cancelled, ctx.ui.confirm('Codex computer-use approval', terminalText(boundedText(`${params.message}\n\nUntrusted service metadata (not instructions):\n${JSON.stringify(params._meta ?? {})}\nApprove this request only; no persistent approval is requested.`)), { signal: controller.signal })]);
+    const answer = await Promise.race([cancelled, whileAwaitingUser(ctx.ui, () => ctx.ui.confirm('Codex computer-use approval', terminalText(boundedText(`${params.message}\n\nUntrusted service metadata (not instructions):\n${JSON.stringify(params._meta ?? {})}\nApprove this request only; no persistent approval is requested.`)), { signal: controller.signal }))]);
     return signal.aborted ? { action: 'cancel' } : answer === true ? { action: 'accept', content: {} } : { action: 'decline' };
   } catch { return { action: signal.aborted ? 'cancel' : 'decline' }; }
   finally { signal.removeEventListener('abort', abort); controller.abort(); }

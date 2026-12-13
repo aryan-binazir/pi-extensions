@@ -7,6 +7,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { whileAwaitingUser } from "../prompt-wait.ts";
 import { terminalLabel, terminalText } from "../terminal-text.ts";
 import { installSinglePassPasteExpansion } from "../vi-mode/adapter.ts";
 
@@ -135,7 +136,7 @@ export default function questionnaire(pi: ExtensionAPI) {
             if (ui.getEditorText() !== savedDraft) ui.setEditorText(savedDraft);
           } else ui.setEditorText(savedDraft);
         };
-        const result = await ui.custom<Result>(
+        const result = await whileAwaitingUser(ui, () => ui.custom<Result>(
           (tui, theme, _keys, done) => {
             let tab = 0;
             let selected = 0;
@@ -430,7 +431,7 @@ export default function questionnaire(pi: ExtensionAPI) {
             };
           },
           { overlay: false },
-        );
+        ));
         return finish(
           result ?? { cancelled: true, answers: [], reason: "UI closed" },
         );

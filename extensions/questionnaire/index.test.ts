@@ -34,7 +34,7 @@ interface Host {
 }
 
 async function withQuestionnaire<T>(
-  setup: { fg?: Fg; mode?: "tui" | "rpc"; custom?: Custom },
+  setup: { fg?: Fg; mode?: "tui" | "rpc"; custom?: Custom; working?: (visible: boolean) => void },
   body: (h: Host) => Promise<T>,
 ): Promise<T> {
   const terminal = { rows: 24, columns: 80 };
@@ -53,7 +53,7 @@ async function withQuestionnaire<T>(
     extensions: [questionnaire],
     bind: session => ({
       mode: setup.mode ?? "tui",
-      uiContext: { ...session.extensionRunner.createContext().ui, custom: setup.custom ?? drive },
+      uiContext: { ...session.extensionRunner.createContext().ui, custom: setup.custom ?? drive, ...(setup.working ? { setWorkingVisible: setup.working } : {}) },
     }),
   }, async (fixture) => {
     const tool = fixture.session.getToolDefinition("questionnaire");
@@ -106,6 +106,25 @@ test("multiple questions require final submit and keep free text", () => withQue
     },
   ]);
 }));
+test("the working indicator is hidden while a question is open and restored on every way out", async () => {
+  for (const action of ["answer", "escape", "abort", "shutdown", "failure"]) {
+    const working: boolean[] = [];
+    await withQuestionnaire({
+      working: visible => { working.push(visible); },
+      ...(action === "failure" ? { custom: () => { assert.deepEqual(working, [false], action); return Promise.reject(new Error("UI failed")); } } : {}),
+    }, async (h) => {
+      const controller = new AbortController();
+      const result = h.run([question("a")], controller.signal);
+      if (action !== "failure") assert.deepEqual(working, [false], action);
+      if (action === "answer") h.key("\r");
+      if (action === "escape") h.key("\u001b");
+      if (action === "abort") controller.abort();
+      if (action === "shutdown") await h.fixture.runtime.dispose();
+      await result;
+      assert.deepEqual(working, [false, true], action);
+    });
+  }
+});
 test("cancel, abort and shutdown discard partial answers", async () => {
   for (const action of ["escape", "abort", "shutdown"]) {
     await withQuestionnaire({}, async (h) => {

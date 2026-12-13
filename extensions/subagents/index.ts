@@ -4,6 +4,7 @@ import { ExtensionEditorComponent, SettingsManager, getAgentDir, type ExtensionA
 import { Type } from 'typebox';
 import { terminalLabel, terminalText } from '../terminal-text.ts';
 import { FramedPanel } from '../framed-panel.ts';
+import { whileAwaitingUser } from '../prompt-wait.ts';
 import { DelegationAdmission } from './scope.ts';
 import { SubagentRegistry } from './registry.ts';
 import { TIMEOUT_BOUNDS } from './task.ts';
@@ -31,7 +32,7 @@ export default function subagents(pi: ExtensionAPI): void {
   let approvalUI: Promise<unknown> = Promise.resolve();
   const withApprovalUI = <T>(ctx: ExtensionContext, signal: AbortSignal, show: () => Promise<T>): Promise<T> => {
     if (ctx.mode !== 'tui') return abortable(show(), signal);
-    const prompt = approvalUI.then(() => { signal.throwIfAborted(); return show(); });
+    const prompt = approvalUI.then(() => { signal.throwIfAborted(); return whileAwaitingUser(ctx.ui, show); });
     approvalUI = prompt.catch(() => {});
     return abortable(prompt, signal);
   };

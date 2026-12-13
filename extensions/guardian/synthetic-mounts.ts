@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { type BigIntStats, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { SandboxPreparationError } from './seatbelt.ts';
 
 const SYNTHETIC_MOUNT_MARKER_SYNTHETIC = 'synthetic\n';
 const SYNTHETIC_MOUNT_MARKER_EXISTING = 'existing\n';
@@ -42,7 +43,12 @@ export interface SyntheticMountRegistration {
 
 /** `$TMPDIR/codex-bwrap-synthetic-mount-targets-<euid>`, canonicalized, as Codex resolves it. */
 export function syntheticMountRegistryRoot(env: NodeJS.ProcessEnv = process.env): string {
-  const tempDir = realpathSync(env.TMPDIR || '/tmp');
+  let tempDir: string;
+  try { tempDir = realpathSync(env.TMPDIR || '/tmp'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    throw new SandboxPreparationError(`${env.TMPDIR ? `TMPDIR ${env.TMPDIR}` : '/tmp'} does not exist, and the sandbox keeps its placeholder registry there; create it or point TMPDIR at an existing directory`);
+  }
   const root = join(tempDir, `codex-bwrap-synthetic-mount-targets-${process.geteuid?.() ?? 0}`);
   // A registry symlink can redirect bookkeeping into a writable root that does not overlap TMPDIR, bypassing its
   // read-only mount.
@@ -130,8 +136,34 @@ const MAX_LOCK_RETRY_MS = 1_000;
 const LOCK_HELPER_TIMEOUT_MS = 1_000;
 const LOCK_STDERR_BYTES = 4096;
 
-/** Critical sections are synchronous; separate open file descriptions serialize even within this process. */
+/** Settles when the previous caller in this process is done with the lock, whether or not it got it. */
+let registryTurn: Promise<void> = Promise.resolve();
+
+/**
+ * Critical sections are synchronous. Callers in this process take turns, so only one of them at a time polls the
+ * file lock that serializes against other processes; an aborted caller leaves the queue without holding it up.
+ */
 async function withRegistryLock<T>(registryRoot: string, critical: () => T, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const previous = registryTurn;
+  let done!: () => void;
+  registryTurn = new Promise<void>(resolve => { done = resolve; });
+  // As when polling the file lock: a caller with a deadline keeps the process alive while it waits, cleanup does not.
+  const keepAlive = signal && setInterval(() => {}, 2 ** 30);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(signal!.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void previous.then(() => { signal?.removeEventListener('abort', onAbort); resolve(); });
+    });
+    return await withFileLock(registryRoot, critical, signal);
+  } finally {
+    clearInterval(keepAlive);
+    void previous.then(done);
+  }
+}
+
+async function withFileLock<T>(registryRoot: string, critical: () => T, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
   mkdirSync(registryRoot, { recursive: true });
   let release: () => void;

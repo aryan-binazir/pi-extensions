@@ -50,9 +50,19 @@ export interface SandboxedRunOptions extends BoundedRunOptions {
   stdin?: string;
 }
 
+export interface SandboxedRun extends BoundedRun {
+  /** The sandbox could not be built for this policy and cwd, so nothing ran; `spawnError` says why. */
+  preparationFailed?: true;
+}
+
 /** Runs `command` under `policy`; one deadline and abort bound preparation, execution and the wait for cleanup. */
-export function runSandboxed(sandbox: PlatformSandbox, command: readonly string[], policy: SandboxPolicy, { cwd, env, ...run }: SandboxedRunOptions): Promise<BoundedRun> {
-  return runStarted(signal => sandbox.spawn(command, policy, { cwd, env, stdin: run.stdin === undefined ? 'ignore' : 'pipe', signal }), run);
+export async function runSandboxed(sandbox: PlatformSandbox, command: readonly string[], policy: SandboxPolicy, { cwd, env, ...run }: SandboxedRunOptions): Promise<SandboxedRun> {
+  let preparationFailed = false;
+  const result = await runStarted(async signal => {
+    try { return await sandbox.spawn(command, policy, { cwd, env, stdin: run.stdin === undefined ? 'ignore' : 'pipe', signal }); }
+    catch (error) { preparationFailed = error instanceof SandboxPreparationError; throw error; }
+  }, run);
+  return preparationFailed && result.spawnError ? { ...result, preparationFailed: true } : result;
 }
 
 export interface SandboxDetection {

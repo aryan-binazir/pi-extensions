@@ -11,7 +11,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { ApprovalContext, ApprovalDecision, ApprovalRequest } from './approvals.ts';
 import { type GuardianConfig, sandboxPolicyFor } from './config.ts';
 import { type PlatformSandbox, runSandboxed } from './sandbox.ts';
-import { PROTECTED_METADATA_PATH_NAMES, workspaceWriteRoots } from './seatbelt.ts';
+import { PROTECTED_METADATA_PATH_NAMES, SandboxPreparationError, workspaceWriteRoots } from './seatbelt.ts';
 
 const PATCH_REJECTED_OUTSIDE_PROJECT_REASON = 'writing outside of the project; rejected by user approval settings';
 const PATCH_REJECTED_READ_ONLY_REASON = 'writing is blocked by read-only sandbox; rejected by user approval settings';
@@ -115,6 +115,7 @@ function linkReason(path: string, resolved: string): string | undefined {
 /**
  * Writes a file from inside the workspace-write sandbox, as Codex applies patches. The sandbox checks the path
  * at write time, so a symlink or hard link swapped in after the writable-root check cannot redirect the write.
+ * Throws `SandboxPreparationError` when the sandbox could not be built, so nothing ran.
  */
 export async function sandboxedWrite(path: string, content: string, config: GuardianConfig, cwd: string, sandbox: PlatformSandbox, signal?: AbortSignal): Promise<void> {
   const script = 'mkdir -p "$1" && cat > "$2"';
@@ -122,7 +123,7 @@ export async function sandboxedWrite(path: string, content: string, config: Guar
     cwd, env: process.env, signal, stdin: content, timeoutMs: SANDBOXED_WRITE_TIMEOUT_MS, maxBytes: 16 * 1024,
   });
   if (run.aborted) throw new Error('Operation aborted');
-  if (run.spawnError) throw new Error(`Could not write ${path} in the sandbox: ${run.spawnError}`);
+  if (run.spawnError) throw new (run.preparationFailed ? SandboxPreparationError : Error)(`Could not write ${path} in the sandbox: ${run.spawnError}`, { cause: run.spawnError });
   if (run.timedOut) throw new Error(`Writing ${path} in the sandbox timed out`);
   if (run.exitCode !== 0) throw new Error(`Writing ${path} was blocked by the sandbox: ${run.stderr.trim() || `exit ${run.exitCode}`}`);
 }
@@ -140,22 +141,32 @@ function createGate(runtime: FileRuntime, tool: 'write' | 'edit', input: Input, 
     const safety = assessFileChange(path, { config, cwd, sandboxAvailable: runtime.sandbox !== undefined });
     if (typeof safety === 'object') throw new Error(safety.reason);
     const resolved = canonicalTarget(path);
-    if (safety === 'ask_user') {
+    const approved = async (reason = linkReason(path, resolved)) => {
       await (approval ??= (async () => {
-        const reason = linkReason(path, resolved);
         const decision = await runtime.approvals.request({
           action: fileChangeAction(tool, input, path, cwd, resolved), summary: `${tool} ${resolved === path ? path : `${path} → ${resolved}`}`,
           ...(reason ? { reason } : {}),
         }, ctx, signal);
         if (decision.type !== 'approved') throw new Error(decision.message);
       })());
-    }
+      if (signal?.aborted) throw new Error('Operation aborted');
+      if (canonicalTarget(resolved) !== resolved) throw new Error('File target changed during approval; retry the change');
+    };
+    const hostWrite = async (content: string) => { await mkdir(dirname(resolved), { recursive: true }); await writeFile(resolved, content, 'utf8'); };
+    if (safety === 'ask_user') await approved();
     if (signal?.aborted) throw new Error('Operation aborted');
-    if (safety === 'ask_user' && canonicalTarget(resolved) !== resolved) throw new Error('File target changed during approval; retry the change');
     const sandbox = safety === 'auto_approve' && config.enabled && config.sandbox.mode !== 'danger-full-access' ? runtime.sandbox : undefined;
-    return sandbox
-      ? { write: (target, content) => sandboxedWrite(target, content, config, cwd, sandbox, signal) }
-      : { write: async (_target, content) => { await mkdir(dirname(resolved), { recursive: true }); await writeFile(resolved, content, 'utf8'); } };
+    if (!sandbox) return { write: (_target, content) => hostWrite(content) };
+    return { write: async (target, content) => {
+      try { await sandboxedWrite(target, content, config, cwd, sandbox, signal); }
+      catch (error) {
+        if (!(error instanceof SandboxPreparationError)) throw error;
+        // The sandbox is what made this write safe to auto-approve; without it, it is a host write like any other.
+        if (config.approvalPolicy === 'never') throw new Error(`${error.message}; rejected by user approval settings`);
+        await approved(`the sandbox could not be set up, so \`${resolved}\` would be written without it: ${String(error.cause)}`);
+        await hostWrite(content);
+      }
+    } };
   };
 }
 

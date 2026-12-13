@@ -82,6 +82,15 @@ function firstWritableSymlinkComponentInPath(path: string, allowed: readonly str
   return undefined;
 }
 
+/**
+ * Existing directories strictly between a writable root and a read-only path below it. A sandboxed process could
+ * rename one away and build its own tree where the protected path was; a mount point cannot be renamed or removed.
+ */
+function writableAncestorDirectories(subpath: string, allowed: readonly string[]): string[] {
+  return componentPrefixes(subpath).slice(0, -1)
+    .filter(ancestor => !allowed.includes(ancestor) && isWithinAllowedWritePaths(ancestor, allowed) && lstatOrUndefined(ancestor)?.isDirectory());
+}
+
 /** Masking the first missing component prevents the sandboxed process from creating the protected hierarchy. */
 function findFirstNonExistentComponent(path: string): string | undefined {
   return componentPrefixes(path).find(current => !existsSync(current));
@@ -137,7 +146,8 @@ function appendReadOnlySubpathArgs(bwrap: BwrapArgs, subpath: string, allowed: r
 
 /**
  * The filesystem mounts, in an order that matters: a read-only `/` with a minimal `/dev`, then each writable root
- * from shallowest to deepest, each followed by its read-only carveouts so protected subpaths win.
+ * from shallowest to deepest, each followed by self-binds that pin the directories above its deeper carveouts, then
+ * by the read-only carveouts so protected subpaths win.
  */
 export function createFilesystemArgs(writableRoots: readonly WritableRoot[], options: Pick<BwrapOptions, 'registryRoot'>): BwrapArgs {
   // Bubblewrap requires bind mount targets to exist, so missing writable roots are skipped.
@@ -175,6 +185,9 @@ export function createFilesystemArgs(writableRoots: readonly WritableRoot[], opt
       deferred = remapPathsForSymlinkTarget(deferred, root, symlinkTarget);
     }
     readOnlySubpaths.sort(byDepth);
+    // Before every carveout: a later bind of a directory would uncover the read-only mounts already inside it.
+    const pinned = new Set(readOnlySubpaths.flatMap(subpath => writableAncestorDirectories(subpath, allowedWritePaths)));
+    for (const directory of [...pinned].sort(byDepth)) bwrap.args.push('--bind', directory, directory);
     for (const subpath of readOnlySubpaths) {
       const symlink = firstWritableSymlinkComponentInPath(subpath, allowedWritePaths);
       // Binding the symlink's current target would only protect a startup-time snapshot.

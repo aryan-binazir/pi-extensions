@@ -14,6 +14,7 @@ import { DEFAULT_GUARDIAN_CONFIG, type GuardianConfig } from './config.ts';
 import type { ApprovalDecision, ApprovalRequest } from './approvals.ts';
 import { assessFileChange, createGuardianFileTools, fileChangeAction, sandboxedWrite } from './files.ts';
 import type { PlatformSandbox, SandboxedChild } from './sandbox.ts';
+import { SandboxPreparationError } from './seatbelt.ts';
 import { detectSandbox, isolatedConfig as isolated, isolateRegistryTmpdir, WORKSPACE_CONFIG } from './test-support.ts';
 
 isolateRegistryTmpdir('guardian-files-registry-');
@@ -81,12 +82,12 @@ test('host mode with never policy refuses both workspace and outside writes', as
   assert.equal(f.requests.length, 0);
 });
 
-function fileTools(t: test.TestContext, config: GuardianConfig, decisions: ApprovalDecision[] = []) {
+function fileTools(t: test.TestContext, config: GuardianConfig, decisions: ApprovalDecision[] = [], sandbox = detected) {
   const { cwd, outside } = workspace(t);
   const requests: ApprovalRequest[] = [];
   const queue = [...decisions];
   const [write, edit] = createGuardianFileTools({
-    config: () => config, sandbox: detected,
+    config: () => config, sandbox,
     approvals: { request: async request => { requests.push(request); return queue.shift() ?? { type: 'rejected', message: 'not approved' }; } },
   }, cwd);
   const ctx = { cwd, hasUI: true, abort: () => {}, ui: { notify: () => {}, select: async () => undefined } };
@@ -118,6 +119,45 @@ test('an approved write runs once and an ordinary workspace write is never asked
   await run(edit, { path: 'notes/inside.md', edits: [{ oldText: 'in', newText: 'edited' }] });
   assert.equal(readFileSync(join(cwd, 'notes/inside.md'), 'utf8'), 'edited');
   assert.equal(requests.length, 1);
+});
+
+/** A sandbox that cannot be built here, as when a protected name such as `.agents` is a symlink in the workspace. */
+const unbuildable = (error: Error): PlatformSandbox => ({ kind: 'bubblewrap', summary: 'unbuildable', spawn: async () => { throw error; } });
+
+test('a workspace write the sandbox cannot be built for asks before it is written on the host', async t => {
+  const failure = new SandboxPreparationError('cannot enforce sandbox read-only path /w/.agents because it crosses writable symlink /w/.agents');
+  const f = fileTools(t, isolated(), [{ type: 'approved' }, { type: 'approved' }], unbuildable(failure));
+  writeFileSync(join(f.cwd, 'f.txt'), 'old\n');
+  await f.run(f.write, { path: 'src/new.txt', content: 'x' });
+  assert.equal(readFileSync(join(f.cwd, 'src/new.txt'), 'utf8'), 'x');
+  await f.run(f.edit, { path: 'f.txt', edits: [{ oldText: 'old', newText: 'new' }] });
+  assert.equal(readFileSync(join(f.cwd, 'f.txt'), 'utf8'), 'new\n');
+  assert.deepEqual(f.requests.map(request => request.summary), [`write ${join(f.cwd, 'src/new.txt')}`, `edit ${join(f.cwd, 'f.txt')}`]);
+  assert.match(f.requests[0].reason ?? '', /sandbox could not be set up.*crosses writable symlink/);
+  await assert.rejects(f.run(f.write, { path: 'src/denied.txt', content: 'x' }), /not approved/);
+  assert.equal(existsSync(join(f.cwd, 'src/denied.txt')), false, 'nothing is written on the host without approval');
+});
+
+test('an unbuildable sandbox is refused under the never policy, and other sandbox failures never fall back to the host', async t => {
+  const never = fileTools(t, isolated({ approvalPolicy: 'never' }), [{ type: 'approved' }], unbuildable(new SandboxPreparationError('no sandbox here')));
+  await assert.rejects(never.run(never.write, { path: 'a.txt', content: 'x' }), /no sandbox here.*rejected by user approval settings/);
+  const broken = fileTools(t, isolated(), [{ type: 'approved' }], unbuildable(new Error('spawn EAGAIN')));
+  await assert.rejects(broken.run(broken.write, { path: 'a.txt', content: 'x' }), /Could not write .* in the sandbox: spawn EAGAIN/);
+  for (const f of [never, broken]) {
+    assert.equal(existsSync(join(f.cwd, 'a.txt')), false);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
+test('a workspace whose .agents is a symlink still takes approved writes and edits', sandboxed, async t => {
+  const f = fileTools(t, isolated(), [{ type: 'approved' }]);
+  mkdirSync(join(f.cwd, '.claude'));
+  symlinkSync('.claude', join(f.cwd, '.agents'));
+  await f.run(f.write, { path: 'src/new.txt', content: 'x' });
+  assert.equal(readFileSync(join(f.cwd, 'src/new.txt'), 'utf8'), 'x');
+  assert.equal(f.requests.length, 1);
+  await assert.rejects(f.run(f.write, { path: 'src/other.txt', content: 'x' }), /not approved/);
+  assert.equal(existsSync(join(f.cwd, 'src/other.txt')), false);
 });
 
 test('a rejected directory creation leaves nothing behind', async t => {

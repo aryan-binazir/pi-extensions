@@ -159,6 +159,33 @@ test('a .codex symlink replacement attack fails before anything runs', bubblewra
   assert.equal(existsSync(join(cwd, 'decoy-codex', 'config.toml')), false);
 });
 
+test('a gitdir a pointer file names inside the workspace cannot be swapped out by renaming its parent', bubblewrap, async t => {
+  const cwd = tempDir(t);
+  mkdirSync(join(cwd, 'meta', 'gitdir', 'hooks'), { recursive: true });
+  mkdirSync(join(cwd, 'src'));
+  writeFileSync(join(cwd, 'meta', 'gitdir', 'config'), 'original');
+  writeFileSync(join(cwd, '.git'), 'gitdir: ./meta/gitdir\n');
+  const script = `mv meta meta.orig 2>/dev/null; echo "mv=$?"
+mkdir -p meta/gitdir/hooks && echo pwned > meta/gitdir/hooks/pre-commit 2>/dev/null; echo "planted=$?"
+echo ok > meta/sibling && echo ok > src/file && mv src renamed; echo "ordinary=$?"`;
+  const result = await run(['bash', '-c', script], workspace(), cwd);
+  assert.equal(result.stdout, 'mv=1\nplanted=1\nordinary=0\n', result.stderr);
+  assert.deepEqual(readdirSync(cwd).sort(), ['.git', 'meta', 'renamed']);
+  assert.deepEqual(readdirSync(join(cwd, 'meta', 'gitdir', 'hooks')), []);
+  assert.equal(readFileSync(join(cwd, 'meta', 'gitdir', 'config'), 'utf8'), 'original');
+  assert.equal(readFileSync(join(cwd, 'meta', 'sibling'), 'utf8'), 'ok\n');
+});
+
+test('a TMPDIR that no longer exists fails closed with a message that names it', bubblewrap, async t => {
+  const cwd = tempDir(t), previous = process.env.TMPDIR;
+  process.env.TMPDIR = join(cwd, 'gone');
+  t.after(() => { process.env.TMPDIR = previous; });
+  const result = await runSandboxed(sandbox!, ['touch', join(cwd, 'ran')], workspace(), { cwd, env: process.env, stdin: '', timeoutMs: 20_000, maxBytes: 4_096 });
+  assert.match(result.spawnError ?? '', new RegExp(`TMPDIR ${join(cwd, 'gone')} does not exist`));
+  assert.equal(result.preparationFailed, true);
+  assert.equal(existsSync(join(cwd, 'ran')), false);
+});
+
 test('parent repository discovery works while child metadata stays blocked, and placeholders are cleaned up', bubblewrap, async t => {
   if (!hasProgram('git') || !hasProgram('python3')) return t.skip('git or python3 is unavailable');
   const root = tempDir(t);

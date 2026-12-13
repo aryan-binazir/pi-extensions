@@ -37,6 +37,8 @@ inspection commands are unavailable; approved host actions still run normally.
 File approvals name the absolute path Pi resolved, including `@` and `file://` forms. Leaf symlinks
 are resolved before review; a redirected resolved target is rejected after approval. Parent directories
 are created only after approval. Host writes are not isolated from concurrent filesystem changes.
+When the sandbox cannot be built for a workspace write, for example because `.agents` is a symlink,
+the write is requested for approval and then made on the host; `approvalPolicy: never` rejects it.
 
 ## Optional sandbox execution
 
@@ -122,8 +124,11 @@ filesystem isolation and seccomp for network restrictions.
 
 - The filesystem is mounted read-only, the writable roots are bound back writable, and `.git`,
   `.agents`, `.codex`, `.pi` and `.aws` under each of them are bound read-only. A missing one is
-  masked with an empty read-only placeholder, so it cannot be created either. Bubblewrap has to create
-  that placeholder on the host while the command runs, and Guardian removes it afterwards. Guardian
+  masked with an empty read-only placeholder, so it cannot be created either. When a protected path
+  sits deeper in a root, such as the gitdir a `.git` pointer file names, each directory above it is a
+  mount point: it cannot be renamed or removed, and renames and hard links across it fail with `EXDEV`.
+  Bubblewrap has to create a placeholder on the host while the command runs, and Guardian removes it
+  afterwards. Guardian
   shares Codex's placeholder registry under `$TMPDIR`, so Guardian and Codex running in the same
   workspace keep each other's placeholders. Registration requires util-linux `flock` at `/usr/bin/flock`
   or `/bin/flock` and waits at most 10 seconds within the command's timeout and cancellation budget.

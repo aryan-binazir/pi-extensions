@@ -247,6 +247,31 @@ test('nested writable roots bind after their parent and keep their own carveouts
   assert.equal(args.args.filter(arg => arg === join(nested, '.git')).length, 2, 'the carveout is mounted once');
 });
 
+test('directories above a deep read-only carveout are bound onto themselves before any carveout, so they cannot be renamed away', t => {
+  const cwd = tempDir(t);
+  const gitdir = join(cwd, 'meta', 'nested', 'gitdir');
+  mkdirSync(gitdir, { recursive: true });
+  writeFileSync(join(cwd, '.git'), 'gitdir: ./meta/nested/gitdir\n');
+  const { args } = createFilesystemArgs(workspaceWriteRoots(isolated, cwd, {}), options(cwd));
+  const meta = indexOfWindow(args, ['--bind', join(cwd, 'meta'), join(cwd, 'meta')]);
+  const nested = indexOfWindow(args, ['--bind', join(cwd, 'meta', 'nested'), join(cwd, 'meta', 'nested')]);
+  const firstCarveout = args.findIndex((arg, index) => index > indexOfWindow(args, ['--bind', cwd, cwd]) && ['--ro-bind', '--ro-bind-data', '--tmpfs'].includes(arg));
+  assert.ok(indexOfWindow(args, ['--bind', cwd, cwd]) < meta && meta < nested && nested < firstCarveout, args.join(' '));
+  assert.ok(hasWindow(args, ['--ro-bind', gitdir, gitdir]));
+  assert.ok(!hasWindow(args, ['--bind', gitdir, gitdir]), 'the carveout itself is never bound writable');
+});
+
+test('an ordinary repository and a worktree whose gitdir is outside the roots gain no extra binds', t => {
+  const dir = tempDir(t), repo = join(dir, 'repo'), worktree = join(dir, 'worktree');
+  mkdirSync(join(repo, '.git', 'worktrees', 'w'), { recursive: true });
+  mkdirSync(worktree);
+  writeFileSync(join(worktree, '.git'), `gitdir: ${join(repo, '.git', 'worktrees', 'w')}\n`);
+  for (const cwd of [repo, worktree]) {
+    const { args } = createFilesystemArgs(workspaceWriteRoots(isolated, cwd, {}), options(dir));
+    assert.deepEqual(windows(args, 3).filter(window => window[0] === '--bind'), [['--bind', cwd, cwd]]);
+  }
+});
+
 test('proc mount failures are recognized', () => {
   for (const reason of ['Invalid argument', 'Operation not permitted', 'Permission denied']) {
     assert.ok(isProcMountFailure(`bwrap: Can't mount proc on /newroot/proc: ${reason}`));

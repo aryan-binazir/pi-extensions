@@ -609,7 +609,7 @@ async function overlayRequestOptions(h: ReturnType<typeof host>) {
 
 for (const model of [
   { id: "gpt-6.1-sol", provider: "openai-codex", api: "openai-codex-responses", maxTokens: 8192 },
-  { id: "chat-latest", provider: "openai", api: "openai-responses", maxTokens: 8192, compat: { supportsStrictMode: true } },
+  { id: "chat-latest", provider: "openai", api: "openai-responses", maxTokens: 8192, cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0 } },
 ]) {
   test(`${model.api} BTW followups share one cached session, separate from the next overlay's`, async () => {
     const h = host();
@@ -624,15 +624,21 @@ for (const model of [
   });
 }
 
-test("BTW keeps caching off for OpenAI models that bill cache writes, with one session per overlay", async () => {
-  const h = host();
-  h.ctx.model = { id: "gpt-6.1-sol", provider: "openai", api: "openai-responses", maxTokens: 8192,
-    compat: { supportsExplicitPromptCacheMode: true } };
-  const [first, followup] = await overlayRequestOptions(h);
-  assert.equal(first.cacheRetention, "none");
-  assert.equal(followup.cacheRetention, "none");
-  assert.equal(followup.sessionId, first.sessionId);
-});
+for (const model of [
+  { id: "gpt-6.1-sol", provider: "openai", api: "openai-responses", maxTokens: 8192,
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
+  { id: "claude-opus-5-5", provider: "anthropic", api: "anthropic-messages", maxTokens: 8192 },
+  { id: "gateway-model", provider: "radius", api: "pi-messages", maxTokens: 8192 },
+]) {
+  test(`${model.provider} ${model.api} BTW questions stay uncached and unlinked`, async () => {
+    const h = host();
+    h.ctx.model = model;
+    const [first, followup] = await overlayRequestOptions(h);
+    assert.equal(first.cacheRetention, "none");
+    assert.equal(followup.cacheRetention, "none");
+    assert.notEqual(followup.sessionId, first.sessionId);
+  });
+}
 
 test("closing BTW releases the provider resources held for its session", async () => {
   const cleaned: (string | undefined)[] = [];
@@ -656,7 +662,7 @@ test("BTW still closes when another session cleanup throws", async () => {
     const h = host();
     const result = h.commands.btw.handler("Question", h.ctx);
     await tick();
-    h.key("\u001b");
+    h.hooks.session_shutdown();
     await result;
   } finally {
     unregister();

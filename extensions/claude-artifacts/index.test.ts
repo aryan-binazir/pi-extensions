@@ -64,6 +64,23 @@ test('after the handshake the job polls tmux once per tick without capturing the
   assert.deepEqual(calls.filter(call => !call.includes('#{pane_dead}')).map(call => call.split(' ').find(word => /^[a-z]+-[a-z]+$/.test(word))), ['new-session', 'display-message', 'kill-server']);
 });
 
+test('a finished job makes no tmux call after killing its server and leaves no timer running', { skip: noTmux }, async t => {
+  const { run, root, bin } = await setup(t, { responses: { list: { artifacts: [deck], total: 1 } } });
+  const tmuxLog = join(root, 'tmux.log'), realTmux = spawnSync('sh', ['-c', 'command -v tmux']).stdout.toString().trim();
+  await writeFile(join(bin, 'tmux'), `#!/bin/sh\necho "$*" >> "${tmuxLog}"\nexec "${realTmux}" "$@"\n`); await chmod(join(bin, 'tmux'), 0o755);
+  const timers = () => process.getActiveResourcesInfo().filter(resource => resource === 'Timeout').length;
+  const before = timers();
+  const result = await run('claude_artifact_list', {});
+  assert.equal(timers(), before);
+  const atEnd = await readFile(tmuxLog, 'utf8');
+  assert.equal(result.content[0].text, `1 of 1 artifacts\nupdatedAt\turl\ttitle\n${deck.updatedAt}\t${deck.url}\tDeck`);
+  await delay(400);
+  const calls = (await readFile(tmuxLog, 'utf8')).trim().split('\n');
+  assert.equal(calls.length, atEnd.trim().split('\n').length, calls.join('\n'));
+  assert.match(calls.at(-2)!, /display-message -p -t job #\{pane_pid\}$/, calls.join('\n'));
+  assert.match(calls.at(-1)!, /kill-server$/, calls.join('\n'));
+});
+
 test('a folder-trust dialog stops the job and says how to trust the helper folder once', { skip: noTmux }, async t => {
   const { run, root } = await setup(t, { screen: 'Accessing workspace:\n Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder' });
   await assert.rejects(run('claude_artifact_list', {}), (error: Error) => /trust/i.test(error.message) && error.message.includes(join(root, 'agent', 'claude-artifacts', 'helper')));

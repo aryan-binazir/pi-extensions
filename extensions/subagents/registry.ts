@@ -58,7 +58,7 @@ interface Entry {
   closeConnectorBridge?: () => void;
 }
 interface Activity {
-  tasks?: 'changed' | 'completed';
+  tasks?: 'changed' | 'completed' | 'output';
   tracker?: 'update' | 'invalidate' | 'stop';
   background?: {id: string; active: boolean};
 }
@@ -77,6 +77,9 @@ const CAP = 64 * 1024;
 const STDERR_CAP = 8192;
 const RETAINED = 50;
 const UNREAD_RECORD = /^\{"type":"(?:message_start|tool_execution_update|turn_end|agent_end|entry_appended|compaction_end)"[,}]/;
+const UNREAD_MESSAGE = /^\{"type":"message_end","message":\{"role":"(?:toolResult|user)"[,}]/;
+const PASSED_TOOL = /^\{"type":"tool_execution_end","toolCallId":"([^"\\]*)",/;
+const PASSED_TOOL_TAIL = /,"isError":false(?:,"durationMs":[\d.eE+-]+)?\}$/;
 const ACTIVE_STATUS = new Set<TaskResult['status']>(['queued', 'running']);
 const HOOKS_EXTENSION = fileURLToPath(new URL('../hooks/index.ts', import.meta.url));
 const GUARDIAN_EXTENSION = fileURLToPath(new URL('../guardian/index.ts', import.meta.url));
@@ -370,6 +373,7 @@ export class SubagentRegistry {
     let pending = '';
     let pendingBytes = 0;
     let skipping = false;
+    let bodiless = false;
     let sawError = false;
     let assistantError: string | undefined;
     let lastStopReason: string | undefined;
@@ -377,8 +381,21 @@ export class SubagentRegistry {
     let consecutiveFailures = 0;
     const toolCalls = new Map<string, string>();
     let lastUpdateAt = 0;
+    const outputActivity = () => {
+      if (!this.options.activity || Date.now() - lastUpdateAt < 100) return;
+      lastUpdateAt = Date.now();
+      this.emitActivity({tasks: 'output'});
+    };
     const consume = (line: string) => {
       if (UNREAD_RECORD.test(line)) return;
+      if (UNREAD_MESSAGE.test(line)) { outputActivity(); return; }
+      const passed = PASSED_TOOL_TAIL.test(line.slice(-64)) ? PASSED_TOOL.exec(line)?.[1] : undefined;
+      if (passed !== undefined) {
+        toolCalls.delete(passed);
+        consecutiveFailures = 0;
+        failedCall = '';
+        return;
+      }
       try {
         const event = JSON.parse(line);
         if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string' && event.toolCallId.length <= 256) {
@@ -421,10 +438,7 @@ export class SubagentRegistry {
           assistantError = message.stopReason === 'error' || message.stopReason === 'aborted'
             ? String(message.errorMessage ?? message.stopReason).slice(0, CAP) : undefined;
         }
-        if (this.options.activity && ['message_update', 'message_end'].includes(event.type) && Date.now() - lastUpdateAt >= 100) {
-          lastUpdateAt = Date.now();
-          this.emitActivity({tasks: 'changed'});
-        }
+        if (event.type === 'message_update' || event.type === 'message_end') outputActivity();
       } catch {}
     };
     try {
@@ -455,11 +469,17 @@ export class SubagentRegistry {
               skipping = true;
               pending = '';
               if (!UNREAD_RECORD.test(prefix)) { entry.result.droppedRecords++; failedCall = ''; consecutiveFailures = 0; toolCalls.clear(); }
-            } else { pending += segment; pendingBytes += bytes; }
+            } else {
+              pendingBytes += bytes;
+              if (!bodiless) {
+                bodiless = !pending && UNREAD_MESSAGE.test(segment);
+                pending += segment;
+              }
+            }
           }
           if (end < 0) break;
           if (!skipping) consume(pending);
-          pending = ''; pendingBytes = 0; skipping = false;
+          pending = ''; pendingBytes = 0; skipping = false; bodiless = false;
           offset = end + 1;
         }
       });

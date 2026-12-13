@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readdirSync, readlinkSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -397,5 +397,47 @@ test('a worker killed by a signal or out of heap reports one clear line', {skip:
     await assert.rejects(runWorkflow(base), {message: 'Workflow worker exited 9: usage error\n'});
     await fakeWorkflowNode(cwd, {worker: 'echo "<--- Last few GCs --->\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory" >&2; /bin/sleep 0.3; kill -KILL $$'});
     await assert.rejects(runWorkflow(base), {message: 'Workflow worker exceeded its 64 MiB JavaScript heap limit'});
+  } finally { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; await rm(cwd, {recursive: true, force: true}); }
+});
+
+test('workflow proves its Node runtime once and proves it again when the binary, the node on PATH or PATH itself changes', {skip: process.platform === 'win32'}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'workflow-runtime-'));
+  const previousPath = process.env.PATH;
+  const bin = join(cwd, 'bin'), runtime = join(cwd, 'runtime', 'node'), log = join(cwd, 'probes');
+  const installRuntime = (note: string) => writeFile(runtime, `#!/bin/sh
+# ${note}
+if [ "$1" = '-p' ]; then
+ echo version >> '${log}'
+ printf '%s' '${JSON.stringify({execPath: runtime, version: process.versions.node})}'
+elif [ "$2" = '--input-type=module' ]; then
+ echo permission >> '${log}'
+ printf permissions-ok
+else
+ exec '${process.execPath}' "$@"
+fi
+`, {mode: 0o700});
+  const installOnPath = (note: string) => writeFile(join(bin, 'node'), `#!/bin/sh\n# ${note}\nexec '${runtime}' "$@"\n`, {mode: 0o700});
+  const probes = async () => (await readFile(log, 'utf8')).trim().split('\n');
+  const run = () => runWorkflow({source: 'return 1;', cwd, journalDirectory: join(cwd, 'journal'), policyIdentity: 'runtime-test', approve: async () => true, spawn: async () => { throw new Error('must not spawn'); }});
+  try {
+    await mkdir(bin); await mkdir(join(cwd, 'runtime'));
+    await installRuntime('first'); await installOnPath('first');
+    process.env.PATH = bin;
+    assert.equal(await run(), 1);
+    assert.equal(await run(), 1);
+    assert.deepEqual(await probes(), ['version', 'permission']);
+    await installRuntime('replaced binary');
+    assert.equal(await run(), 1);
+    assert.equal((await probes()).length, 4);
+    await installOnPath('replaced node on PATH');
+    assert.equal(await run(), 1);
+    assert.equal((await probes()).length, 6);
+    process.env.PATH = `${bin}${delimiter}${cwd}`;
+    assert.equal(await run(), 1);
+    assert.equal((await probes()).length, 8);
+    await writeFile(runtime, (await readFile(runtime, 'utf8')).replace('printf permissions-ok', 'printf denied'), {mode: 0o700});
+    await assert.rejects(run(), /permission capability probe failed/);
+    await assert.rejects(run(), /permission capability probe failed/);
+    assert.equal((await probes()).length, 12);
   } finally { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; await rm(cwd, {recursive: true, force: true}); }
 });

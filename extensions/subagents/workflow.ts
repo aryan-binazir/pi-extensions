@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, constants, openSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { open, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { validateTimeout, type TaskSpec, type ValidTask } from './task.ts';
@@ -24,10 +24,26 @@ const WORKER_MEMORY_CAP_MIB = 256;
 const VM_RSS = Buffer.from('\nVmRSS:'), VM_SWAP = Buffer.from('\nVmSwap:');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const execFileAsync = promisify(execFile);
+const executableStamp = async (path: string) => {
+  const file = await stat(path).catch(() => undefined);
+  return file?.isFile() && file.mode & 0o111 ? `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}:${file.mode}` : undefined;
+};
+/** The file `node` resolves to on PATH, so a retargeted symlink or a node added to an earlier directory is seen. */
+async function nodeOnPathStamp(path: string | undefined) {
+  for (const directory of (path ?? '').split(delimiter)) {
+    const stamp = await executableStamp(join(directory || '.', 'node'));
+    if (stamp) return stamp;
+  }
+}
+let provenRuntime: {path: string | undefined; onPath: string; binary: string; runtime: {execPath: string; version: string; permissionFlag: string}} | undefined;
 // Pi may itself be a Bun executable. Probe Node independently and use the
 // returned absolute executable, never Pi's emulated process.versions.node.
+// A proven runtime is reused only while PATH, the node it names and the binary itself are all unchanged.
 async function workflowRuntime(signal?: AbortSignal) {
   const env = { PATH: process.env.PATH };
+  const onPath = await nodeOnPathStamp(env.PATH);
+  if (provenRuntime && onPath && provenRuntime.path === env.PATH && provenRuntime.onPath === onPath && provenRuntime.binary === await executableStamp(provenRuntime.runtime.execPath))
+    return provenRuntime.runtime;
   let runtime: {
     execPath: string;
     version: string;
@@ -49,6 +65,7 @@ async function workflowRuntime(signal?: AbortSignal) {
   if (typeof runtime.execPath !== 'string' || !isAbsolute(runtime.execPath))
     throw new Error('Workflow requires an absolute Node executable path');
   const permissionFlag = major >= 24 ? '--permission' : '--experimental-permission';
+  const binary = await executableStamp(runtime.execPath);
   try {
     const { stdout } = await execFileAsync(runtime.execPath, [permissionFlag, '--input-type=module', '-e', `
  import { readFileSync } from 'node:fs';
@@ -65,7 +82,9 @@ async function workflowRuntime(signal?: AbortSignal) {
   catch (error) {
     throw new Error('Workflow Node permission capability probe failed', {cause: error});
   }
-  return { ...runtime, permissionFlag };
+  const proven = { ...runtime, permissionFlag };
+  provenRuntime = onPath && binary ? {path: env.PATH, onPath, binary, runtime: proven} : undefined;
+  return proven;
 }
 export async function runWorkflow(options: WorkflowOptions): Promise<unknown> {
   const timeout = validateTimeout(options.timeout, 'Workflow timeout');

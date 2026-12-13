@@ -129,7 +129,7 @@ test('real Pi runtime states connector rules only once grants exist, refreshing 
   await writeFile(join(agentDir, 'subagents.json'), JSON.stringify({delegatedTools: {fixture_read: 'read', fixture_write: 'write'}}));
   await runner!.emit({type: 'session_start', reason: 'reload'});
   assert.match(description('subagent'), /Same-directory writers serialize\. Connector tools must be requested explicitly in tools, have exact read\/write grants in user-scoped subagents\.json delegatedTools, and be active and callable in the parent\. Reader presets reject write grants\. Selected connectors execute through parent permission checks via child proxies; connector credentials stay in the parent\. Requires Pi 0\.99\.1\+ tools\/executeTool support\. Connector grants: fixture_read \(read\), fixture_write \(write\)\.$/);
-  assert.match(description('workflow'), /contract as subagent\. Connector tools need explicit tools selection, exact read\/write grants in user-scoped subagents\.json delegatedTools, and active\/callable parent permissions\. Reader presets reject write grants\. Requires interactive source review\.$/);
+  assert.match(description('workflow'), /connector delegation contract as subagent\. Requires interactive source review\.$/);
   assert.deepEqual(session.getActiveToolNames(), ['read']);
   await writeFile(join(agentDir, 'subagents.json'), '{}');
   await runner!.emit({type: 'session_start', reason: 'reload'});

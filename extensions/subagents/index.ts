@@ -125,7 +125,7 @@ export default function subagents(pi: ExtensionAPI): void {
     notify: (content, options) => pi.sendMessage({customType: 'subagent-complete', content, display: true}, options),
     activity: event => {
       if (event.background) { pi.events.emit('pi-interactive:background-activity', event.background); return; }
-      if (event.tasks) renderActiveAgents();
+      if (event.tasks === 'changed' || event.tasks === 'completed') renderActiveAgents();
       if (event.tracker === 'stop' || event.tasks === 'completed' && !registry.hasActive()) {
         if (context?.hasUI) context.ui.setStatus('subagent-tracker', undefined);
       }
@@ -152,7 +152,7 @@ export default function subagents(pi: ExtensionAPI): void {
       locationKey = key; snapshot = undefined; configError = undefined;
       try { snapshot = loadProfiles(location.cwd, location.trusted); }
       catch (error) { configError = error instanceof Error ? error : new Error(String(error)); }
-      registerSubagent(snapshot); registerWorkflow(snapshot);
+      registerSubagent(snapshot);
     }
     if (configError) throw configError;
     return snapshot!;
@@ -212,8 +212,8 @@ export default function subagents(pi: ExtensionAPI): void {
     name: 'subagent_cancel', label: 'Cancel subagent', description: 'Cancel a subagent by id or a unique prefix of it, or use id "all" to stop current children and workflows. Waits for supervised process cleanup; does not disable future delegation.', parameters: Type.Object({ id: Type.String() }),
     async execute(_id, params) { return result(await cancelTasks(params.id)); },
   });
-  const registerWorkflow = (config?: ProfileConfig) => pi.registerTool({
-    name: 'workflow', label: 'TypeScript workflow', description: 'Compile and run an explicitly user-approved TypeScript async function body. api exposes spawn(task, stableStageLabel), parallel(array of async functions), retry(attempts, async function), checkpoint(key, async function), bounded readFile(path,maxBytes). Successful stages replay only with identical approved source, cwd, and tool scope. api.spawn accepts the same task/profile/model/thinking/preset/tools/extensions/cwd/timeout and connector delegation contract as subagent.' + (grantList(config) ? ' Connector tools need explicit tools selection, exact read/write grants in user-scoped subagents.json delegatedTools, and active/callable parent permissions. Reader presets reject write grants.' : '') + ' Requires interactive source review.',
+  pi.registerTool({
+    name: 'workflow', label: 'TypeScript workflow', description: 'Compile and run an explicitly user-approved TypeScript async function body. api exposes spawn(task, stableStageLabel), parallel(array of async functions), retry(attempts, async function), checkpoint(key, async function), bounded readFile(path,maxBytes). Successful stages replay only with identical approved source, cwd, and tool scope. api.spawn accepts the same task/profile/model/thinking/preset/tools/extensions/cwd/timeout and connector delegation contract as subagent. Requires interactive source review.',
     parameters: Type.Object({ source: Type.String({ minLength: 1, maxLength: 64000 }), timeout: Type.Optional(Type.Integer(TIMEOUT_BOUNDS)) }),
     renderResult: (value, {expanded}, theme) => collapsible(resultText(value.content), expanded, text => theme.fg('toolOutput', text), text => theme.fg('muted', text)),
     async execute(_id, params, signal, _update, ctx) {
@@ -267,7 +267,6 @@ export default function subagents(pi: ExtensionAPI): void {
       }, signal));
     },
   });
-  registerWorkflow();
   pi.registerCommand('subagents', {
     description: 'Show background agents and latest report or cancel: /subagents [cancel ID|all]', handler: async (args, ctx) => {
       context = ctx;

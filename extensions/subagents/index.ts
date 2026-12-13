@@ -22,7 +22,7 @@ const taskSchema = Type.Object({
   tools: Type.Optional(Type.Array(Type.String())), extensions: Type.Optional(Type.Array(Type.String())), timeout: Type.Optional(Type.Integer(TIMEOUT_BOUNDS)),
 }, {additionalProperties: false});
 const completionGuidance = 'After calling subagent, do independent work or end your turn. Completion results are pushed automatically and resume the parent without polling. Do not call subagent_status or run sleep/wait loops just to await completion.';
-const completionRule = 'After calling subagent, do independent work or end your turn: completion results are pushed automatically and resume the parent. Do not call subagent_status, run sleep/wait loops, or launch a watcher to await completion; a built-in report-only tracker already reports progress, separately from results.';
+const completionRule = 'After calling subagent, do independent work or end your turn: completion results are pushed automatically and resume the parent. Do not call subagent_status or run sleep/wait loops to await completion, and do not launch or poll a watcher; a built-in report-only tracker already reports progress, separately from results.';
 const grantList = (config?: ProfileConfig) => Object.entries(config?.delegatedTools ?? {}).map(([name, grant]) => `${name} (${grant})`).join(', ');
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: value });
 
@@ -171,7 +171,7 @@ export default function subagents(pi: ExtensionAPI): void {
   });
   registerSubagent();
   pi.registerTool({
-    name: 'subagent_status', label: 'Subagent status', description: 'Inspect bounded subagent summaries (up to 10 per page), or output detail by id (up to 8 KiB JSON text). Use offset/limit for summary pages and outputOffset/nextOutputOffset for retained output pages. Output offsets count UTF-16 code units. Use only for a requested progress check, debugging, or retrieving omitted/truncated results.', parameters: Type.Object({id: Type.Optional(Type.String({maxLength: 100})), offset: Type.Optional(Type.Integer({minimum: 0})), limit: Type.Optional(Type.Integer({minimum: 1, maximum: 10})), outputOffset: Type.Optional(Type.Integer({minimum: 0, maximum: 65536}))}),
+    name: 'subagent_status', label: 'Subagent status', description: 'Inspect bounded subagent summaries (up to 10 per page), or output detail by id (up to 8 KiB JSON text). Use offset/limit for summary pages and outputOffset/nextOutputOffset for retained output pages. Output offsets count UTF-16 code units. Do not poll for completion; use only for a requested progress check, debugging, or retrieving omitted/truncated results.', parameters: Type.Object({id: Type.Optional(Type.String({maxLength: 100})), offset: Type.Optional(Type.Integer({minimum: 0})), limit: Type.Optional(Type.Integer({minimum: 1, maximum: 10})), outputOffset: Type.Optional(Type.Integer({minimum: 0, maximum: 65536}))}),
     async execute(_id, params = {}) {
       const trackedResult = (value: unknown) => {
         const bounded = result(value);

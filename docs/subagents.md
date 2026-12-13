@@ -364,8 +364,8 @@ Snapshot lifetime and provenance:
   committed. Settings symlinks and non-regular files are rejected.
 - `subagent_status` includes each task's profile, resolved model/thinking, bounded
   field provenance and configuration fingerprint. The prompt section lists profile
-  choices; the `subagent` and `workflow` descriptions state connector rules and
-  grants only when `delegatedTools` has entries, and refresh without enabling tools.
+  choices; the `subagent` and `workflow` descriptions state connector rules (and
+  `subagent` the grant list) only when `delegatedTools` has entries, and refresh without enabling tools.
 - Workflow identity includes the effective configuration and the captured parent
   model/thinking; a change starts a different journal. Cached spawn stages recheck
   model availability, and new stages fail if cwd, trust or configuration changed

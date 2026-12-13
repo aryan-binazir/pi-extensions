@@ -147,8 +147,8 @@ results. `gh api`, MCP/API calls and user `!`/`!!` commands are not covered.
 
 Profiles choose model and thinking; `reader`/`writer` presets independently
 control tool permissions. Selection guidance — which profile to reach for, and
-the default — is generated with the profile catalog; edit a profile's `useWhen`
-to change it.
+the default — is generated with the profile catalog; per-profile advice comes
+from each profile's `useWhen`.
 
 Overrides merge field by field:
 

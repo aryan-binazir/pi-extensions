@@ -115,6 +115,7 @@ test('generated guidance uses effective custom descriptions and remappings, not 
   assert.match(defaults, /^implement \(default\): openai-codex\/gpt-6-astra \/ medium — General implementation$/m);
   assert.match(defaults, /^implement-small: openai-codex\/gpt-6-astra \/ low — .*Only for a straightforward, local change with a settled approach and clear verification\.$/m);
   assert.match(defaults, /^implement-complex: .* \/ high — .*Substantial uncertainty or high risk\.$/m);
+  assert.match(defaults, /^research: .*Do not duplicate the built-in subagent tracker\.$/m);
   assert.equal(defaults.match(/\(default\)/g)?.length, 1);
   const [header] = defaults.split('\n');
   for (const kept of [/subagent and api\.spawn/, /select model \/ thinking/, /reader\/writer presets independently select permissions/, /Pass profile when a specialized one fits; otherwise the default is used/, /Respect configured model mappings and explicit user choices/, /Judge complexity by uncertainty, coupling, and failure consequences, not task length alone/]) assert.match(header, kept);

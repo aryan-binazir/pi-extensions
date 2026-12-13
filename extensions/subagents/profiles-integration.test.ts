@@ -137,13 +137,13 @@ test('real Pi runtime states connector rules only once grants exist, refreshing 
   assert.deepEqual(session.getActiveToolNames(), ['read']);
 }));
 
-test('the static prompt tells the parent not to poll exactly once', async () => withPi({extensions: [subagents]}, async ({session}) => {
+test('the static prompt keeps one polling rule and a short reminder where rules are not rendered', async () => withPi({extensions: [subagents]}, async ({session}) => {
   const tools = ['subagent', 'subagent_status', 'subagent_cancel', 'workflow'].map(name => session.getToolDefinition(name)!);
   const rules = tools.flatMap(tool => tool.promptGuidelines ?? []);
   assert.equal(rules.length, 1);
-  for (const kept of [/do independent work or end your turn/, /completion results are pushed automatically and resume the parent/, /Do not call subagent_status, run sleep\/wait loops, or launch a watcher to await completion/, /built-in report-only tracker already reports progress, separately from results/]) assert.match(rules[0], kept);
-  assert.doesNotMatch(tools.map(tool => tool.description).join('\n'), /poll|watcher|sleep/i);
-  assert.match(session.getToolDefinition('subagent_status')!.description, /Use only for a requested progress check, debugging, or retrieving omitted\/truncated results\.$/);
+  for (const kept of [/do independent work or end your turn/, /completion results are pushed automatically and resume the parent/, /Do not call subagent_status or run sleep\/wait loops to await completion, and do not launch or poll a watcher/, /built-in report-only tracker already reports progress, separately from results/]) assert.match(rules[0], kept);
+  assert.equal(tools.map(tool => tool.description).join('\n').match(/poll|watcher|sleep/gi)?.length, 1);
+  assert.match(session.getToolDefinition('subagent_status')!.description, /Do not poll for completion; use only for a requested progress check, debugging, or retrieving omitted\/truncated results\.$/);
 }));
 
 

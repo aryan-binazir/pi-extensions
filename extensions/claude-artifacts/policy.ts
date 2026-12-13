@@ -10,7 +10,7 @@ const MAX_DENIALS = 3;
 export class ArtifactToolError extends Error {
   readonly refused: boolean;
   constructor(readonly step: number, readonly detail: string) {
-    super(`Claude Code's Artifact tool failed: ${detail}`);
+    super(`Claude Code's Artifact tool failed: ${detail.slice(0, 300)}`);
     this.refused = /^(Publish refused|You hadn't viewed the live version)/.test(detail);
   }
 }

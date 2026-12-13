@@ -16,6 +16,8 @@ const JOB_TIMEOUT_MS = 150_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 const MAX_HOOK_BODY = 32 * 1024 * 1024;
 const MAX_PAGE_BYTES = 10 * 1024 * 1024;
+const MAX_LISTED = 500;
+const MAX_SOCKET_PATH = 100;
 
 interface HookInput {
   hook_event_name?: unknown; session_id?: unknown; transcript_path?: unknown; scratchpad_dir?: unknown; prompt?: unknown;
@@ -92,7 +94,7 @@ async function stage(path: string): Promise<Staged> {
     const sha256 = hash(content);
     const verify = async (reportedPath: unknown) => {
       const same = typeof reportedPath === 'string' && await realpath(reportedPath).then(async real => real === await realpath(file), () => false);
-      if (!same) throw new Error(`Claude Code reported uploading ${String(reportedPath)}, not the approved file.`);
+      if (!same) throw new Error(`Claude Code reported uploading ${String(reportedPath).slice(0, 300)}, not the approved file.`);
       if (hash(await readFile(file)) !== sha256) throw new Error('The approved copy changed before Claude Code uploaded it.');
     };
     return { source, dir, file, name, sha256, bytes: content.length, text: content.toString('utf8'), verify, dispose };
@@ -116,8 +118,10 @@ const hash = (content: Buffer) => createHash('sha256').update(content).digest('h
 export async function listArtifacts(signal: AbortSignal) {
   const listing = await converse({ action: 'list' }, signal) as { artifacts?: { title?: string; url?: string; updatedAt?: string }[]; total?: number } | undefined;
   if (!Array.isArray(listing?.artifacts)) throw unexpected('list', listing);
-  const artifacts = listing.artifacts.map(({ title, url, updatedAt }) => ({ title, url, updatedAt }));
-  return { artifacts, total: listing.total ?? artifacts.length };
+  const clip = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length) : undefined;
+  const artifacts = listing.artifacts.slice(0, MAX_LISTED).map(({ title, url, updatedAt }) => ({ title: clip(title, 200), url: clip(url, 200), updatedAt: clip(updatedAt, 40) }));
+  const hidden = listing.artifacts.length - artifacts.length;
+  return { artifacts, total: listing.total ?? listing.artifacts.length, ...(hidden ? { note: `${hidden} more not shown: only the first ${MAX_LISTED} are listed.` } : {}) };
 }
 
 export async function readArtifact(url: string, signal: AbortSignal) {
@@ -189,14 +193,15 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
         return closed(input.hook_event_name);
       case 'Stop':
       case 'StopFailure':
-        settle(fail(`Claude Code stopped without completing the job: ${String(input.last_assistant_message ?? input.error ?? 'no message')}`));
+        settle(fail(`Claude Code stopped without completing the job: ${String(input.last_assistant_message ?? input.error ?? 'no message').slice(0, 300)}`));
         return {};
       default:
         return {};
     }
   };
 
-  const scratch = await mkdtemp(join(tmpdir(), 'pi-ca-')), socket = join(scratch, 'tmux.sock');
+  const scratch = await mkdtemp(join(tmpdir(), 'pi-ca-'));
+  let socketDir = scratch, socket = join(scratch, 'tmux.sock');
   const tmux = (...args: string[]) => run('tmux', ['-S', socket, ...args], env);
   const watch = async () => {
     const deadline = Date.now() + START_TIMEOUT_MS;
@@ -214,6 +219,7 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
 
   let hooks: Awaited<ReturnType<typeof listen>> | undefined;
   try {
+    if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) socket = join(socketDir = await mkdtemp('/tmp/pi-ca-'), 'tmux.sock');
     hooks = await listen(token, respond);
     const settings = join(scratch, 'settings.json'), tmuxConf = join(scratch, 'tmux.conf');
     await writeFile(tmuxConf, 'set -g remain-on-exit on\n', { mode: 0o600 });
@@ -240,7 +246,7 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     await waitOrKill(pid);
     await hooks?.close();
     await removeSessionFiles(sessionId, written, jobDir);
-    await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    for (const dir of new Set([scratch, socketDir])) await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -315,12 +321,12 @@ async function requireVersion(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   if (verifiedPaths.has(key)) return;
   const output = await run('claude', ['--version'], env, signal).catch(error => {
     if (signal?.aborted) throw new Error('The Claude artifact job was cancelled.');
-    throw new Error(`Could not run Claude Code (\`claude --version\`): ${error.message}`);
+    throw new Error(`Could not run Claude Code (\`claude --version\`): ${error.message.slice(0, 300)}`);
   });
   if (signal?.aborted) throw new Error('The Claude artifact job was cancelled.');
   const found = /(\d+)\.(\d+)\.(\d+)/.exec(output)?.slice(1).map(Number);
   const first = found ? MIN_CLAUDE_VERSION.findIndex((part, index) => part !== found[index]) : 0;
-  if (!found || first !== -1 && found[first] < MIN_CLAUDE_VERSION[first]) throw new Error(`Claude Code ${found?.join('.') ?? output.trim()} is older than ${MIN_CLAUDE_VERSION.join('.')}, the oldest version these tools were verified with. Update Claude Code and retry.`);
+  if (!found || first !== -1 && found[first] < MIN_CLAUDE_VERSION[first]) throw new Error(`Claude Code ${found?.join('.') ?? output.trim().slice(0, 100)} is older than ${MIN_CLAUDE_VERSION.join('.')}, the oldest version these tools were verified with. Update Claude Code and retry.`);
   verifiedPaths.add(key);
 }
 

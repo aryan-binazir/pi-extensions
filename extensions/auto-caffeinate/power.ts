@@ -72,7 +72,7 @@ export class PowerKeeper {
  private agent=false;private tasks=new Set<string>();private until=0;private stopped=false;private inhibitor?:Inhibitor;
  private cachedPower:Power='unknown';private checkedAt=-Infinity;private retryAt=0;
  private timer?:ReturnType<typeof setInterval>;private queue:Promise<void>=Promise.resolve();
- private awake=false;private watching=false;
+ private awake=false;private watching=false;private pending=0;
  private publish(){const awake=!!this.inhibitor&&(this.inhibitor.held?.()??this.inhibitor.alive());if(awake!==this.awake){this.awake=awake;try{this.options.onChange(awake);}catch{return;}}}
  private readonly options:Required<KeeperOptions>;
  constructor(options:KeeperOptions={}){this.options={power:readPower,start:changed=>startInhibitor(process.platform,spawn,changed),now:Date.now,lingerMs:5000,checkMs:2000,powerCacheMs:5000,powerPollMs:30000,onChange:()=>{},...options};}
@@ -80,9 +80,19 @@ export class PowerKeeper {
  start(){if(!this.stopped){this.watching=true;this.arm();}}
  private arm(){
   const needed=this.watching&&!this.stopped&&(this.active()||this.until>this.options.now());
-  if(needed){if(!this.timer){this.timer=setInterval(()=>{void this.check(this.options.powerPollMs);},this.options.checkMs);this.timer.unref();}}
+  if(needed){if(!this.timer){this.timer=setInterval(()=>this.tick(),this.options.checkMs);this.timer.unref();}}
   else if(this.timer){clearInterval(this.timer);this.timer=undefined;}
  }
+ // With no check in flight, a queued one would read nothing and change nothing in these states.
+ private quiet(){
+  if(this.pending>0||!this.active())return false;
+  try{
+   const now=this.options.now();
+   if(now-this.checkedAt>=this.options.powerPollMs)return false;
+   return this.cachedPower!=='ac'?!this.inhibitor:this.inhibitor?this.inhibitor.alive():now<this.retryAt;
+  }catch{return false;}
+ }
+ private tick(){if(!this.quiet())void this.check(this.options.powerPollMs);}
  private async transition(mutate:()=>void){
   if(this.stopped)return;
   const before=this.active();
@@ -93,6 +103,7 @@ export class PowerKeeper {
  setAgent(active:boolean){return this.transition(()=>{this.agent=active;});}
  background(id:string,active:boolean){return this.transition(()=>{if(active)this.tasks.add(id);else this.tasks.delete(id);});}
  check(maxAge=0):Promise<void>{
+  this.pending++;
   this.queue=this.queue.then(async()=>{
    if(this.stopped)return;
    const needed=this.active()||this.until>this.options.now();
@@ -102,7 +113,7 @@ export class PowerKeeper {
    if(!needed||power!=='ac'){await this.release();return;}
    if(this.inhibitor&&!this.inhibitor.alive()){this.inhibitor=undefined;this.retryAt=this.options.now()+30000;}
    if(!this.inhibitor&&this.options.now()>=this.retryAt){try{this.inhibitor=await this.options.start(()=>this.publish());}catch{this.inhibitor=undefined;}if(!this.inhibitor)this.retryAt=this.options.now()+30000;}
-  }).catch(async(_error:unknown)=>{await this.release();}).finally(()=>{this.publish();this.arm();}).catch(()=>{});return this.queue;
+  }).catch(async(_error:unknown)=>{await this.release();}).finally(()=>{this.pending--;this.publish();this.arm();}).catch(()=>{});return this.queue;
  }
  private async release(){const current=this.inhibitor;this.inhibitor=undefined;try{await current?.stop();}finally{this.publish();}}
  async shutdown(){this.stopped=true;this.watching=false;if(this.timer){clearInterval(this.timer);this.timer=undefined;}await this.queue;await this.release();this.tasks.clear();}

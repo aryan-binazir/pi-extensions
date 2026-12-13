@@ -1,6 +1,6 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { open, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { appendFileSync, watch, type FSWatcher } from 'node:fs';
+import { appendFileSync, constants, watch, type FSWatcher, type Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type WebSocket from 'ws';
 import { maxSelectionChars, prefix } from './text.ts';
@@ -10,6 +10,9 @@ const loadWs = () => (wsModule ??= import('ws').then(m => m.default));
 const OPEN = 1, CLOSED = 3;
 const maxQueuedSends = 50;
 const workspaceLookupTimeoutMs = 1000;
+const maxLockBytes = 64 * 1024;
+const maxFrameBytes = 4 * 1024 * 1024;
+const maxPathChars = 4096;
 
 interface Position { line: number; character: number }
 interface Selection { text: string; filePath: string; start: Position; end: Position; isEmpty: boolean; truncated?: boolean }
@@ -32,11 +35,18 @@ export async function readLocks(dir: string, alive: (pid: number) => boolean = p
     const port = Number(/^(\d+)\.lock$/.exec(name)?.[1]);
     if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     try {
-      const file = join(dir, name);
-      const [raw, info] = await Promise.all([readFile(file, 'utf8'), stat(file)]);
+      // Without O_NONBLOCK, opening a FIFO waits for a writer that never comes.
+      const handle = await open(join(dir, name), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+      let raw: string, info: Stats;
+      try {
+        info = await handle.stat();
+        if (!info.isFile() || info.size > maxLockBytes) continue;
+        raw = await handle.readFile('utf8');
+      } finally { await handle.close(); }
       const data = JSON.parse(raw) as Partial<Lock> & { transport?: string; pid?: number };
       if (data.transport !== 'ws' || typeof data.authToken !== 'string' || !Number.isInteger(data.pid) || !Array.isArray(data.workspaceFolders)) continue;
-      if (!alive(data.pid as number)) continue;
+      // process.kill treats 0 and negative pids as process groups, which always look alive.
+      if ((data.pid as number) < 1 || !alive(data.pid as number)) continue;
       locks.push({ port, authToken: data.authToken, workspaceFolders: data.workspaceFolders.filter((f): f is string => typeof f === 'string').map(f => trimSep(resolve(f))), ideName: typeof data.ideName === 'string' ? data.ideName : 'IDE', mtimeMs: info.mtimeMs });
     } catch {}
   }
@@ -81,6 +91,7 @@ export class IdeLink {
   private socket?: WebSocket;
   private lock?: Lock;
   private retargeting?: Promise<void>;
+  private rescan?: Promise<void>;
   private readonly failedLocks = new Map<number, Lock>();
   private started = false;
   private timer?: NodeJS.Timeout;
@@ -135,7 +146,10 @@ export class IdeLink {
     void this.attempt();
   }
   retarget(): Promise<void> {
-    return this.retargeting ??= this.reconsider().finally(() => { this.retargeting = undefined; });
+    if (!this.retargeting) return this.retargeting = this.reconsider().finally(() => { this.retargeting = undefined; });
+    // The scan in flight listed the directory before this request, so it can miss the lock that prompted it.
+    const again = () => { this.rescan = undefined; return this.retarget(); };
+    return this.rescan ??= this.retargeting.then(again, again);
   }
   private async reconsider(): Promise<void> {
     if (!this.started) return;
@@ -220,7 +234,7 @@ export class IdeLink {
     this.lock = lock;
     let socket: WebSocket;
     try {
-      socket = new WebSocket(`ws://127.0.0.1:${lock.port}`, { headers: { 'x-claude-code-ide-authorization': lock.authToken }, handshakeTimeout: 3000, perMessageDeflate: false, skipUTF8Validation: true });
+      socket = new WebSocket(`ws://127.0.0.1:${lock.port}`, { headers: { 'x-claude-code-ide-authorization': lock.authToken }, handshakeTimeout: 3000, perMessageDeflate: false, skipUTF8Validation: true, maxPayload: maxFrameBytes });
     } catch {
       this.failedLocks.set(lock.port, lock);
       this.lock = undefined;
@@ -390,6 +404,7 @@ export class IdeLink {
   }
   private handleNotification(method: string, params: unknown, resolveRelative = true): void {
     const data = (params ?? {}) as Record<string, unknown>;
+    if (typeof data.filePath === 'string' && data.filePath.length > maxPathChars) return;
     if (method === 'selection_changed') {
       const range = (data.selection ?? {}) as Partial<Selection>;
       if (typeof data.filePath !== 'string' || !isPosition(range.start) || !isPosition(range.end)) return;

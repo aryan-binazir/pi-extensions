@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rename, rm, truncate, writeFile } from 'node:fs/promises';
+import { constants, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getEventListeners, once } from 'node:events';
@@ -42,6 +43,77 @@ test('lock files: parse, skip dead pids and junk, choose by workspace then env',
     assert.equal(chooseLock(locks, '/w/a', '9')?.port, 1000);
     assert.equal(await readLocks(join(dir, 'missing')).then(l => l.length), 0);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('lock files: a FIFO, an oversized file and non-positive pids are skipped without blocking the scan', { skip: process.platform === 'win32' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  const fifo = join(dir, '1001.lock');
+  try {
+    await writeFile(join(dir, '1000.lock'), lockFile());
+    await promisify(execFile)('mkfifo', [fifo]);
+    await writeFile(join(dir, '1002.lock'), lockFile());
+    await truncate(join(dir, '1002.lock'), 64 * 1024 + 1);
+    await writeFile(join(dir, '1003.lock'), lockFile({ pid: 0 }));
+    await writeFile(join(dir, '1004.lock'), lockFile({ pid: -1 }));
+    const seen: number[] = [];
+    const locks = await Promise.race([readLocks(dir, pid => { seen.push(pid); return true; }), delay(2000).then(() => undefined)]);
+    assert.ok(locks, 'the scan returns instead of blocking on the FIFO');
+    assert.deepEqual(locks.map(lock => lock.port), [1000]);
+    assert.deepEqual(seen, [1], 'non-positive pids never reach the liveness check');
+  } finally {
+    // A reader still blocked on the FIFO would keep this process alive; a writer releases it.
+    await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK).then(handle => handle.close(), () => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a rescan requested while one is in flight runs again and finds a lock written mid-scan', async () => {
+  const ide = fakeIde();
+  await once(ide.server, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  let scans = 0, second: Promise<void> | undefined;
+  let midScan: (() => void) | undefined;
+  const link = new IdeLink({ cwd: '/w', lockDir: dir, retryMs: 60_000, alive: pid => { scans++; midScan?.(); return pid !== 99; } });
+  try {
+    await writeFile(join(dir, '1.lock'), lockFile({ pid: 99 }));
+    link.start();
+    await until(() => scans === 1);
+    await settled();
+    midScan = () => {
+      midScan = undefined;
+      writeFileSync(join(dir, `${ide.port()}.lock`), lockFile());
+      second = link.retarget();
+    };
+    const first = link.retarget();
+    await first;
+    assert.ok(second, 'the second request arrived during the first scan');
+    await second;
+    assert.equal(link.state.port, ide.port(), 'the request made after the lock existed saw it');
+    await until(() => link.connected);
+  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('editor notifications with an overlong file path are dropped, and an oversized frame closes the link', async () => {
+  const ide = fakeIde();
+  await once(ide.server, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
+  const link = new IdeLink({ cwd: '/w', lockDir: dir, retryMs: 60_000, alive: () => true });
+  try {
+    await writeFile(join(dir, `${ide.port()}.lock`), lockFile());
+    link.start();
+    await until(() => link.connected);
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 }, isEmpty: false };
+    const long = '/w/' + 'n'.repeat(4096);
+    ide.broadcast('selection_changed', { text: 'x', filePath: long, selection: range });
+    ide.broadcast('at_mentioned', { filePath: long });
+    await ide.ping();
+    assert.equal(link.state.selection, undefined);
+    assert.equal(link.state.mentions, 0);
+    ide.broadcast('selection_changed', { text: 'x', filePath: '/w/' + 'n'.repeat(4093), selection: range });
+    await until(() => link.state.selection?.filePath.length === 4096);
+    ide.broadcast('selection_changed', { text: 'x'.repeat(4 * 1024 * 1024), filePath: '/w/a.ts', selection: range });
+    await until(() => !link.connected);
+  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('a lock that makes WebSocket construction throw does not crash the host', async () => {
@@ -583,7 +655,7 @@ test('editor restart: dropped connection then a new lock on a new port reconnect
       assert.equal(link.state.port, second.port());
       assert.equal(await link.call('getOpenEditors'), 'getOpenEditors({})');
     } finally { await second.close(); }
-  } finally { await link.stop(); await rm(dir, { recursive: true, force: true }); }
+  } finally { await link.stop(); await first.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('an editor that accepts the socket but never answers initialize is not connected, and links once it responds', async () => {

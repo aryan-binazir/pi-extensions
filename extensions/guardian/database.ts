@@ -106,6 +106,27 @@ const CLIENTS: Record<string, ClientSpec> = {
     ...options('host', '--host'), ...options('connection', '--url'), ...options('sql', '-e', '--execute'), ...options('file', '-f', '--file'),
     ...options('value', '--port', '-u', '--user', '-d', '--database', '--certs-dir'), ...options('flag', '--insecure'),
   } },
+  // `mysqladmin drop`, `pgbench -i` and a restore or import all write without a statement Guardian can read.
+  mysqladmin: { env: ['MYSQL_HOST'], defaultLocal: false, operands: 'ignore', hidden: true, options: {
+    ...options('host', '-h', '--host', '-S', '--socket'), ...options('optional', '-p', '--password'),
+    ...options('value', '-u', '--user', '-P', '--port', '--defaults-file', '--defaults-extra-file', '--login-path', '--protocol', '-c', '--count',
+      '-i', '--sleep', '-w', '--wait'),
+    ...options('flag', '-f', '--force', '-s', '--silent', '-v', '--verbose', '-r', '--relative'),
+  } },
+  pgbench: { ...PG, defaultLocal: true, operands: 'connection', hidden: true, options: {
+    ...PG_CONNECTION, ...options('connection', '-d', '--dbname'),
+    ...options('value', '-c', '--client', '-j', '--jobs', '-T', '--time', '-t', '--transactions', '-s', '--scale', '-f', '--file', '-b', '--builtin',
+      '-F', '--fillfactor', '-M', '--protocol', '-D', '--define', '-I', '--init-steps', '-P', '--progress', '-R', '--rate', '-L', '--latency-limit'),
+    ...options('flag', '-i', '--initialize', '-n', '--no-vacuum', '-v', '--vacuum-all', '-N', '--skip-some-updates', '-S', '--select-only', '-q',
+      '--quiet', '-C', '--connect', '-r', '--report-per-command', '-l', '--log', '--foreign-keys', '--unlogged-tables'),
+  } },
+  mongorestore: { defaultLocal: true, operands: 'ignore', hidden: true, options: {
+    ...options('host', '-h', '--host'), ...options('connection', '--uri'), ...options('optional', '--archive'),
+    ...options('value', '--port', '-u', '--username', '-p', '--password', '--authenticationDatabase', '-d', '--db', '-c', '--collection', '--nsInclude',
+      '--nsExclude', '--nsFrom', '--nsTo', '--dir', '--file', '--type', '--mode', '-f', '--fields', '-j', '--numInsertionWorkers'),
+    ...options('flag', '--drop', '--gzip', '--quiet', '-v', '--verbose', '--ssl', '--tls', '--jsonArray', '--headerline', '--upsert', '--stopOnError',
+      '--dryRun', '--objcheck', '--oplogReplay'),
+  } },
   usql: { defaultLocal: false, operands: 'connection', options: { ...options('sql', '-c', '--command'), ...options('file', '-f', '--file') } },
   sqlite3: { defaultLocal: true, operands: 'ignore', local: true, options: {} },
   litecli: { defaultLocal: true, operands: 'ignore', local: true, options: {} },
@@ -113,6 +134,7 @@ const CLIENTS: Record<string, ClientSpec> = {
 CLIENTS.mariadb = CLIENTS.mysql;
 CLIENTS.mycli = { ...CLIENTS.mysql, operands: 'connection' };
 CLIENTS.mongo = CLIENTS.mongosh;
+CLIENTS.mongoimport = CLIENTS.mongorestore;
 CLIENTS.cockroach.env = ['COCKROACH_HOST', 'COCKROACH_URL'];
 
 /** Frameworks that wipe a database configured in `.env` or `config/database.yml`, which Guardian does not read. */
@@ -124,8 +146,12 @@ const FRAMEWORK_WIPES: Record<string, (words: string[]) => boolean> = {
 };
 /** Words that run a package's binary, so `npx prisma` and `bundle exec rails` reach the framework. */
 const RUNNERS = new Set(['npx', 'pnpx', 'bunx', 'yarn', 'pnpm', 'bun', 'npm', 'exec', 'x', 'dlx', 'bundle']);
-const DESTRUCTIVE_STATEMENT = /\b(?:drop\s+(?:table|database|schema|view|materialized\s+view|index|sequence|function|type|extension|collection|user|role|owned)\b|truncate\b|delete\s+from\b|alter\s+table\b[^;]*\bdrop\b|flushall\b|flushdb\b|dropdatabase\b)|\.drop(?:Database)?\s*\(|\bdelete(?:Many|One)\s*\(|\.remove\s*\(/i;
-const DESTRUCTIVE_REDIS = new Set(['flushall', 'flushdb', 'del', 'unlink', 'swapdb', 'migrate']);
+const DESTRUCTIVE_STATEMENT = /\b(?:drop\s+(?:table|foreign\s+table|database|schema|view|materialized\s+view|index|sequence|function|trigger|policy|type|extension|collection|user|role|owned)\b|truncate\b|delete\s+(?:[\w.`"*,]+\s+)*from\b|alter\s+table\b[^;]*\bdrop\b|flushall\b|flushdb\b|dropdatabase\b)|\.drop(?:Database)?\s*\(|\bdelete(?:Many|One)\s*\(|\.remove\s*\(/i;
+const DESTRUCTIVE_REDIS = new Set(['flushall', 'flushdb', 'del', 'unlink', 'swapdb', 'migrate', 'replicaof', 'slaveof', 'script flush', 'function flush']);
+// A comment separates keywords like whitespace, and mysql runs the body of a versioned one, `/*!50000 DROP*/`.
+const withoutSqlComments = (sql: string) => sql.replace(/\/\*!\d*([\s\S]*?)\*\//g, ' $1 ').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+// Read both ways, since comment markers inside a string literal are not comments.
+const isDestructive = (text: string) => DESTRUCTIVE_STATEMENT.test(text) || DESTRUCTIVE_STATEMENT.test(withoutSqlComments(text));
 /**
  * Statements that run other statements Guardian cannot read: psql's `\i` and `\gexec`, mysql's `source` and `\.`,
  * MongoDB's `load()`, and Redis's stored scripts and functions.
@@ -137,7 +163,7 @@ const HIDDEN_META = /\\(?:i|ir|include|include_relative|gexec)\b|(?:^|;|\n)\s*(?
  * After one, the target is unproven.
  */
 const RETARGET = /\\(?:c|connect|r)\b|\\!|\\copy\b[^\n]*\bprogram\b|\\o\s*\||\b(?:connect|Mongo)\s*\(|^\s*migrate\b|(?:^|;|\n)\s*(?:connect|system)\s/i;
-const MENTION = new RegExp(`(^|[^A-Za-z0-9_-])(${[...Object.keys(CLIENTS), ...Object.keys(FRAMEWORK_WIPES)].join('|')})([^A-Za-z0-9_-]|$)`);
+const MENTION = new RegExp(`(^|[^A-Za-z0-9_-])(${[...Object.keys(CLIENTS), ...Object.keys(FRAMEWORK_WIPES)].join('|')})(?:-?\\d+)?([^A-Za-z0-9_-]|$)`);
 const programOf = (word: string) => word.replace(/^\\/, '').split('/').pop() ?? word;
 /** Commands and redirections that write files, which could create a client's startup file before it runs. */
 const WRITERS = new Set(['tee', 'cp', 'mv', 'ln', 'install', 'rsync', 'dd', 'curl', 'wget', 'git', 'tar', 'unzip', 'sed', 'perl', 'python', 'python3',
@@ -227,9 +253,11 @@ interface Evaluated {
   asWritten: string;
 }
 
+const BRACE_EXPANSION = /\{[^}]*(,|\.\.)[^}]*\}/;
+
 function unquotedWord(text: string): string {
   // Globs, brace expansion and tilde expansion would change the argument.
-  if (/[*?[]|^~|\{[^}]*(,|\.\.)[^}]*\}/.test(text) || /\\$/.test(text)) throw new Unreadable();
+  if (/[*?[]|^~/.test(text) || BRACE_EXPANSION.test(text) || /\\$/.test(text)) throw new Unreadable();
   return text.replace(/\\(.)/gs, '$1');
 }
 
@@ -273,6 +301,8 @@ function argumentValues(node: Node, lookup: Lookup): string[] {
       return value.split(/[ \t\n]+/).filter(Boolean);
     }
     case 'concatenation': {
+      // The grammar splits `ps{q,}l` into the words `ps`, `{`, `q,`, `}` and `l`, so brace expansion is looked for across them.
+      if (BRACE_EXPANSION.test(node.namedChildren.map(part => part?.type === 'word' ? part.text : '\0').join(''))) throw new Unreadable();
       let value = '';
       for (const part of node.namedChildren) {
         if (!part) continue;
@@ -318,9 +348,18 @@ function evaluateScript(shell: Shell, script: string, lookup: Lookup): { command
     };
     const visit = (node: Node, fed: boolean) => {
       switch (node.type) {
-        case 'program': case 'list':
+        case 'program':
           for (const child of node.namedChildren) if (child) visit(child, fed);
           return;
+        case 'list': {
+          // `a && b && c` nests on the left once per operator, so a long chain is walked without recursion.
+          const rest: Node[] = [];
+          let first: Node | null = node;
+          for (; first?.type === 'list'; first = first.namedChildren[0]) rest.push(...first.namedChildren.slice(1).filter((child): child is Node => !!child).reverse());
+          if (first) visit(first, fed);
+          for (const child of rest.reverse()) visit(child, fed);
+          return;
+        }
         case 'pipeline':
           node.namedChildren.forEach((child, index) => { if (child) visit(child, fed || index > 0); });
           return;
@@ -360,7 +399,8 @@ function evaluateScript(shell: Shell, script: string, lookup: Lookup): { command
     try {
       visit(root, false);
     } catch (error) {
-      if (error instanceof Unreadable) return undefined;
+      // A script nested too deeply to walk is as unreadable as one outside the grammar.
+      if (error instanceof Unreadable || error instanceof RangeError) return undefined;
       throw error;
     }
     return { commands, writes };
@@ -393,7 +433,7 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
   }
   const hosts: string[] = [], addresses: string[] = [], statements: string[] = [];
   // An unknown option may carry statements or name the server, as `--ho` abbreviates `--host`.
-  let service = false, hidden = !!spec.hidden, sawSql = false, operandsOnly = false, skipsStartup = false, unknown = false;
+  let service = false, hidden = !!spec.hidden, sawSql = false, operandsOnly = false, skipsStartup = false, unknown = false, abbreviated = false;
   const apply = (kind: OptionKind, value: string) => {
     if (kind === 'host') hosts.push(...value.split(','));
     else if (kind === 'connection') {
@@ -414,7 +454,12 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
       const kind = spec.options[name];
       if (spec.startup?.skip.includes(name)) skipsStartup = true;
       if (fed && spec.readsInput?.includes(name)) hidden = true;
-      if (kind === undefined) { unknown = true; continue; }
+      if (kind === undefined) {
+        unknown = true;
+        // getopt resolves a prefix to the option it abbreviates, which may name the server or carry the statement.
+        abbreviated ||= Object.keys(spec.options).some(option => option.startsWith(name));
+        continue;
+      }
       if (kind === 'flag' || kind === 'optional') continue;
       apply(kind, equals === -1 ? args[++index] ?? '' : word.slice(equals + 1));
       continue;
@@ -445,20 +490,21 @@ function analyzeClient(spec: ClientSpec, args: readonly string[], lookup: Lookup
     return value.split(',');
   });
   // Each setting falls back to its own environment variable, as libpq resolves `host` and `hostaddr`.
-  if (!hosts.length) hosts.push(...fromEnv(spec.env));
+  // libpq skips an empty host, as in `-h ''`, and reads the environment instead.
+  if (!hosts.some(Boolean)) hosts.splice(0, hosts.length, ...fromEnv(spec.env));
   if (!addresses.length) addresses.push(...fromEnv(spec.addressEnv));
   const targets = effectiveHosts({ hosts, addresses });
   if (!sawSql && !spec.destructive) hidden = true;
   if (statements.some(statement => HIDDEN_META.test(statement))) hidden = true;
-  const destructive = !!spec.destructive || statements.some(statement => DESTRUCTIVE_STATEMENT.test(statement))
-    || (spec.operands === 'command' && DESTRUCTIVE_REDIS.has((statements[0] ?? '').toLowerCase()));
+  const destructive = !!spec.destructive || statements.some(isDestructive)
+    || (spec.operands === 'command' && [1, 2].some(words => DESTRUCTIVE_REDIS.has(statements.slice(0, words).join(' ').toLowerCase())));
   const retargets = statements.some(statement => RETARGET.test(statement));
   // A startup file runs before the statements and can connect elsewhere; one the command points at is the agent's.
   // Without HOME, as under `env -i`, the client falls back to the account's home directory.
   const chosenHome = lookup('HOME');
   const startup = !!spec.startup && !skipsStartup && ((spec.startup.env !== undefined && lookup(spec.startup.env) !== undefined)
     || (chosenHome !== undefined && chosenHome !== context.root('HOME')) || context.writes || spec.startup.files(chosenHome ?? homedir()));
-  const local = !(unknown && destructive) && !service && !retargets && !startup && (targets.length ? targets.every(isLocalHost) : spec.defaultLocal);
+  const local = !(unknown && destructive) && !abbreviated && !service && !retargets && !startup && (targets.length ? targets.every(isLocalHost) : spec.defaultLocal);
   return { local, destructive, hidden: hidden || retargets || unknown };
 }
 
@@ -613,8 +659,8 @@ function readsOnly(argv: readonly string[]): boolean {
       || (/^-[^-]/.test(arg) && [...arg.slice(1)].some(letter => GIT_RUNS.has(`-${letter}`))));
   }
   if (PACKAGE_MANAGERS[program]) {
-    const subcommand = args.find(arg => !arg.startsWith('-'));
-    return !!subcommand && PACKAGE_MANAGERS[program].has(subcommand);
+    // The subcommand comes first: after an option, a word may be that option's value, as in `npm --loglevel info exec`.
+    return PACKAGE_MANAGERS[program].has(args[0] ?? '');
   }
   if (program === 'pacman' || program === 'yay') return args.every(arg => !arg.startsWith('-') || /^-[SRQsiyu]+$/.test(arg));
   if (program === 'sed') {
@@ -720,7 +766,8 @@ function refusal(commands: readonly Evaluated[], root: Lookup, redirectsWrite: b
       if (!invocation.local && (invocation.destructive || invocation.hidden)) return DATABASE_FORBIDDEN_REASON;
       continue;
     }
-    if (NEUTRAL.has(program) || readsOnly(argv)) continue;
+    // A variable can name a program the tool starts, as `PAGER` and `GIT_EXTERNAL_DIFF` do, so one that names a client is not read-only.
+    if (![...env.values()].some(mentionsClient) && (NEUTRAL.has(program) || readsOnly(argv))) continue;
     // Any other program could run a client Guardian cannot see, so it does not share a script with one.
     companion ??= companionReason(command);
   }
@@ -737,7 +784,11 @@ export function databaseRefusal(shell: Shell, command: readonly string[], env: N
   const script = (command.length === 3 ? shell.extractBashCommand(command)?.[1] : undefined) ?? command.join(' ');
   const root: Lookup = name => env[name];
   const evaluated = evaluateScript(shell, script, root);
-  if (!evaluated) return mentionsClient(script) ? DATABASE_FORBIDDEN_REASON : undefined;
+  if (!evaluated) {
+    // What made it unreadable may be the client's own name, as in `ps$'q'l` or `psq?`, so the name is looked for again with quoting removed.
+    const unquoted = script.replace(/\\\n/g, '').replace(/\$'|['"\\]/g, '');
+    return mentionsClient(script) || mentionsClient(unquoted) ? DATABASE_FORBIDDEN_REASON : undefined;
+  }
   if (!involvesClient(evaluated.commands)) return undefined;
   return refusal(evaluated.commands, root, evaluated.writes);
 }

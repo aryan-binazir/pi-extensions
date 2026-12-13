@@ -159,7 +159,8 @@ test('todo updates fit narrow main-screen frames and remain visible after resizi
 test('todo replacement normalizes list, enforces one active task and restores selected branch', async () => {
   const app = runtime(); await app.hook('session_start');
   const result = await app.call([{ content: '  Implement   feature  ', status: 'in_progress' }, { content: 'Verify', status: 'pending' }]);
-  assert.equal((result.details as Snapshot).todos[0].content, 'Implement feature');
+  assert.equal(result.details, undefined, 'the list is not stored a third time in the tool result');
+  assert.equal((app.appended().at(-1) as Snapshot).todos[0].content, 'Implement feature');
   assert.match(app.widget()!.join('\n'), /Implement feature/);
   await assert.rejects(app.call([{ content: 'A', status: 'in_progress' }, { content: 'B', status: 'in_progress' }]), /one/);
   const saved = app.branch();
@@ -175,7 +176,7 @@ test('todo replacement normalizes list, enforces one active task and restores se
 test('completed/cleared todos remove reminder; stale warnings survive resume without invented completion', async () => {
   const app = runtime();
   await app.call([{ content: 'Unfinished work', status: 'in_progress' }]);
-  assert.equal((await app.turn()), 'Keep the todo list current as work progresses.\nPersisted todos are declared progress, not verified completion:\n[in_progress] Unfinished work');
+  assert.equal((await app.turn()), 'Keep these todos current (declared progress, not verified):\n[in_progress] Unfinished work');
   for (let turn = 0; turn < 4; turn++) await app.turn();
   const resumed = runtime(app.branch()); await resumed.hook('session_start');
   assert.equal((await resumed.turn()), 'STALE TODO: Before proceeding, reconcile this list with actual work; explain blockers or clear obsolete tasks. Do not mark tasks complete without evidence.\nPersisted todos are declared progress, not verified completion:\n[in_progress] Unfinished work');
@@ -208,8 +209,8 @@ test('todo content needs a visible character and no C1 controls, but keeps ordin
   assert.match(app.widget()!.join('\n'), /Valid/);
   assert.equal(app.appended().length, 1);
   const kept = ['two  spaces', 'zero\u200bwidth', '\u202ertl\u202c override', '👨‍👩‍👧‍👦 family 🇺🇸', '漢字 かな', 'résumé naïve', 'ﷺ', '👍'];
-  const result = await app.call(kept.map(content => ({ content, status: 'pending' })));
-  assert.deepEqual((result.details as Snapshot).todos.map(item => item.content), ['two spaces', ...kept.slice(1)]);
+  await app.call(kept.map(content => ({ content, status: 'pending' })));
+  assert.deepEqual((app.appended().at(-1) as Snapshot).todos.map(item => item.content), ['two spaces', ...kept.slice(1)]);
   const resumed = runtime([{ type: 'custom', customType: 'interactive-tools:todo', data: { version: 1, staleTurns: 0, todos: [{ content: '\u200b', status: 'pending' }] } }]);
   await resumed.hook('session_start');
   assert.equal(resumed.widget(), undefined);
@@ -273,14 +274,14 @@ test('changing the declared list resets the stale reminder', async () => {
   for (let turn = 0; turn < 6; turn++) await app.turn();
   assert.match((await app.turn()), /STALE TODO/);
   await app.call([{ content: 'Unfinished work', status: 'in_progress' }, { content: 'Next step', status: 'pending' }]);
-  assert.equal((await app.turn()), 'Keep the todo list current as work progresses.\nPersisted todos are declared progress, not verified completion:\n[in_progress] Unfinished work\n[pending] Next step');
+  assert.equal((await app.turn()), 'Keep these todos current (declared progress, not verified):\n[in_progress] Unfinished work\n[pending] Next step');
 });
 
 test('the reminder strengthens on exactly the third unchanged turn', async () => {
   const app = runtime();
   await app.call([{ content: 'Unfinished work', status: 'in_progress' }]);
   await app.turn();
-  assert.match((await app.turn()), /Keep the todo list current/);
+  assert.match((await app.turn()), /Keep these todos current/);
   assert.equal((await app.turn()), 'This todo list has not changed for several turns. Update actual progress or explain the blocker.\nPersisted todos are declared progress, not verified completion:\n[in_progress] Unfinished work');
 });
 
@@ -300,7 +301,7 @@ test('active todo preserves the request prefix and mid-conversation system updat
   const reminder = first.at(-1)!;
   assert.equal(reminder.role, 'custom');
   assert.ok('content' in reminder);
-  assert.match(String(reminder.content), /Keep the todo list current[\s\S]*\[in_progress\] Active task/);
+  assert.match(String(reminder.content), /Keep these todos current[\s\S]*\[in_progress\] Active task/);
   assert.equal(next.filter(message => message.role === 'custom').length, 1);
 }));
 
@@ -318,7 +319,7 @@ test('provider requests retain the cached prefix when editor context changes bet
     assert.deepEqual(next.slice(0, first.length - 1), first.slice(0, -1));
     const prefix = JSON.stringify(first.slice(0, -1)).slice(0, -1);
     assert.equal(JSON.stringify(next).slice(0, prefix.length), prefix);
-    assert.deepEqual(next.at(-1)?.content, [{ type: 'text', text: 'Keep the todo list current as work progresses.\nPersisted todos are declared progress, not verified completion:\n[pending] Active task' }]);
+    assert.deepEqual(next.at(-1)?.content, [{ type: 'text', text: 'Keep these todos current (declared progress, not verified):\n[pending] Active task' }]);
   });
 });
 
@@ -341,7 +342,7 @@ test('unchanged todos stop saving after six turns and preserve reminders on disk
       assert.ok(reminders.at(-1)!.includes(String(reminder.content)));
     }
   }
-  assert.match(reminders[1], /Keep the todo list current/);
+  assert.match(reminders[1], /Keep these todos current/);
   assert.match(reminders[2], /not changed for several turns/);
   assert.match(reminders[4], /not changed for several turns/);
   assert.match(reminders[5], /STALE TODO/);
@@ -380,12 +381,12 @@ for (const mode of ['steer', 'followUp'] as const) {
     }));
     await session.prompt('Initial prompt');
     assert.equal(requests.length, 7);
-    assert.match(requests[1], /Keep the todo list current/);
+    assert.match(requests[1], /Keep these todos current/);
     assert.match(requests[2], /not changed for several turns/);
     assert.match(requests[4], /not changed for several turns/);
     assert.match(requests[5], /STALE TODO/);
     assert.match(requests[6], /STALE TODO/);
-    assert.ok(requests.every(text => text.split('Persisted todos are declared progress').length === 2));
+    assert.ok(requests.every(text => text.split('declared progress, not verified').length === 2));
     const branch = manager.getBranch();
     assert.equal(branch.filter(entry => entry.type === 'message' && entry.message.role === 'user').length, 7);
     const snapshots = branch.filter(entry => entry.type === 'custom').filter(entry => entry.customType === 'interactive-tools:todo');
@@ -425,7 +426,7 @@ for (const mode of ['steer', 'followUp'] as const) {
       await session.prompt('Initial prompt');
       assert.match(requests[0], /\[pending\] Still working/);
       assert.ok(requests.length >= 2);
-      for (const text of requests.slice(1)) assert.doesNotMatch(text, /Persisted todos are declared progress|\[pending\] Still working/);
+      for (const text of requests.slice(1)) assert.doesNotMatch(text, /declared progress, not verified|\[pending\] Still working/);
       assert.equal(manager.getBranch().filter(entry => entry.type === 'message' && entry.message.role === 'user').length, 2);
       assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom').at(-1)?.data, { version: 1, todos, staleTurns: 0 });
     }));
@@ -512,14 +513,14 @@ test('legacy counts above six retain the stale warning without more snapshots', 
   assert.deepEqual(app.branch(), saved);
   await app.call([{ content: 'Reconciled work', status: 'pending' }]);
   assert.equal(app.appended().at(-1).staleTurns, 0);
-  assert.match(await app.turn(), /Keep the todo list current/);
+  assert.match(await app.turn(), /Keep these todos current/);
 });
 
 test('repeated provider contexts do not count as user messages', async () => {
   const app = runtime();
   await app.call([{ content: 'Unfinished work', status: 'pending' }]);
   await app.turn();
-  for (let request = 0; request < 6; request++) assert.match(await app.reminder(), /Keep the todo list current/);
+  for (let request = 0; request < 6; request++) assert.match(await app.reminder(), /Keep these todos current/);
   assert.equal(app.branch().length, 2);
   assert.equal(app.appended().at(-1).staleTurns, 1);
 });

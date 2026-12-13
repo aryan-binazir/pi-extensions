@@ -35,10 +35,8 @@ test('workflow registration requires exact source approval and protects sensitiv
   }));
 
 test('registered background tool launches tool-limited Pi and pushes completion to its parent', async () =>
-  withHost({prefix: 'subagent-extension-', pi: echoArgs, ctx: {hasUI: false}}, async ({cwd, execute, notifications, tools}) => {
+  withHost({prefix: 'subagent-extension-', pi: echoArgs, ctx: {hasUI: false}}, async ({cwd, execute, notifications}) => {
     const response = await execute('subagent', {task: 'Read synthetic checkout', preset: 'reader'});
-    const guidance = tools.get('subagent').promptGuidelines;
-    assert.equal(JSON.parse(response.content[0].text).notification, guidance[0]);
     const completion = await until(() => notifications[0], 'the completion notification', 5000);
     assert.deepEqual(completion.options, {triggerTurn: true, deliverAs: 'followUp'});
     assert.equal(completion.type, 'subagent-complete');

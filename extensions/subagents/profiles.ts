@@ -143,9 +143,8 @@ export function resolveProfile(task: TaskSpec, config: ProfileConfig, ctx: Pick<
 export function profileGuidance(config: ProfileConfig, parent?: Pick<ExtensionContext, 'model' | 'thinkingLevel'>): string {
   const selection = (profile: Profile) => `${profile.model === 'inherit' ? (parent?.model ? baseModel(`${parent.model.provider}/${parent.model.id}`) + ' (inherit)' : 'inherit parent model') : baseModel(profile.model)} / ${profile.thinking === 'inherit' ? `${parent?.thinkingLevel ?? 'parent thinking'} (inherit)` : profile.thinking}`;
   return [
-    'Available subagent profiles (subagent and api.spawn):',
-    `Default profile (used when profile is omitted): ${config.defaultProfile} (${selection(config.profiles[config.defaultProfile])}).`,
-    ...Object.entries(config.profiles).map(([name, profile]) => `${name}: ${selection(profile)} — ${profile.description}${profile.useWhen ? `; ${profile.useWhen}` : ''}`),
+    'Subagent profiles (subagent and api.spawn) select model / thinking; reader/writer presets independently select permissions. Pass profile when a specialized one fits; otherwise the default is used. Respect configured model mappings and explicit user choices. Judge complexity by uncertainty, coupling, and failure consequences, not task length alone: low thinking only for straightforward, settled local changes with clear verification; high for substantial uncertainty or high risk.',
+    ...Object.entries(config.profiles).map(([name, profile]) => `${name}${name === config.defaultProfile ? ' (default)' : ''}: ${selection(profile)} — ${profile.description}${profile.useWhen ? `; ${profile.useWhen}` : ''}`),
   ].join('\n');
 }
 

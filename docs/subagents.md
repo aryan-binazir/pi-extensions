@@ -272,10 +272,8 @@ await api.spawn({task: "Implement and verify the agreed change", profile: "imple
 
 Bundled profiles are `research` (Luna medium), `implement-small` (Astra low),
 `implement` (Astra medium, default), `implement-complex` and `review` (Astra high).
-Guidance on which one to choose lives in the shared
-[`APPEND_SYSTEM.md`](../APPEND_SYSTEM.md); use the
-[symlink setup](agent-setup.md#global-system-prompt-append-agent-setup) to load it
-globally. The extension contributes the effective profile catalog through the structured
+The extension contributes the effective profile catalog, with guidance on which
+one to choose (each profile's `useWhen`), through the structured
 `subagent_profiles` prompt section, using the same resolver as the read-only
 CLI—no subprocess is launched during prompt setup. It does not force-replace the
 system prompt, so other sections such as submitted editor snapshots remain visible to providers.
@@ -367,8 +365,9 @@ Snapshot lifetime and provenance:
 - Local files are machine-owned and gitignored; this does not untrack files already
   committed. Settings symlinks and non-regular files are rejected.
 - `subagent_status` includes each task's profile, resolved model/thinking, bounded
-  field provenance and configuration fingerprint. Tool descriptions refresh profile
-  choices without enabling tools.
+  field provenance and configuration fingerprint. The prompt section lists profile
+  choices; the `subagent` and `workflow` descriptions state connector rules (and
+  `subagent` the grant list) only when `delegatedTools` has entries, and refresh without enabling tools.
 - Workflow identity includes the effective configuration and the captured parent
   model/thinking; a change starts a different journal. Cached spawn stages recheck
   model availability, and new stages fail if cwd, trust or configuration changed

@@ -42,11 +42,11 @@ function fixture(run: (f: any) => Promise<void>) {
   });
 }
 
-test('registered direct/workflow parity: defaults, custom profiles, overrides and bounded provenance', async () => fixture(async ({put, global, local, reload, direct, workflow, tools}) => {
+test('registered direct/workflow parity: defaults, custom profiles, overrides and bounded provenance', async () => fixture(async ({put, global, local, reload, direct, workflow, prompt}) => {
   await put(global, {profiles: {custom: {model: 'test/fixture', thinking: 'high'}}});
   await put(local, {profiles: {custom: {thinking: 'low', useWhen: 'Fixture work'}}});
   await reload();
-  assert.match(tools.get('subagent').description, /Profiles:.*custom/);
+  assert.match(await prompt(), /^custom: test\/fixture \/ low — ; Fixture work$/m);
   for (const options of [{}, {profile: 'research'}, {profile: 'custom'}, {profile: 'custom', model: 'test/selected:high'}, {profile: 'custom', model: 'test/selected:high', thinking: 'off'}]) {
     const input = {task: 'fixture', preset: 'reader', ...options};
     const a = await direct(input), b = await workflow(input);
@@ -60,16 +60,16 @@ test('registered direct/workflow parity: defaults, custom profiles, overrides an
   assert.equal(custom.configProvenance.model, global); assert.equal(custom.configProvenance.thinking, await realpath(local));
 }));
 
-test('session snapshot stays stable until reload, then prompt, tool choices and workflow identity update', async () => fixture(async ({put, global, prompt, direct, workflow, reload, tools}) => {
+test('session snapshot stays stable until reload, then prompt, tool choices and workflow identity update', async () => fixture(async ({put, global, prompt, direct, workflow, reload}) => {
   const input = {task: 'snapshot', profile: 'implement'};
   const first = await workflow(input);
   await put(global, {profiles: {implement: {thinking: 'high'}, extra: {model: 'inherit', thinking: 'inherit'}}});
-  assert.match(await prompt(), /implement: openai-codex\/gpt-6-astra \/ medium/);
+  assert.match(await prompt(), /implement \(default\): openai-codex\/gpt-6-astra \/ medium/);
   assert.equal((await workflow(input)).id, first.id, 'same snapshot can replay');
   assert.equal((await direct(input)).thinking, 'medium');
   await reload();
-  assert.match(await prompt(), /implement: openai-codex\/gpt-6-astra \/ high/);
-  assert.match(tools.get('subagent').description, /extra/);
+  assert.match(await prompt(), /implement \(default\): openai-codex\/gpt-6-astra \/ high/);
+  assert.match(await prompt(), /^extra: test\/selected \(inherit\) \/ low \(inherit\) — $/m);
   const next = await workflow(input);
   assert.notEqual(next.id, first.id); assert.equal(next.thinking, 'high');
   assert.notEqual(next.configProvenance.config, first.configProvenance.config);
@@ -92,7 +92,7 @@ test('trust revocation drops local overrides and explicit child cwd uses parent 
   assert.equal((await direct({task: 'untrusted'})).thinking, 'medium');
   const routed = join(cwd, 'checkout'); await mkdir(join(routed, '.pi'), {recursive: true});
   await put(join(routed, '.pi/subagents.local.json'), {profiles: {implement: {model: 'test/fixture', thinking: 'off'}}});
-  assert.match(await prompt(), /implement: openai-codex\/gpt-6-astra \/ medium/);
+  assert.match(await prompt(), /implement \(default\): openai-codex\/gpt-6-astra \/ medium/);
   const task = await direct({task: 'other checkout', cwd: routed}); assert.equal(task.thinking, 'medium'); assert.equal(task.cwd, await realpath(routed));
 }));
 
@@ -118,13 +118,32 @@ test('workflow captures inherited parent selection and aborts new stages after w
   ctx.ui.confirm = originalConfirm;
 }));
 
-test('real Pi runtime refreshes profile tool descriptions without enabling disabled tools', async () => withPi({extensions: [subagents]}, async ({session, runner, agentDir}) => {
+test('real Pi runtime states connector rules only once grants exist, refreshing descriptions without enabling disabled tools', async () => withPi({extensions: [subagents]}, async ({session, runner, agentDir}) => {
   session.setActiveToolsByName(['read']);
+  const description = (name: string) => session.getToolDefinition(name)!.description;
+  const connectorText = /[Cc]onnector tools|delegatedTools|Reader presets|Connector grants|0\.99\.1/;
+  for (const name of ['subagent', 'workflow']) assert.doesNotMatch(description(name), connectorText);
+  assert.match(description('subagent'), /completion is pushed here\. Built-in defaults stay within parent permissions\. Explicit child extensions require approval/);
+  assert.match(description('workflow'), /connector delegation contract as subagent\. Requires interactive source review\.$/);
   await mkdir(agentDir, {recursive: true});
-  await writeFile(join(agentDir, 'subagents.json'), JSON.stringify({profiles: {fresh: {model: 'inherit', thinking: 'medium'}}}));
+  await writeFile(join(agentDir, 'subagents.json'), JSON.stringify({delegatedTools: {fixture_read: 'read', fixture_write: 'write'}}));
   await runner!.emit({type: 'session_start', reason: 'reload'});
-  assert.match(session.getToolDefinition('subagent')!.description, /fresh/);
+  assert.match(description('subagent'), /Same-directory writers serialize\. Connector tools must be requested explicitly in tools, have exact read\/write grants in user-scoped subagents\.json delegatedTools, and be active and callable in the parent\. Reader presets reject write grants\. Selected connectors execute through parent permission checks via child proxies; connector credentials stay in the parent\. Requires Pi 0\.99\.1\+ tools\/executeTool support\. Connector grants: fixture_read \(read\), fixture_write \(write\)\.$/);
+  assert.match(description('workflow'), /contract as subagent\. Connector tools need explicit tools selection, exact read\/write grants in user-scoped subagents\.json delegatedTools, and active\/callable parent permissions\. Reader presets reject write grants\. Requires interactive source review\.$/);
   assert.deepEqual(session.getActiveToolNames(), ['read']);
+  await writeFile(join(agentDir, 'subagents.json'), '{}');
+  await runner!.emit({type: 'session_start', reason: 'reload'});
+  for (const name of ['subagent', 'workflow']) assert.doesNotMatch(description(name), connectorText);
+  assert.deepEqual(session.getActiveToolNames(), ['read']);
+}));
+
+test('the static prompt keeps one polling rule and a short reminder where rules are not rendered', async () => withPi({extensions: [subagents]}, async ({session}) => {
+  const tools = ['subagent', 'subagent_status', 'subagent_cancel', 'workflow'].map(name => session.getToolDefinition(name)!);
+  const rules = tools.flatMap(tool => tool.promptGuidelines ?? []);
+  assert.equal(rules.length, 1);
+  for (const kept of [/do independent work or end your turn/, /completion results are pushed automatically and resume the parent/, /Do not call subagent_status or run sleep\/wait loops to await completion, and do not launch or poll a watcher/, /built-in report-only tracker already reports progress, separately from results/]) assert.match(rules[0], kept);
+  assert.equal(tools.map(tool => tool.description).join('\n').match(/poll|watcher|sleep/gi)?.length, 1);
+  assert.match(session.getToolDefinition('subagent_status')!.description, /Do not poll for completion; use only for a requested progress check, debugging, or retrieving omitted\/truncated results\.$/);
 }));
 
 

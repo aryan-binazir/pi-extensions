@@ -11,6 +11,8 @@ export default function footer(pi: ExtensionAPI): void {
   let previous: string | undefined;
   let ownsFooter = false;
   let prs: PullRequests | undefined;
+  /** Pi sends user_bash before the command runs, so the turn after it looks again. */
+  let userChanged = false;
 
   const refresh = () => {
     if (!context?.hasUI) return;
@@ -52,8 +54,13 @@ export default function footer(pi: ExtensionAPI): void {
   pi.on('model_select', adopt);
   pi.on('agent_start', adopt);
   pi.on('session_shutdown', event => { stop(event); unsubscribe(); });
-  pi.on('agent_end', () => { prs?.refresh(false); });
+  pi.on('agent_end', () => { prs?.refresh(userChanged); userChanged = false; });
   pi.on('tool_result', event => {
     if (isBashToolResult(event) && changesPullRequest(String(event.input.command ?? ''))) prs?.refresh();
+  });
+  pi.on('user_bash', event => {
+    if (!changesPullRequest(event.command)) return;
+    userChanged = true;
+    prs?.refresh();
   });
 }

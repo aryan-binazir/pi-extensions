@@ -509,6 +509,13 @@ test('an explicit --model keeps new sessions off the saved fast default',async()
  assert.deepEqual(await selections({defaultProvider:'openai',defaultModel:'gpt-4.1'},['--model','openai/gpt-5.5~fast']),['gpt-5.5~fast:medium','gpt-5.5~fast:medium']);
 });
 
+test('hand-edited settings of the wrong type are ignored instead of failing session start',async()=>{
+ const bad=(settings:object)=>selections(settings as Parameters<typeof selections>[0]);
+ const plain=await selections({defaultProvider:'openai'});
+ assert.deepEqual(await bad({defaultProvider:'openai',defaultModel:123}),plain);
+ for(const selection of await bad({enabledModels:'openai/gpt-5.5'}))assert.doesNotMatch(selection,/~fast/);
+});
+
 test('a saved fast default leaves existing sessions on their saved model',async(t)=>{
  for(const kind of ['message','custom message'] as const)await t.test(kind,async()=>{
   await cliConfiguredRuntime(fastDefault,async runtime=>{assert.equal(runtime.session.model?.id,'gpt-4.1');},cwd=>{

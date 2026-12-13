@@ -400,5 +400,5 @@ export function loadShell(): Promise<Shell> {
     const parser = new Parser();
     parser.setLanguage(language);
     return new Shell(parser);
-  })();
+  })().catch(error => { loading = undefined; throw error; });
 }

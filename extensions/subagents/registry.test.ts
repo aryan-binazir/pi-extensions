@@ -97,7 +97,7 @@ test('unused stream records avoid JSON decoding and never count as dropped, what
     return parse(text, reviver);
   });
   const updates: string[] = [];
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'changed' && !event.tracker) updates.push(registry.list(0, 1)[0].output); }});
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'output') updates.push(registry.list(0, 1)[0].output); }});
   try {
     const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
     const terminal = {type: 'message_end', message: {role: 'assistant', stopReason: 'stop', usage: {input: 3, output: 2}, content: [{type: 'text', text: 'Complete'}]}};
@@ -124,7 +124,7 @@ test('isolated processes stream text and usage and push completion without polli
   const registry = new SubagentRegistry({admission: supervisorAdmission,
     invocation: () => ({command: process.execPath, args: ['-e', `console.log(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'hello'}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',usage:{input:2,output:3},content:[{type:'text',text:'hello'}]}}))`]}),
     activity: event => {
-      if (event.tasks === 'changed' && !event.tracker) updates.push(registry.list(0, 1)[0].output);
+      if (event.tasks === 'output') updates.push(registry.list(0, 1)[0].output);
       if (event.tasks === 'completed') notifications.push(registry.list(0, 1)[0].status);
     },
   });
@@ -237,7 +237,7 @@ test('finished entries keep 64 KiB of output and an 8 KiB diagnostic tail', asyn
   `;
   const expected = Array.from({length: 4000}, (_, i) => String(i % 10).repeat(40)).join('');
   const updates: string[] = [];
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', script]}), activity: event => { if (event.tasks === 'changed' && !event.tracker) updates.push(registry.list(0, 1)[0].output); }});
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', script]}), activity: event => { if (event.tasks === 'output') updates.push(registry.list(0, 1)[0].output); }});
   try {
     const result = await (await registry.spawn({task: 'stream', cwd: tmpdir()})).done;
     assert.equal(result.status, 'succeeded');
@@ -309,7 +309,7 @@ test('cancellation escalation does not signal the process group again at exit or
       setInterval(()=>{},1000);
     `]}),
     activity: event => {
-      if (event.tasks !== 'changed' || event.tracker) return;
+      if (event.tasks !== 'output') return;
       const output = registry.list(0, 1)[0].output;
       if (output) ready(Number(output));
     },
@@ -458,6 +458,110 @@ test('an oversized unread record split inside its type is not counted and does n
     const result = await handle.done;
     assert.equal(result.status, 'stalled');
     assert.equal(result.droppedRecords, 0);
+    assert.equal(result.usageIncomplete, undefined);
+  } finally { await registry.shutdown(); }
+});
+
+const recorded = (await readFile(new URL('../../tests/fixtures/pi-child-stream.jsonl', import.meta.url), 'utf8')).split('\n').filter(Boolean);
+const recordedLine = (match: (event: any) => boolean) => recorded.find(line => match(JSON.parse(line)))!;
+const fakeChild = () => Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
+const close = (child: ChildProcess) => { child.emit('exit', 0, null); child.emit('close', 0, null); };
+
+for (const chunk of [1 << 20, 7]) test(`a recorded Pi child stream in ${chunk}-character chunks reports its text, usage and outcome while decoding only records the registry reads`, async t => {
+  const role = (line: string) => { const event = JSON.parse(line); return `${event.type}:${event.message?.role ?? event.assistantMessageEvent?.type ?? event.isError ?? ''}`; };
+  const kinds = new Map(recorded.map(line => [line, role(line)]));
+  const unread = new Set(['message_end:toolResult', 'message_end:user', 'tool_execution_end:false']);
+  for (const kind of unread) assert.ok([...kinds.values()].includes(kind), `the recording has ${kind}`);
+  const decoded: string[] = [];
+  const parse = JSON.parse;
+  t.mock.method(JSON, 'parse', (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+    const kind = kinds.get(text);
+    if (kind) decoded.push(kind);
+    return parse(text, reviver);
+  });
+  const child = fakeChild();
+  const updates = new Set<string>();
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'output') updates.add(registry.list(0, 1)[0].output); }});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    const stream = recorded.join('\n') + '\n';
+    for (let offset = 0; offset < stream.length; offset += chunk) child.stdout!.emit('data', stream.slice(offset, offset + chunk));
+    close(child);
+    const result = await handle.done;
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.error, undefined);
+    assert.equal(result.output, 'One file was read; the other is missing. ');
+    assert.deepEqual(result.usage, {input: 4200, output: 69, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 4269, cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}});
+    assert.equal(result.droppedRecords, 0);
+    assert.equal(result.usageIncomplete, undefined);
+    assert.ok(updates.size > 0);
+    for (const output of updates) assert.doesNotMatch(output, /Thinking about/);
+    assert.deepEqual(decoded.filter(kind => unread.has(kind)), []);
+    for (const kind of ['message_end:assistant', 'message_update:text_delta', 'tool_execution_end:true', 'tool_execution_start:'])
+      assert.equal(decoded.filter(read => read === kind).length, [...kinds.values()].filter(read => read === kind).length, kind);
+  } finally { await registry.shutdown(); }
+});
+
+test('recorded tool results still drive stall detection: a passed call resets the count and four identical failures stop the child', async () => {
+  const failedStart = recordedLine(event => event.type === 'tool_execution_start' && event.toolCallId === 'call_1');
+  const failedEnd = recordedLine(event => event.type === 'tool_execution_end' && event.toolCallId === 'call_1');
+  const passedStart = recordedLine(event => event.type === 'tool_execution_start' && event.toolCallId === 'call_0');
+  const passedEnd = recordedLine(event => event.type === 'tool_execution_end' && event.toolCallId === 'call_0');
+  const outcome = async (lines: string[]) => {
+    const child = fakeChild();
+    const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+    try {
+      const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+      child.stdout!.emit('data', lines.join('\n') + '\n');
+      close(child);
+      return await handle.done;
+    } finally { await registry.shutdown(); }
+  };
+  const failed = [failedStart, failedEnd];
+  const stalled = await outcome([...failed, ...failed, ...failed, ...failed]);
+  assert.equal(stalled.status, 'stalled');
+  assert.match(stalled.error ?? '', /4 identical consecutive failed tool calls: read/);
+  assert.notEqual((await outcome([...failed, ...failed, ...failed, passedStart, passedEnd, ...failed])).status, 'stalled');
+  const lookalike = JSON.parse(failedEnd);
+  lookalike.result.content[0].text += ',"isError":false,"durationMs":4}';
+  const disguised = [failedStart, JSON.stringify(lookalike)];
+  assert.equal((await outcome([...disguised, ...disguised, ...disguised, ...disguised])).status, 'stalled');
+});
+
+test('text that only looks like an unread record inside a string value is still read', async () => {
+  const delta = JSON.parse(recordedLine(event => event.assistantMessageEvent?.type === 'text_delta'));
+  delta.assistantMessageEvent.delta = '"assistantMessageEvent":{"type":"thinking_delta"} ';
+  const final = JSON.parse(recorded.filter(line => line.startsWith('{"type":"message_end","message":{"role":"assistant"')).at(-1)!);
+  final.message.content[0].text = '{"type":"message_end","message":{"role":"toolResult","isError":false,"durationMs":4}';
+  const child = fakeChild();
+  const updates: string[] = [];
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'output') updates.push(registry.list(0, 1)[0].output); }});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    child.stdout!.emit('data', JSON.stringify(delta) + '\n');
+    assert.deepEqual(updates, [delta.assistantMessageEvent.delta]);
+    child.stdout!.emit('data', JSON.stringify(final) + '\n');
+    close(child);
+    const result = await handle.done;
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.output, final.message.content[0].text);
+    assert.equal(result.usage.totalTokens, 1209);
+  } finally { await registry.shutdown(); }
+});
+
+test('an oversized recorded tool result message is still counted as dropped', async () => {
+  const message = JSON.parse(recordedLine(event => event.type === 'message_end' && event.message.role === 'toolResult'));
+  message.message.content[0].text = 'x'.repeat(300000);
+  const child = fakeChild();
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    const line = JSON.stringify(message) + '\n';
+    for (let offset = 0; offset < line.length; offset += 65536) child.stdout!.emit('data', line.slice(offset, offset + 65536));
+    child.stdout!.emit('data', recorded.at(-3) + '\n');
+    close(child);
+    const result = await handle.done;
+    assert.equal(result.droppedRecords, 1);
     assert.equal(result.usageIncomplete, undefined);
   } finally { await registry.shutdown(); }
 });

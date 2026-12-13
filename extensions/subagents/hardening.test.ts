@@ -66,7 +66,7 @@ test('queued work cannot launch with tools revoked by its owner while it waited'
 test('a burst of streamed events does not repaint observers for every record', async () => {
   let updates = 0;
   const script = `for(let i=0;i<1000;i++)console.log(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'x'}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'done'}]}}));`;
-  const registry = new SubagentRegistry({admission: supervisorAdmission, activity: event => { if (event.tasks === 'changed' && !event.tracker) updates++; }, invocation: () => ({command: process.execPath, args: ['-e', script]})});
+  const registry = new SubagentRegistry({admission: supervisorAdmission, activity: event => { if (event.tasks === 'output') updates++; }, invocation: () => ({command: process.execPath, args: ['-e', script]})});
   try {
     const result = await (await registry.spawn({task: 'burst', cwd: tmpdir()})).done;
     assert.equal(result.output, 'done');

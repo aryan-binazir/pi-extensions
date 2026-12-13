@@ -89,16 +89,16 @@ test('real Pi todo widget follows the shared panel and alt+t toggles both states
   });
 });
 
-test('todo renders controls safely without changing saved progress', async () => {
+test('todo renders format characters safely without changing saved progress', async () => {
   const app = runtime([], true);
-  const content = 'Task\u202e\x85next';
+  const content = 'Task\u202e next\u200b';
   await app.call([{ content, status: 'pending' }]);
   const saved = app.branch();
   for (const expanded of [false, true]) {
     if (expanded) await app.toggle();
     const painted = app.render(80).join('\n');
     assert.match(painted, /Task next/);
-    assert.doesNotMatch(painted, /[\u202e\x85]/);
+    assert.doesNotMatch(painted, /[\u202e\u200b]/);
     assert.ok(painted.includes('\x1b[34m'), 'theme ANSI survives');
   }
   assert.deepEqual(app.branch(), saved);
@@ -199,6 +199,21 @@ test('invalid snapshots and malformed replacement cannot restore stale or corrup
   await rejected.hook('session_start');
   assert.equal(rejected.widget(), undefined);
   assert.equal(rejected.warnings().at(-1), 'Skipped 1 invalid or unsupported todo snapshot: Todo content must be nonempty plain text, at most 500 characters');
+});
+
+test('todo content needs a visible character and no C1 controls, but keeps ordinary Unicode', async () => {
+  const app = runtime(); await app.call([{ content: 'Valid', status: 'pending' }]);
+  for (const content of ['\u200b', '\u200b \u2060\ufeff', '\u202e\u202c', '\x9b31mred\x9b0m', '\x9d0;title\x9c osc', 'next\x85line'])
+    await assert.rejects(app.call([{ content, status: 'pending' }]), /nonempty plain text/, JSON.stringify(content));
+  assert.match(app.widget()!.join('\n'), /Valid/);
+  assert.equal(app.appended().length, 1);
+  const kept = ['two  spaces', 'zero\u200bwidth', '\u202ertl\u202c override', '👨‍👩‍👧‍👦 family 🇺🇸', '漢字 かな', 'résumé naïve', 'ﷺ', '👍'];
+  const result = await app.call(kept.map(content => ({ content, status: 'pending' })));
+  assert.deepEqual((result.details as Snapshot).todos.map(item => item.content), ['two spaces', ...kept.slice(1)]);
+  const resumed = runtime([{ type: 'custom', customType: 'interactive-tools:todo', data: { version: 1, staleTurns: 0, todos: [{ content: '\u200b', status: 'pending' }] } }]);
+  await resumed.hook('session_start');
+  assert.equal(resumed.widget(), undefined);
+  assert.equal(resumed.warnings().at(-1), 'Skipped 1 invalid or unsupported todo snapshot: Todo content must be nonempty plain text, at most 500 characters');
 });
 
 test('session shutdown clears the todo widget', async () => {

@@ -15,7 +15,7 @@ function normalize(value: unknown): Todo[] {
     const { content, status } = item as Todo;
     if (typeof content !== 'string' || !['pending', 'in_progress', 'completed'].includes(status)) throw new Error('Each todo needs text content and a valid status');
     const text = content.replace(/\s+/g, ' ').trim();
-    if (!text || text.length > 500 || /[\x00-\x1f\x7f]/.test(text)) throw new Error('Todo content must be nonempty plain text, at most 500 characters');
+    if (!text.replace(/\p{Cf}/gu, '').trim() || text.length > 500 || /[\x00-\x1f\x7f-\x9f]/.test(text)) throw new Error('Todo content must be nonempty plain text, at most 500 characters');
     if (seen.has(text)) throw new Error('Todo content must be unique');
     seen.add(text);
     return { content: text, status };

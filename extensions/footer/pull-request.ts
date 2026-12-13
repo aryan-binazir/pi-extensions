@@ -130,6 +130,11 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
         for (const [cachedKey, entry] of cache.entries) {
           if (!entry.listeners.size && !entry.pending && !entry.pr && stale(entry)) cache.entries.delete(cachedKey);
         }
+        if (cache.entries.size > 64) {
+          const unused = [...cache.entries].filter(([, entry]) => !entry.listeners.size && !entry.pending)
+            .sort(([, a], [, b]) => (a.completed ?? 0) - (b.completed ?? 0));
+          for (const [cachedKey] of unused.slice(0, unused.length - 64)) cache.entries.delete(cachedKey);
+        }
       }
       cache.lastKey = next;
       return target?.entry.pr;

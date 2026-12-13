@@ -22,12 +22,14 @@ export default function fastMode(pi:ExtensionAPI):void {
  // Pi picks a new session's model before session_start registers aliases; redo its saved-default and scope choice.
  const restoreDefault=async(ctx:ExtensionContext)=>{
   const args=parseArgs(process.argv.slice(2));const settings=pi.getSettings();
-  const patterns=args.models??settings.enabledModels;
+  // Pi does not validate settings.json, so hand-edited values of the wrong type are ignored here.
+  const enabled=args.models??settings.enabledModels,patterns=Array.isArray(enabled)?enabled:undefined;
+  const defaultModel=typeof settings.defaultModel==='string'?settings.defaultModel:undefined;
   // Pi resolves --model first; --provider alone selects nothing.
-  if(args.model!==undefined||(!patterns?.length&&!settings.defaultModel?.endsWith(FAST_SUFFIX)))return;
+  if(args.model!==undefined||(!patterns?.length&&!defaultModel?.endsWith(FAST_SUFFIX)))return;
   const available={getAvailable:async()=>ctx.modelRegistry.getAvailable()} as unknown as ModelRuntime;
   const scoped=patterns?.length?(await resolveModelScopeWithDiagnostics(patterns,available)).scopedModels:[];
-  const saved=settings.defaultProvider&&settings.defaultModel?ctx.modelRegistry.find(settings.defaultProvider,settings.defaultModel):undefined;
+  const saved=settings.defaultProvider&&defaultModel?ctx.modelRegistry.find(settings.defaultProvider,defaultModel):undefined;
   const choice:ScopedModel|undefined=scoped.find(entry=>same(entry.model,saved))??scoped[0]??(saved&&{model:saved});
   if(!choice?.model.id.endsWith(FAST_SUFFIX)||same(choice.model,ctx.model))return;
   // 'medium' is Pi's DEFAULT_THINKING_LEVEL.

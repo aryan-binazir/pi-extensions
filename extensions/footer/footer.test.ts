@@ -427,6 +427,25 @@ describe('PR lookup lifecycle', () => {
     assert.equal(gh.calls.length, 1, 'reload reuses the process registry');
     prs.dispose();
   });
+  test('unused branches with a PR are capped, oldest answer first; held and pending ones stay', async () => {
+    const exec: ExtensionAPI['exec'] = (_command, args) => args.at(-1) === 'slow' ? new Promise(() => {})
+      : Promise.resolve({ stdout: prJson({ headRefName: args.at(-1) }), stderr: '', code: 0, killed: false });
+    const cwd = '/workspace/cap', visitor = pullRequests(exec, () => {}), holder = pullRequests(exec, () => {}), waiter = pullRequests(exec, () => {});
+    holder.get(cwd, 'held'); await advance();
+    waiter.get(cwd, 'slow'); await advance();
+    waiter.get(cwd, 'elsewhere');
+    for (let i = 0; i < 200; i++) { visitor.get(cwd, `visited-${i}`); await advance(); }
+    const probe = pullRequests(exec, () => {});
+    const kept = Array.from({ length: 200 }, (_, i) => i).filter(i => probe.get(cwd, `visited-${i}`));
+    assert.ok(kept.length <= 65, `${kept.length} visited branches kept`);
+    assert.deepEqual(kept.slice(-3), [197, 198, 199], 'the newest answers and the current branch stay');
+    assert.equal(probe.get(cwd, 'held')?.number, 42, 'a branch another footer shows stays');
+    const calls: string[] = [];
+    const late = pullRequests(async (_command, args) => { calls.push(args.at(-1)!); return { stdout: '', stderr: '', code: 1, killed: false }; }, () => {});
+    late.get(cwd, 'slow'); await advance();
+    assert.deepEqual(calls, [], 'a branch with a running lookup stays');
+    for (const requests of [visitor, holder, waiter, probe, late]) requests.dispose();
+  });
   test('fresh no-PR answers throttle revisits, and stale ones refresh once', async () => {
     const gh = fakeGh(), f = fixture(gh.exec);
     f.footer.render(140); await advance();

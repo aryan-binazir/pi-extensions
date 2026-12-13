@@ -282,10 +282,11 @@ plain text. Inside tmux, also set `set -as terminal-features ',*:hyperlinks'`.
 
 The extension runs
 `gh pr view --json number,url,state,isDraft,headRefName -- <branch>` in the
-session directory whenever the footer's branch or directory changes, after each
-agent turn, and after agent Bash calls that use `git` or `gh`; it does not poll.
-Commands Ar runs with `!` or `!!` update the link after the next turn or branch
-change. Without a PR, `gh`, sign-in or network, the footer shows no link and no
+session directory whenever the footer's branch or directory changes, after
+agent Bash calls that use `git` or `gh`, and after an agent turn once the last
+answer is a minute old; it does not poll. A `git` or `gh` command Ar runs with
+`!` or `!!` updates the link as it starts and again after the next turn.
+Without a PR, `gh`, sign-in or network, the footer shows no link and no
 error. gh searches the repository it resolves as the base (it prefers an
 `upstream` remote) for a PR whose head branch has the local branch's name; PRs
 in other repositories, and local branches tracking a differently named remote

@@ -177,6 +177,45 @@ test('the TUI footer schedules PR lookups, coalesces mutations and throttles tur
   latest.dispose?.(); await reloaded.emit('session_shutdown', ctx);
 });
 
+test('a PR Ar creates with ! or !! appears without waiting for the turn throttle', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  let created = false, asked = 0;
+  const exec: ExtensionAPI['exec'] = async () => {
+    asked++;
+    return created
+      ? { stdout: JSON.stringify({ number: 77, url: 'https://github.com/owner/repo/pull/77', state: 'OPEN', isDraft: true, headRefName: 'bang' }), stderr: '', code: 0, killed: false }
+      : { stdout: '', stderr: 'no pull requests found for branch "bang"', code: 1, killed: false };
+  };
+  const h = harness(exec);
+  let factory: Parameters<ExtensionContext['ui']['setFooter']>[0];
+  const ctx = { ...h.ctx, mode: 'tui' as const, model: undefined, getContextUsage: () => undefined, modelRegistry: { isUsingOAuth: () => false },
+    sessionManager: { getCwd: () => '/workspace/bang-test', getSessionName: () => undefined, getSessionId: () => 'session', getLeafId: () => null, getEntries: () => [] },
+    ui: { ...h.ctx.ui, setFooter: (next: typeof factory) => { factory = next; } } } as unknown as ExtensionContext;
+  await h.emit('session_start', ctx);
+  const data = { getGitBranch: () => 'bang', getAvailableProviderCount: () => 1, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {} };
+  const footer = factory!({ requestRender: () => {} } as never, { fg: (_color: string, text: string) => text } as never, data);
+  footer.render(120);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1);
+  const bang = (command: string, excludeFromContext = false) => h.emit('user_bash', ctx, { type: 'user_bash', command, excludeFromContext, cwd: '/workspace/bang-test' });
+  assert.equal(await bang('git status'), undefined, 'Pi still runs the command itself');
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1, 'read-only commands ask nothing');
+  assert.equal(await bang('gh pr create --draft', true), undefined);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 2, 'Pi reports the command before running it, so this lookup can come too early');
+  created = true;
+  await h.emit('agent_end', ctx);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 3, 'the next turn looks again despite the fresh answer');
+  assert.match(stripVTControlCharacters(footer.render(120)[0]), /\(bang\) #77 draft\s+Auto: unavailable$/);
+  await h.emit('agent_end', ctx);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 3, 'later turns are throttled again');
+  footer.dispose?.();
+  await h.emit('session_shutdown', ctx);
+});
+
 test('mutation command words handle quoting, assignments, global flags and command chains', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
   const { changesPullRequest } = await import('./pull-request.ts');

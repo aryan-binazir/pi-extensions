@@ -50,19 +50,23 @@ type PaintedBlock = Omit<Block, "lines"> & {
 
 export default function btw(pi: ExtensionAPI) {
   const open = new Set<() => void>();
-  let lastTurnSystemPrompt: string | undefined;
-  pi.on("session_start", () => {
-    lastTurnSystemPrompt = undefined;
-  });
-  pi.on("turn_start", (_event, ctx) => {
-    // Any provider's turn can precede a switch to the bridge, so the gate is the
-    // bridge being selectable at all, not the model of this turn.
-    lastTurnSystemPrompt = ctx.modelRegistry.getProvider("claude-bridge")
+  // Unset from agent_start to agent_end, while ctx.getSystemPrompt() is the run's own prompt.
+  let lastRunSystemPrompt: string | undefined;
+  const forgetRunPrompt = () => {
+    lastRunSystemPrompt = undefined;
+  };
+  pi.on("session_start", forgetRunPrompt);
+  pi.on("agent_start", forgetRunPrompt);
+  pi.on("agent_end", (_event, ctx) => {
+    // Pi drops the run's prompt right after this event. Any provider's run can
+    // precede a switch to the bridge, so the gate is the bridge being selectable
+    // at all, not the model of this run.
+    lastRunSystemPrompt = ctx.modelRegistry.getProvider("claude-bridge")
       ? ctx.getSystemPrompt()
       : undefined;
   });
   pi.on("session_shutdown", () => {
-    lastTurnSystemPrompt = undefined;
+    forgetRunPrompt();
     for (const close of open) close();
   });
   const handler = async (args: string, ctx: ExtensionCommandContext) => {
@@ -126,7 +130,7 @@ export default function btw(pi: ExtensionAPI) {
     // Claude bridge projects only a prompt it captured during a main-agent turn,
     // and the idle prompt lacks the sections extensions add for each run.
     const parentSystemPrompt = usesClaudeBridge
-      ? (lastTurnSystemPrompt ?? ctx.getSystemPrompt())
+      ? (lastRunSystemPrompt ?? ctx.getSystemPrompt())
       : ctx.getSystemPrompt();
     let systemPrompt =
       (usesClaudeBridge ? parentSystemPrompt : parentSystemPrompt.slice(0, MAX_SNAPSHOT)) +

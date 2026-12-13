@@ -435,7 +435,7 @@ const mixedBranch = () => [
   toolResult('q2', 'questionnaire', ' \n', answered),
 ];
 
-test('a mixed branch yields the same transcript entries and verified answers as reading every entry\'s text up front', () => {
+test('a mixed branch keeps its transcript entries, blank-entry omissions and verified answers', () => {
   const { transcript, trustedUserAnswers } = collectReviewEvidence(mixedBranch() as never);
   assert.deepEqual(transcript.map(({ kind, label, text }) => [kind, label ?? '', text]), [
     ['user', '', 'Fix the build.'],
@@ -477,6 +477,27 @@ test('the review request for a large mixed branch is byte-identical to the one b
   assert.equal(transcript.length, 375);
   assert.equal(Buffer.byteLength(request), 43_576);
   assert.equal(createHash('sha256').update(request).digest('hex'), '5236a0f2251ae98925d20ae51a967bb599adcde41cb4cfb6e47983323ffe81d0');
+});
+
+test('multi-block text is joined only for entries a review can retain', () => {
+  let joins = 0;
+  const counted = (...texts: string[]) => Object.assign(blocks(...texts), {
+    flatMap(...args: Parameters<unknown[]['flatMap']>) { joins++; return Array.prototype.flatMap.apply(this, args); },
+  });
+  const result = (turn: number) => message({ role: 'toolResult', toolCallId: `r${turn}`, toolName: 'bash', content: counted(`out ${turn}`, 'x'.repeat(3_000)), isError: false });
+  const branch = [user('go'), ...Array.from({ length: 200 }, (_, turn) => result(turn)), shell('ls', 'y'.repeat(3_000))];
+  const { transcript } = collectReviewEvidence(branch as never);
+  assert.equal(joins, 0);
+  const { items } = prepareTranscript(transcript);
+  assert.equal(transcript.length, 202);
+  assert.ok(items.length < 60 && joins > 0 && joins <= items.length, `${joins} joins for ${items.length} retained records`);
+  assert.equal(transcript[1].minBytes, 'out 0'.length + 1 + 3_000);
+  assert.equal(transcript[201].minBytes, '$ ls\n'.length + 3_000);
+});
+
+test('a delegated task brief in blocks is joined, and a blank one is omitted', () => {
+  const { transcript } = collectReviewEvidence([user(blocks('Deploy', 'to staging')), user(blocks(' ', '\n')), user('  ')] as never, { delegated: true });
+  assert.deepEqual(transcript.map(({ kind, label, text }) => [kind, label, text]), [['assistant', 'delegated task from the parent agent', 'Deploy\nto staging']]);
 });
 
 test('clearing the session window drops what the previous review sent', () => {

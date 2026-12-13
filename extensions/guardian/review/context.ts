@@ -161,7 +161,7 @@ export function collectReviewEvidence(entries: readonly SessionEntry[], options:
     });
   };
   const push = (kind: TranscriptEntryKind, text: string, label?: string) => {
-    if (!NON_WHITESPACE.test(text)) return false;
+    if (!text.trim()) return false;
     if (kind === 'user' || kind === 'developer') transcript.push({ kind, text, ...(label ? { label } : {}) });
     else pushCapped(kind, label, text.length, () => text);
     return true;

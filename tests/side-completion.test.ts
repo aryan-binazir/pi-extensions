@@ -60,6 +60,14 @@ test('bounds authoritative final text across blocks without aborting completed t
   assert.equal(f.calls[0][2].signal.aborted, false);
 });
 
+test('reports a completion cut off by the token cap as a limit and keeps its text', async () => {
+  const f = fixture([{type: 'done', reason: 'length', message: {content: [{type: 'text', text: 'Cut off'}]}}]);
+  assert.deepEqual(await sideCompletion(f.request), {ok: false, kind: 'limit', text: 'Cut off'});
+  const streamed = fixture([{type: 'text_delta', delta: 'Cut'}, {type: 'done', reason: 'length', message: {content: []}}]);
+  streamed.request.textSource = 'deltas';
+  assert.deepEqual(await sideCompletion(streamed.request), {ok: false, kind: 'limit', text: 'Cut'});
+});
+
 test('returns typed provider errors with the partial draft, never finalized failure text', async () => {
   const f = fixture([{type: 'text_delta', delta: 'draft'}, {type: 'error', error: {errorMessage: 'synthetic failure', content: [{type: 'text', text: 'invalid'}]}}]);
   const result = await sideCompletion(f.request);

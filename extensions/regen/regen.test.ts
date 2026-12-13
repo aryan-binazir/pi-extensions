@@ -274,6 +274,19 @@ test('failure preserves names and reports concise category without provider secr
   const noText = harness(); await noText.manual(); assert.equal(noText.calls.length, 0);
 });
 
+test('a title cut off by the token cap is reported and never saved', async () => {
+  const h = harness({ name: 'Keep me', branch: [entry(user())], config: async () => DEFAULT_CONFIG, complete: sideCompletion });
+  Object.assign(h.ctx.modelRegistry, {
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'synthetic-key' }),
+    getProvider: () => ({ streamSimple: () => (async function* () {
+      yield { type: 'done', reason: 'length', message: { content: [{ type: 'text', text: 'Cut Off Tit' }] } };
+    })() }),
+  });
+  await h.manual();
+  assert.deepEqual(h.names, []); assert.equal(h.name(), 'Keep me');
+  assert.deepEqual(h.notifications, ['Regen: naming failed (limit)']);
+});
+
 test('automatic failure never retries, but manual request can retry', async () => {
   const h = harness({ complete: async () => ({ ok: false, kind: 'empty', text: '' }) });
   h.emit('message_end', { message: user() }); await tick();

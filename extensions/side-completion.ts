@@ -81,7 +81,7 @@ export async function sideCompletion(request: SideCompletionRequest): Promise<Si
           }
         }
         if (event.reason === 'toolUse') return {ok: false, kind: 'tool-use', text};
-        if (text.length >= limits.characters) return {ok: false, kind: 'limit', text};
+        if (event.reason === 'length' || text.length >= limits.characters) return {ok: false, kind: 'limit', text};
         if (!text.trim()) return {ok: false, kind: 'empty', text};
         return {ok: true, text};
       }

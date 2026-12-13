@@ -138,7 +138,7 @@ test("BTW clears a draft when the successful final answer has no text", async ()
 for (const size of [31999, 32000, 40000]) {
   test(`BTW bounds authoritative final text across blocks at ${size} characters`, async () => {
     const h = host([
-      { type: "done", reason: "length", message: { content: [
+      { type: "done", reason: "stop", message: { content: [
         { type: "text", text: "x".repeat(16000) },
         { type: "text", text: "y".repeat(size - 16000) },
       ] } },
@@ -666,6 +666,17 @@ test("provider failure stays in overlay; session shutdown aborts and closes", as
   h.hooks.session_shutdown();
   await result;
   assert.equal(h.requests[0].options.signal.aborted, true);
+});
+test("an answer cut off by the token cap is kept and marked as limited", async () => {
+  const h = host([
+    { type: "done", reason: "length", message: { content: [{ type: "text", text: "This answer was cut off mid-sent" }] } },
+  ]);
+  const result = h.commands.btw.handler("Question", h.ctx);
+  await tick();
+  assert.match(h.render(), /This answer was cut off mid-sent/);
+  assert.match(h.render(), /Answer limit reached/);
+  h.key("\u001b");
+  await result;
 });
 test("oversized provider output is bounded and aborts stream", async () => {
   const h = host([

@@ -34,7 +34,7 @@ test('invalid browser URLs spawn nothing and preserve host selection', { skip: p
   }
 });
 
-const namespaceProbe = process.platform === 'linux' ? spawnSync('bwrap', ['--new-session', '--die-with-parent', '--unshare-pid', '--dev-bind', '/', '/', '--proc', '/proc', '--', '/bin/true'], { encoding: 'utf8', timeout: 3000 }) : undefined;
+const namespaceProbe = process.platform === 'linux' ? spawnSync('bwrap', ['--die-with-parent', '--unshare-pid', '--dev-bind', '/', '/', '--proc', '/proc', '--', '/bin/true'], { encoding: 'utf8', timeout: 3000 }) : undefined;
 const namespaceSkip = namespaceProbe?.status === 0 ? false : `real bwrap PID namespace unavailable: ${namespaceProbe?.error?.message ?? namespaceProbe?.stderr ?? process.platform}`;
 const eventually = async <T>(read: () => Promise<T>, accept: (value: T) => boolean = Boolean): Promise<T> => {
   const deadline = Date.now() + 3000;
@@ -289,6 +289,93 @@ test('cancelling the first open after children start is sticky and cleans the na
     await assert.rejects(lstat(runtime), { code: 'ENOENT' });
     await assert.rejects(pi.call('computer_open', { url: 'https://example.com' }, AbortSignal.abort()), /abort/i);
     await assertStopped(pi);
+  } finally { await pi.close(); }
+});
+
+const gone = (pid: number) => eventually(async () => { try { process.kill(pid, 0); return (await readFile(`/proc/${pid}/stat`, 'utf8')).includes(') Z '); } catch { return true; } });
+const leakyBwrap = async (launch: string) => {
+  const dir = await mkdtemp('/tmp/pi-leak-'), saved = { PATH: process.env.PATH, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
+  for (const name of ['sway', 'swaymsg', 'chromium', 'wl-copy', 'wl-paste', 'grim', 'wtype']) await writeFile(join(dir, name), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+  await writeFile(join(dir, 'bwrap'), `#!/bin/sh\n${launch} sleep 600 &\necho $! > '${dir}/pid.tmp'\nmv '${dir}/pid.tmp' '${dir}/pid'\nwait\n`, { mode: 0o755 });
+  Object.assign(process.env, { PATH: `${dir}:${saved.PATH}`, XDG_RUNTIME_DIR: dir });
+  const pi = register();
+  return { ...pi, dir, survivor: () => eventually(async () => Number(await readFile(join(dir, 'pid'), 'utf8'))), async close() {
+    try { process.kill(Number(await readFile(join(dir, 'pid'), 'utf8')), 'SIGKILL'); } catch {}
+    try { await pi.handlers.get('session_shutdown')!(); }
+    finally {
+      for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      await rm(dir, { recursive: true, force: true });
+    }
+  } };
+};
+
+test('cancelling open kills the whole bwrap process group, not only the outer process', { skip: process.platform !== 'linux', timeout: 10000 }, async () => {
+  const pi = await leakyBwrap('');
+  try {
+    const abort = new AbortController();
+    const opening = assert.rejects(pi.call('computer_open', { url: 'https://example.com' }, abort.signal), /abort/i);
+    const survivor = await pi.survivor(), before = Date.now();
+    abort.abort(); await opening;
+    assert.ok(Date.now() - before < 2000, 'cancellation settles promptly');
+    await gone(survivor);
+    assert.deepEqual((await readdir(pi.dir)).filter(name => name.startsWith('pi-cu-')), []);
+    await assertStopped(pi);
+  } finally { await pi.close(); }
+});
+
+test('a process that escapes the kill and holds the pipes cannot wedge later calls or shutdown', { skip: process.platform !== 'linux', timeout: 15000 }, async () => {
+  const pi = await leakyBwrap('setsid');
+  try {
+    const abort = new AbortController();
+    const opening = assert.rejects(pi.call('computer_open', { url: 'https://example.com' }, abort.signal), /did not stop; private directory retained/);
+    const survivor = await pi.survivor(), before = Date.now();
+    abort.abort(); await opening;
+    assert.ok(Date.now() - before < 5000, 'teardown wait is bounded');
+    await assertStopped(pi);
+    await pi.handlers.get('session_shutdown')!();
+    process.kill(survivor, 'SIGKILL');
+    await eventually(async () => !(await readdir(pi.dir)).some(name => name.startsWith('pi-cu-')));
+  } finally { await pi.close(); }
+});
+
+test('cancelling open at any point of real bwrap startup settles and leaves no process or directory', { skip: namespaceSkip, timeout: 30000 }, async () => {
+  const pi = await fixture();
+  const owned = async () => {
+    const pids: number[] = [];
+    for (const entry of await readdir('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try { if ((await readFile(`/proc/${entry}/cmdline`, 'utf8')).includes(join(pi.dir, 'pi-cu-'))) pids.push(Number(entry)); } catch {}
+    }
+    return pids;
+  };
+  try {
+    for (let trial = 0; trial < 20; trial++) {
+      const abort = new AbortController();
+      const opening = pi.call('computer_open', { url: 'https://example.com' }, abort.signal).then(() => 'opened', (error: Error) => error.name);
+      await delay(4 + (trial % 10) * 4); abort.abort();
+      assert.notEqual(await Promise.race([opening, delay(3000, 'hung', { ref: false })]), 'hung', `trial ${trial}`);
+    }
+    await pi.call('computer_close');
+    assert.deepEqual((await readdir(pi.dir)).filter(name => name.startsWith('pi-cu-')), []);
+    await eventually(owned, pids => pids.length === 0);
+  } finally {
+    for (const pid of await owned()) try { process.kill(pid, 'SIGKILL'); } catch {}
+    await pi.close();
+  }
+});
+
+for (const [ending, expected] of [['crash', 'exit code 31: fixture desktop crashed'], ['quit', 'exit code 0']]) test(`a ${ending} after startup reports the exit status, not startup or normal-exit stderr`, { skip: namespaceSkip, timeout: 10000 }, async () => {
+  const pi = await fixture();
+  try {
+    await mkdir(join(pi.dir, 'real')); await symlink(resolve('tests/fixtures/isolated-desktop.mjs'), join(pi.dir, 'real', 'sway'));
+    await rm(join(pi.dir, 'sway')); await rm(join(pi.dir, 'chromium'));
+    await writeFile(join(pi.dir, 'sway'), `#!/bin/sh\necho 'startup noise' >&2\nexec '${pi.dir}/real/sway' "$@"\n`, { mode: 0o755 });
+    await writeFile(join(pi.dir, 'chromium'), '#!/bin/sh\nwhile [ ! -e "$XDG_RUNTIME_DIR/quit" ]; do sleep 0.05; done\necho \'exit noise\' >&2\n', { mode: 0o755 });
+    await pi.call('computer_open', { url: 'https://example.com' });
+    const runtime = await privateDirectory(pi.dir);
+    await writeFile(join(runtime, ending), 'exit');
+    await eventually(async () => { try { await lstat(runtime); return false; } catch { return true; } });
+    await assert.rejects(pi.call('computer_screenshot'), { message: `Isolated desktop stopped; call computer_open: ${expected}` });
   } finally { await pi.close(); }
 });
 

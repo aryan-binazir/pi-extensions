@@ -47,12 +47,12 @@ export async function startIsolatedDesktop(url: string, signal: AbortSignal, hos
     };
     for (const key of ['LANG', 'LC_ALL', 'LC_CTYPE', 'TZ']) if (host[key]) env[key] = host[key];
     deadline.throwIfAborted();
-    const args = ['--new-session', '--die-with-parent', '--unshare-pid', '--dev-bind', '/', '/', '--proc', '/proc'];
+    const args = ['--die-with-parent', '--unshare-pid', '--dev-bind', '/', '/', '--proc', '/proc'];
     const userRuntime = `/run/user/${process.getuid?.()}`;
     try { if ((await lstat(userRuntime)).isDirectory()) args.push('--tmpfs', userRuntime, '--bind', directory, directory); } catch {}
     args.push('--info-fd', '3', '--', 'sway', '--unsupported-gpu', '--config', join(directory, 'sway.conf'));
-    const child = spawn('bwrap', args, { env, cwd: '/', stdio: ['ignore', 'ignore', 'pipe', 'pipe'] });
-    let stopped = false, stderr = '', metadata = '', namespace: { pid: number; id: number } | undefined;
+    const child = spawn('bwrap', args, { env, cwd: '/', stdio: ['ignore', 'ignore', 'pipe', 'pipe'], detached: true });
+    let stopped = false, closed = false, status = '', stderr = '', metadata = '', namespace: { pid: number; id: number } | undefined;
     let failure: Error | undefined;
     child.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.subarray(0, Math.max(0, 4096 - Buffer.byteLength(stderr))).toString(); });
     child.stdio[3]!.on('data', (chunk: Buffer) => {
@@ -64,13 +64,14 @@ export async function startIsolatedDesktop(url: string, signal: AbortSignal, hos
     });
     child.once('error', error => { failure = error; });
     const exited = new Promise<void>(resolve => {
-      child.once('exit', () => { stopped = true; resolve(); });
+      child.once('exit', (code, signal) => { status = signal ? `killed by ${signal}` : `exit code ${code}`; stopped = true; resolve(); });
       child.once('error', () => { stopped = true; resolve(); });
     });
-    const reaped = new Promise<void>(resolve => child.once('close', () => { stopped = true; resolve(); }));
-    const stop = () => { if (!stopped) child.kill('SIGKILL'); };
+    const reaped = new Promise<void>(resolve => child.once('close', () => { stopped = closed = true; resolve(); }));
+    const stop = () => { if (!closed && child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
+    void exited.then(stop);
     const remove = async () => {
-      await reaped;
+      if (await Promise.race([reaped.then(() => false), delay(3000, true, { ref: false })])) throw new Error('Isolated desktop process did not stop; private directory retained');
       if (namespace) {
         const until = Date.now() + 3000;
         for (;;) {
@@ -131,7 +132,8 @@ export async function startIsolatedDesktop(url: string, signal: AbortSignal, hos
       const readyOutput = await Promise.race([ready(), exited.then(() => { throw new Error(`Isolated desktop startup failed: ${failure?.message ?? (stderr.trim() || 'process exited')}`); })]);
       deadline.throwIfAborted();
       if (stopped) throw new Error('Isolated desktop stopped during startup');
-      return { env: Object.freeze({ ...env, WAYLAND_DISPLAY: readyOutput.socket }), output: readyOutput.output, exited, get stopped() { return stopped; }, get diagnostic() { return failure?.message ?? stderr.trim(); }, close: cleanup };
+      stderr = '';
+      return { env: Object.freeze({ ...env, WAYLAND_DISPLAY: readyOutput.socket }), output: readyOutput.output, exited, get stopped() { return stopped; }, get diagnostic() { return failure?.message ?? (status === 'exit code 0' ? status : [status, stderr.trim()].filter(Boolean).join(': ')); }, close: cleanup };
     } finally {
       deadline.removeEventListener('abort', abort);
     }

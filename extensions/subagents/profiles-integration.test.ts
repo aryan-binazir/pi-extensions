@@ -19,7 +19,7 @@ function fixture(run: (f: any) => Promise<void>) {
     const direct = async (input: any) => {
       const start = await execute('subagent', input);
       const value = await until(async () => {
-        const task = (await execute('subagent_status', {id: start.details.id})).details;
+        const task = (await execute('subagent_status', {id: start.value.id})).value;
         return ['running', 'queued'].includes(task.status) ? undefined : task;
       }, 'the direct child to complete', 5000);
       assert.equal(value.status, 'succeeded', JSON.stringify(value));
@@ -31,7 +31,7 @@ function fixture(run: (f: any) => Promise<void>) {
       local: join(cwd, '.pi/subagents.local.json'),
       put: (path: string, value: unknown) => writeFile(path, JSON.stringify(value)),
       direct,
-      workflow: async (input: any) => (await execute('workflow', {source: `return await api.spawn(${JSON.stringify(input)},'stage');`})).details,
+      workflow: async (input: any) => (await execute('workflow', {source: `return await api.spawn(${JSON.stringify(input)},'stage');`})).value,
       prompt: async () => {
         const options = {sections: {} as Record<string, string>};
         await hooks.get('before_agent_start')({systemPromptOptions: options}, ctx);
@@ -111,7 +111,7 @@ test('workflow captures inherited parent selection and aborts new stages after w
   const originalConfirm = ctx.ui.confirm;
   ctx.ui.confirm = async () => { ctx.model = {provider: 'test', id: 'different'}; return true; };
   const value = await execute('workflow', {source: "return await api.spawn({task:'inherit',model:'inherit'},'one');"});
-  assert.equal(value.details.model, 'test/selected'); assert.equal(value.details.thinking, 'medium');
+  assert.equal(value.value.model, 'test/selected'); assert.equal(value.value.thinking, 'medium');
   const routed = join(cwd, 'other'); await mkdir(routed);
   ctx.ui.confirm = async () => { ctx.cwd = routed; return true; };
   await assert.rejects(execute('workflow', {source: "return await api.spawn({task:'moved'},'moved');"}), /configuration or workspace changed/);
@@ -131,12 +131,12 @@ test('real Pi runtime refreshes profile tool descriptions without enabling disab
 for (const change of ['trust', 'availability']) test(`queued children recheck ${change} before launch`, async () => fixture(async ({execute, ctx, local, put, reload}) => {
   await put(local, {profiles: {implement: {thinking: 'high'}}}); await reload();
   const children = [];
-  for (let i = 0; i < 9; i++) children.push((await execute('subagent', {task: 'hold', preset: 'reader'})).details.id);
-  assert.equal((await execute('subagent_status', {id: children[8]})).details.status, 'queued');
+  for (let i = 0; i < 9; i++) children.push((await execute('subagent', {task: 'hold', preset: 'reader'})).value.id);
+  assert.equal((await execute('subagent_status', {id: children[8]})).value.status, 'queued');
   if (change === 'trust') ctx.isProjectTrusted = () => false;
   else ctx.modelRegistry.getAvailable = () => [];
   await execute('subagent_cancel', {id: children[0]});
-  const queued = (await execute('subagent_status', {id: children[8]})).details;
+  const queued = (await execute('subagent_status', {id: children[8]})).value;
   assert.equal(queued.status, 'failed');
   assert.match(queued.error, change === 'trust' ? /configuration or trust changed/ : /unavailable/);
 }));

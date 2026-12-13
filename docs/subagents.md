@@ -39,8 +39,9 @@ including approval and queue time.
   default layout, updates then stay on screen instead of forcing full redraws that
   clear scrollback. Silent children appear immediately; rows disappear on
   completion or cancellation, and the panel vanishes when empty.
-- **Results.** Completion is pushed into the parent conversation; output and usage
-  remain available through `subagent_status`, which inspects the registry.
+- **Results.** Completion is pushed into the parent conversation as a notice that
+  shows one line per task until expanded; output and usage remain available through
+  `subagent_status`, which inspects the registry.
 - **Cancellation.** `subagent_cancel` or `/subagents cancel ID` cancels one task;
   the ID may be the panel's short ID or any unique prefix of the full one.
   `subagent_cancel` with `id: "all"`, or `/subagents cancel all`, stops current
@@ -364,8 +365,8 @@ Snapshot lifetime and provenance:
   cwd/trust change. Local settings are read only at that cwd, never ancestors.
 - Local files are machine-owned and gitignored; this does not untrack files already
   committed. Settings symlinks and non-regular files are rejected.
-- `subagent_status` includes each task's profile, resolved model/thinking, bounded
-  field provenance and configuration fingerprint. Tool descriptions refresh profile
+- `subagent_status` includes each task's profile and resolved model/thinking; by id
+  it adds bounded field provenance and the configuration fingerprint. Tool descriptions refresh profile
   choices without enabling tools.
 - Workflow identity includes the effective configuration and the captured parent
   model/thinking; a change starts a different journal. Cached spawn stages recheck

@@ -9,7 +9,7 @@ const pi = `if(process.argv.at(-1)==='large')console.log(JSON.stringify({type:'m
 function fixture(run: (host: any) => Promise<void>) {
   return withHost({prefix: 'subagent-integration-', pi, tools: ['read', 'write', 'edit', 'bash'], ctx: {model: {provider: 'test', id: 'selected'}, thinkingLevel: 'low'}}, async host => {
     const settle = (id: string) => until(async () => {
-      const task = (await host.execute('subagent_status')).details.find((task: any) => task.id === id);
+      const task = (await host.execute('subagent_status')).value.find((task: any) => task.id === id);
       return task && !['queued', 'running'].includes(task.status) ? task : undefined;
     }, `child ${id} to settle`);
     await run({...host, settle});
@@ -24,11 +24,11 @@ for (const mode of ['id', 'parent', 'all']) test(`${mode} cancellation preserves
   await withHost({prefix: 'cancel-paint-', pi: held}, async host => {
     const controller = new AbortController();
     const child = await host.execute('subagent', {task: 'held', preset: 'reader'}, controller.signal);
-    await until(async () => (await host.execute('subagent_status', {id: child.details.id})).details.output === 'ready', 'child readiness');
+    await until(async () => (await host.execute('subagent_status', {id: child.value.id})).value.output === 'ready', 'child readiness');
     host.statuses.set('subagent-tracker', 'Existing report');
     let stopping: Promise<unknown> = Promise.resolve();
     if (mode === 'parent') controller.abort();
-    else stopping = host.execute('subagent_cancel', {id: mode === 'all' ? 'all' : child.details.id});
+    else stopping = host.execute('subagent_cancel', {id: mode === 'all' ? 'all' : child.value.id});
     try {
       assert.equal(host.widgets.has('interactive-tools:subagents'), true);
       assert.equal(host.statuses.has('subagent-tracker'), mode !== 'all');
@@ -48,11 +48,11 @@ test('direct and workflow children escape leading @ only in the CLI brief with n
     const brief = '@literal task brief\n--model keep this text  ';
     const child = await execute('subagent', {task: brief, tools: []});
     const direct = await until(async () => {
-      const result = (await execute('subagent_status', {id: child.details.id})).details;
+      const result = (await execute('subagent_status', {id: child.value.id})).value;
       return result.status === 'succeeded' ? result : undefined;
     }, 'literal brief child to complete');
     const workflow = await execute('workflow', {source: `return await api.spawn({task:${JSON.stringify(brief)},tools:[]},'literal');`});
-    for (const result of [direct, workflow.details]) {
+    for (const result of [direct, workflow.value]) {
       assert.equal(result.status, 'succeeded');
       assert.equal(result.task, brief);
       const args = JSON.parse(result.output);
@@ -73,19 +73,19 @@ test('alt+r toggles the compact subagent panel and retains the choice across wor
   await toggle();
   assert.equal(widgets.get(key)?.length, 5, 'header and two rows inside a top and bottom border');
   assert.match(widgets.get(key)[0], /^╭─+╮$/);
-  assert.match(widgets.get(key)[2], new RegExp(`^│ ${first.details.id.slice(0, 8)}.*running.*hold *│$`));
-  assert.match(widgets.get(key)[3], new RegExp(`^│ ${second.details.id.slice(0, 8)}.*queued.*hold *│$`));
+  assert.match(widgets.get(key)[2], new RegExp(`^│ ${first.value.id.slice(0, 8)}.*running.*hold *│$`));
+  assert.match(widgets.get(key)[3], new RegExp(`^│ ${second.value.id.slice(0, 8)}.*queued.*hold *│$`));
   assert.match(widgets.get(key)[4], /^╰─+╯$/);
   assert.match(widgets.get(key)[1], /alt\+r/);
   await toggle();
   assert.deepEqual(widgets.get(key), ['Subagents · 1 running · 1 queued · alt+r']);
-  await execute('subagent_cancel', {id: first.details.id});
+  await execute('subagent_cancel', {id: first.value.id});
   assert.deepEqual(widgets.get(key), ['Subagents · 1 running · 0 queued · alt+r']);
   await toggle();
   assert.equal(widgets.get(key)?.length, 4);
-  assert.match(widgets.get(key)[2], new RegExp(`${second.details.id.slice(0, 8)}.*running`));
-  assert.ok(!widgets.get(key).join(' ').includes(first.details.id.slice(0, 8)));
-  await execute('subagent_cancel', {id: second.details.id});
+  assert.match(widgets.get(key)[2], new RegExp(`${second.value.id.slice(0, 8)}.*running`));
+  assert.ok(!widgets.get(key).join(' ').includes(first.value.id.slice(0, 8)));
+  await execute('subagent_cancel', {id: second.value.id});
   assert.equal(widgets.size, 0);
   await execute('subagent', {task: 'hold', preset: 'reader'});
   assert.equal(widgets.size, 1);
@@ -102,10 +102,10 @@ test('alt+r toggles the compact subagent panel and retains the choice across wor
 test('fast-mode aliases resolve to the base model for direct and workflow children', async () => fixture(async ({execute, ctx, settle}: any) => {
   ctx.model = {provider: 'openai-codex', id: 'gpt-5.6-luna~fast'};
   const child = await execute('subagent', {task: 'fast alias', model: 'inherit', preset: 'reader'});
-  await settle(child.details.id);
-  const direct = (await execute('subagent_status', {id: child.details.id})).details;
+  await settle(child.value.id);
+  const direct = (await execute('subagent_status', {id: child.value.id})).value;
   const workflow = await execute('workflow', {source: "return await api.spawn({task:'fast workflow',model:'inherit',preset:'reader'},'fast');"});
-  for (const value of [direct, workflow.details]) {
+  for (const value of [direct, workflow.value]) {
     const args = JSON.parse(value.output);
     assert.equal(args[args.indexOf('--model') + 1], 'openai-codex/gpt-5.6-luna');
   }
@@ -114,10 +114,10 @@ test('fast-mode aliases resolve to the base model for direct and workflow childr
 test('cancel all stops current children and leaves the orchestrator usable', async () => fixture(async ({execute, settle}: any) => {
   await Promise.all([execute('subagent', {task: 'hold', preset: 'reader'}), execute('subagent', {task: 'hold', preset: 'reader'})]);
   const cancelled = await execute('subagent_cancel', {id: 'all'});
-  assert.deepEqual(cancelled.details, {cancelled: true, count: 2});
-  assert.ok((await execute('subagent_status')).details.every((task: any) => task.status === 'cancelled'));
+  assert.deepEqual(cancelled.value, {cancelled: true, count: 2});
+  assert.ok((await execute('subagent_status')).value.every((task: any) => task.status === 'cancelled'));
   const next = await execute('subagent', {task: 'next', preset: 'reader'});
-  assert.equal((await settle(next.details.id)).status, 'succeeded');
+  assert.equal((await settle(next.value.id)).status, 'succeeded');
 }));
 
 test('cancel all reports cancellation of a workflow waiting for source approval', async () => fixture(async ({execute, ctx}: any) => {
@@ -128,7 +128,7 @@ test('cancel all reports cancellation of a workflow waiting for source approval'
   await editorOpened;
 
   const cancelled = await execute('subagent_cancel', {id: 'all'});
-  assert.deepEqual(cancelled.details, {cancelled: true, count: 0});
+  assert.deepEqual(cancelled.value, {cancelled: true, count: 0});
   assert.match(await workflow, /Workflow aborted/);
 }));
 
@@ -145,7 +145,7 @@ test('/subagents cancel all reports cancellation of a workflow waiting for sourc
 }));
 
 test('cancel all reports no cancellation when truly idle', async () => fixture(async ({execute, commands, ctx, uiNotices}: any) => {
-  assert.deepEqual((await execute('subagent_cancel', {id: 'all'})).details, {cancelled: false, count: 0});
+  assert.deepEqual((await execute('subagent_cancel', {id: 'all'})).value, {cancelled: false, count: 0});
   await commands.get('subagents').handler('cancel all', ctx);
   assert.equal(uiNotices.at(-1), 'No active task with that ID');
 }));
@@ -153,11 +153,11 @@ test('cancel all reports no cancellation when truly idle', async () => fixture(a
 test('cancel all counts workflow children once alongside direct children', async () => fixture(async ({execute}: any) => {
   const workflow = execute('workflow', {source: "return await api.spawn({task:'hold',preset:'reader'},'stage');"}).then(() => 'resolved', (error: unknown) => String(error));
   await execute('subagent', {task: 'hold', preset: 'reader'});
-  await until(async () => (await execute('subagent_status')).details.length === 2, 'workflow and direct children to appear');
+  await until(async () => (await execute('subagent_status')).value.length === 2, 'workflow and direct children to appear');
 
-  assert.deepEqual((await execute('subagent_cancel', {id: 'all'})).details, {cancelled: true, count: 2});
+  assert.deepEqual((await execute('subagent_cancel', {id: 'all'})).value, {cancelled: true, count: 2});
   assert.match(await workflow, /Workflow aborted/);
-  assert.deepEqual((await execute('subagent_status')).details.map((task: any) => task.status), ['cancelled', 'cancelled']);
+  assert.deepEqual((await execute('subagent_status')).value.map((task: any) => task.status), ['cancelled', 'cancelled']);
 }));
 
 test('a workflow deadline prevents a late editor submission from opening confirmation', async () => fixture(async ({execute, ctx}: any) => {
@@ -189,12 +189,12 @@ test('shutdown settles an open workflow editor and ignores its late submission',
 test('workflow inheritance is recorded and changing the parent model invalidates replay', async () => fixture(async ({execute, ctx}: any) => {
   const source = "return await api.spawn({task:'inherited workflow',model:'inherit',thinking:'low',preset:'reader'},'one');";
   const first = await execute('workflow', {source});
-  const args = JSON.parse(first.details.output);
+  const args = JSON.parse(first.value.output);
   assert.equal(args[args.indexOf('--model') + 1], 'test/selected');
   assert.equal(args[args.indexOf('--thinking') + 1], 'low');
   ctx.model = {provider: 'test', id: 'different'};
   await execute('workflow', {source});
-  assert.equal((await execute('subagent_status')).details.length, 2);
+  assert.equal((await execute('subagent_status')).value.length, 2);
 }));
 
 test('a missing parent model cannot silently select a different paid model', async () => fixture(async ({execute, ctx}: any) => {
@@ -204,8 +204,8 @@ test('a missing parent model cannot silently select a different paid model', asy
 
 test('direct children inherit the selected parent model and thinking level', async () => fixture(async ({execute, settle}: any) => {
   const launched = await execute('subagent', {task: 'inherit', model: 'inherit', thinking: 'low', preset: 'reader'});
-  await settle(launched.details.id);
-  const detail = (await execute('subagent_status', {id: launched.details.id})).details;
+  await settle(launched.value.id);
+  const detail = (await execute('subagent_status', {id: launched.value.id})).value;
   const args = JSON.parse(detail.output);
   assert.equal(args[args.indexOf('--model') + 1], 'test/selected');
   assert.equal(args[args.indexOf('--thinking') + 1], 'low');
@@ -213,7 +213,7 @@ test('direct children inherit the selected parent model and thinking level', asy
 
 test('status and completion delivery stay bounded when several children return large results', async () => fixture(async ({execute, settle, notifications}: any) => {
   const children = await Promise.all(Array.from({length: 4}, () => execute('subagent', {task: 'large', preset: 'reader'})));
-  await Promise.all(children.map(task => settle(task.details.id)));
+  await Promise.all(children.map(task => settle(task.value.id)));
   const status = await execute('subagent_status');
   assert.ok(Buffer.byteLength(status.content[0].text, 'utf8') <= 32768);
   await until(() => notifications.length > 0, 'a bounded completion notice');
@@ -222,12 +222,12 @@ test('status and completion delivery stay bounded when several children return l
 
 test('a stalled workflow child is not relaunched by automatic retry', async () => fixture(async ({execute}: any) => {
   await assert.rejects(execute('workflow', {source: "return await api.retry(5,()=>api.spawn({task:'loop',preset:'reader'},'loop'));"}), /stalled/);
-  assert.equal((await execute('subagent_status')).details.length, 1);
+  assert.equal((await execute('subagent_status')).value.length, 1);
 }));
 
 test('workflow children report to the awaiting workflow without duplicate parent notifications', async () => fixture(async ({execute, notifications}: any) => {
   const result = await execute('workflow', {source: "await api.spawn({task:'one',preset:'reader'},'one');await api.spawn({task:'two',preset:'reader'},'two');return 'done';"});
-  assert.equal(result.details, 'done');
+  assert.equal(result.value, 'done');
   await afterNoticeFlushWindow();
   assert.deepEqual(notifications, []);
 }));
@@ -236,7 +236,7 @@ test('registered delegation remains attached to its owning abort signal after re
   const controller = new AbortController();
   const task = await execute('subagent', {task: 'hold', preset: 'reader'}, controller.signal);
   controller.abort();
-  assert.equal((await settle(task.details.id)).status, 'cancelled');
+  assert.equal((await settle(task.value.id)).status, 'cancelled');
 }));
 
 
@@ -252,14 +252,14 @@ test('registered direct and workflow children share native monitoring without re
   await until(() => calls.length > 0, 'the first shared tracker request');
   assert.equal(calls.length, 1); assert.match(calls[0][1].messages.find((message: any) => message.role === 'user').content, /workflow/);
   assert.deepEqual(widgets.get('interactive-tools:subagents'), ['Subagents · 1 running · 0 queued · alt+r'], 'workflow child appears in shared compact panel');
-  const workflowChild = (await execute('subagent_status')).details[0];
+  const workflowChild = (await execute('subagent_status')).value[0];
   await shortcuts.get('alt+r').handler(ctx);
   assert.equal(widgets.get('interactive-tools:subagents')?.length, 4);
   assert.match(widgets.get('interactive-tools:subagents')[2], new RegExp(`${workflowChild.id.slice(0, 8)}.*running.*hold`));
   await execute('subagent', {task: 'hold', preset: 'reader'});
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(calls.length, 1);
-  assert.equal((await execute('subagent_status')).details.length, 2);
+  assert.equal((await execute('subagent_status')).value.length, 2);
   const reports = notifications.filter((notice: any) => notice.type === 'subagent-tracker');
   assert.equal(reports.length, 0);
   assert.equal(statuses.get('subagent-tracker'), 'Observed children');
@@ -268,11 +268,11 @@ test('registered direct and workflow children share native monitoring without re
   const last = await execute('subagent', {task: 'batch', preset: 'reader'});
   await until(() => calls.length >= 2, 'the restarted tracker request', 2000);
   assert.equal(calls.length, 2); assert.match(calls[1][1].messages.find((message: any) => message.role === 'user').content, /parent/);
-  assert.equal((await execute('subagent_status')).details.length, 3);
+  assert.equal((await execute('subagent_status')).value.length, 3);
   assert.equal(statuses.size, 1);
   assert.equal(notifications.filter((notice: any) => notice.type === 'subagent-tracker').length, 0);
   await writeFile(join(cwd, 'release'), 'go');
-  await settle(last.details.id);
+  await settle(last.value.id);
   assert.equal(statuses.has('subagent-tracker'), false, 'natural completion clears the footer');
   assert.equal(widgets.size, 0, 'natural completion removes the empty active panel');
 }));
@@ -280,11 +280,11 @@ test('registered direct and workflow children share native monitoring without re
 test('missing tracker provider surfaces tracker failure in status while children remain usable', async () => fixture(async ({execute}: any) => {
   const child = await execute('subagent', {task: 'hold', preset: 'reader'});
   const status = await until(async () => {
-    const value = await execute('subagent_status', {id: child.details.id});
+    const value = await execute('subagent_status', {id: child.value.id});
     return /Luna tracker error:/.test(value.tracker) ? value : undefined;
   }, 'the tracker failure to reach status');
   assert.match(status.tracker, /Luna tracker error:.*unavailable/);
-  assert.equal(status.details.id, child.details.id);
+  assert.equal(status.value.id, child.value.id);
   assert.match(status.content[1].text, /unavailable/);
 }));
 
@@ -305,7 +305,7 @@ test('shutdown aborts a pending tracker without delaying children and late repor
   };
   const first = await execute('subagent', {task: 'hold', preset: 'reader'}); await waitForRequest(1);
   await execute('subagent', {task: 'hold', preset: 'reader'});
-  await execute('subagent_cancel', {id: first.details.id});
+  await execute('subagent_cancel', {id: first.value.id});
   assert.equal(requests[0].signal.aborted, true, 'individual cancellation invalidates the shared pending snapshot');
   await hooks.get('session_shutdown')();
   assert.equal(requests[0].signal.aborted, true);
@@ -320,7 +320,7 @@ test('shutdown aborts a pending tracker without delaying children and late repor
 
 test('cancel-all suppresses child notifications through the registered sink', async () => fixture(async ({execute, notifications}: any) => {
   await Promise.all(Array.from({length: 2}, () => execute('subagent', {task: 'hold', preset: 'writer'})));
-  assert.equal((await execute('subagent_cancel', {id: 'all'})).details.count, 2);
+  assert.equal((await execute('subagent_cancel', {id: 'all'})).value.count, 2);
   await new Promise(resolve => setTimeout(resolve, 350));
   assert.deepEqual(notifications, []);
 }));
@@ -341,12 +341,12 @@ test('shutdown discards a completion that cancel-all left batched before the nex
 
 test('registered status output pages mark only omitted suffix output as truncated', async () => fixture(async ({execute, settle}: any) => {
   const child = await execute('subagent', {task: 'large', preset: 'reader'});
-  await settle(child.details.id);
-  const first = (await execute('subagent_status', {id: child.details.id, outputOffset: 0})).details;
+  await settle(child.value.id);
+  const first = (await execute('subagent_status', {id: child.value.id, outputOffset: 0})).value;
   assert.equal(first.outputTruncated, true);
   assert.ok(first.nextOutputOffset > 0);
   for (const offset of [first.outputLength - 5, first.outputLength, first.outputLength + 1]) {
-    const page = (await execute('subagent_status', {id: child.details.id, outputOffset: offset})).details;
+    const page = (await execute('subagent_status', {id: child.value.id, outputOffset: offset})).value;
     assert.equal(page.outputTruncated, false);
     assert.equal(page.nextOutputOffset, undefined);
     assert.equal(page.output.length, Math.max(0, first.outputLength - offset));
@@ -381,8 +381,8 @@ test('tracker reports update one bounded footer status without entering chat or 
 
 test('/subagents cancel ID cancels one child and tells the user', async () => fixture(async ({execute, commands, ctx, uiNotices, settle}: any) => {
   const child = await execute('subagent', {task: 'hold', preset: 'reader'});
-  await commands.get('subagents').handler(`cancel ${child.details.id}`, ctx);
-  assert.deepEqual({notice: uiNotices.at(-1), status: (await settle(child.details.id)).status}, {notice: 'Cancellation completed', status: 'cancelled'});
+  await commands.get('subagents').handler(`cancel ${child.value.id}`, ctx);
+  assert.deepEqual({notice: uiNotices.at(-1), status: (await settle(child.value.id)).status}, {notice: 'Cancellation completed', status: 'cancelled'});
 }));
 
 test('/subagents cancel with an unknown id reports no active task', async () => fixture(async ({commands, ctx, uiNotices}: any) => {
@@ -393,26 +393,26 @@ test('/subagents cancel with an unknown id reports no active task', async () => 
 test('/subagents cancel all stops every running child', async () => fixture(async ({execute, commands, ctx, uiNotices}: any) => {
   const children = await Promise.all([execute('subagent', {task: 'hold', preset: 'reader'}), execute('subagent', {task: 'hold', preset: 'reader'})]);
   await commands.get('subagents').handler('cancel all', ctx);
-  const statuses = (await execute('subagent_status')).details.filter((task: any) => children.some(child => child.details.id === task.id)).map((task: any) => task.status);
+  const statuses = (await execute('subagent_status')).value.filter((task: any) => children.some(child => child.value.id === task.id)).map((task: any) => task.status);
   assert.deepEqual({notice: uiNotices.at(-1), statuses}, {notice: 'Cancellation completed', statuses: ['cancelled', 'cancelled']});
 }));
 
 test('subagent_status pages summaries ten at a time with offset and limit', async () => fixture(async ({execute}: any) => {
   const children: any[] = [];
   for (let i = 0; i < 12; i++) children.push(await execute('subagent', {task: `page ${i}`, preset: 'reader'}));
-  for (const child of children) await until(async () => (await execute('subagent_status', {id: child.details.id})).details.status === 'succeeded', `child ${child.details.id} to succeed`);
-  const firstPage = (await execute('subagent_status')).details;
-  const secondPage = (await execute('subagent_status', {offset: 10})).details;
+  for (const child of children) await until(async () => (await execute('subagent_status', {id: child.value.id})).value.status === 'succeeded', `child ${child.value.id} to succeed`);
+  const firstPage = (await execute('subagent_status')).value;
+  const secondPage = (await execute('subagent_status', {offset: 10})).value;
   assert.deepEqual([firstPage.length, secondPage.length], [10, 2]);
-  assert.deepEqual([...firstPage, ...secondPage].map((task: any) => task.id).sort(), children.map((child: any) => child.details.id).sort());
+  assert.deepEqual([...firstPage, ...secondPage].map((task: any) => task.id).sort(), children.map((child: any) => child.value.id).sort());
 }));
 
 test('a failed completion notification is recorded on the task instead of thrown from the flush timer', async () => fixture(async ({execute, settle, notifications}: any) => {
   notifications.push = () => { throw new Error('UI gone'); };
   const child = await execute('subagent', {task: 'note', preset: 'reader'});
-  await settle(child.details.id);
+  await settle(child.value.id);
   const detail = await until(async () => {
-    const view = (await execute('subagent_status', {id: child.details.id})).details;
+    const view = (await execute('subagent_status', {id: child.value.id})).value;
     return view.notificationError ? view : undefined;
   }, 'the recorded notification failure');
   assert.equal(detail.notificationError, 'Completion notification failed: Error: UI gone');

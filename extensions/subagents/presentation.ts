@@ -1,3 +1,4 @@
+import { terminalLabel } from '../terminal-text.ts';
 import type { TaskResult } from './registry.ts';
 
 export function clipJson(text: string, bytes: number, tail = false): string {
@@ -35,4 +36,40 @@ export function taskView(task: TaskResult, outputBytes = 512, outputOffset?: num
     notificationError: task.notificationError && clipJson(task.notificationError, 256),
     droppedRecords: task.droppedRecords,
   };
+}
+
+const MODEL_PATTERN_WARNING = /^Warning: No models match pattern "[^"\n]*"\n?/gm;
+
+/** What a parent needs to act on a task; `taskView` by id keeps the rest. */
+export function taskSummary(task: TaskResult, outputBytes = 512) {
+  const output = clipJson(task.output, outputBytes, true);
+  const truncated = output.length < task.output.length;
+  return {
+    id: task.id, status: task.status,
+    owner: task.owner === 'parent' ? undefined : task.owner,
+    profile: task.profile && clipJson(task.profile, 64),
+    model: task.model && clipJson(task.model, 256), thinking: task.thinking,
+    task: clipJson(task.task, 128),
+    output, outputLength: truncated ? task.output.length : undefined, outputTruncated: truncated || undefined,
+    usageIncomplete: task.usageIncomplete || undefined,
+    stderr: clipJson(task.stderr.replace(MODEL_PATTERN_WARNING, ''), outputBytes > 512 ? 1024 : 128, true) || undefined,
+    error: task.error && clipJson(task.error, 512),
+    notificationError: task.notificationError && clipJson(task.notificationError, 256),
+    droppedRecords: task.droppedRecords || undefined,
+  };
+}
+
+/** One `id · status · first output line` row per task in a notice or status result; undefined for anything else. */
+export function taskRows(json: string): string[] | undefined {
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { return undefined; }
+  const tasks: unknown = Array.isArray(value) ? value : value && typeof value === 'object' && 'tasks' in value ? value.tasks : [value];
+  if (!Array.isArray(tasks) || !tasks.every((task): task is {id: string; status: string; output?: unknown; error?: unknown} =>
+    Boolean(task) && typeof task === 'object' && typeof task.id === 'string' && typeof task.status === 'string')) return undefined;
+  const rows = tasks.map(task => {
+    const detail = [task.error, task.output].find((text): text is string => typeof text === 'string' && text.trim() !== '') ?? '';
+    return [task.id.slice(0, 8), task.status, terminalLabel(terminalLabel(detail.trim().split('\n', 1)[0]).slice(0, 160))].filter(Boolean).join(' · ');
+  });
+  const more = !Array.isArray(value) && value && typeof value === 'object' && 'additionalCompletions' in value ? Number(value.additionalCompletions) : 0;
+  return more > 0 ? [...rows, `… ${more} more`] : rows;
 }

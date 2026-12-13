@@ -84,7 +84,7 @@ test('explicit task briefs remain literal messages through Pi attachment parsing
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
-test('unused stream records avoid JSON decoding without changing accounting, updates or oversized drops', async t => {
+test('unused stream records avoid JSON decoding and never count as dropped, whatever their size', async t => {
   const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
   const ignored = ['message_start', 'tool_execution_update', 'turn_end', 'agent_end', 'entry_appended', 'compaction_end'].map(type => JSON.stringify({type, payload: 'unused'.repeat(1000)}));
   let decoded = 0;
@@ -108,7 +108,7 @@ test('unused stream records avoid JSON decoding without changing accounting, upd
     assert.equal(result.output, 'Complete');
     assert.deepEqual(result.usage, {input: 3, output: 2});
     assert.equal(result.usageIncomplete, undefined);
-    assert.equal(result.droppedRecords, 1);
+    assert.equal(result.droppedRecords, 0);
     assert.deepEqual(updates, ['partial']);
     assert.equal(decoded, 0);
   } finally { await registry.shutdown(); }

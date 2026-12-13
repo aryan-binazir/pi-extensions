@@ -40,9 +40,9 @@ function channel(stream: Duplex, receive: (message: Message) => void, closed: (e
   });
   return {
     close: fail,
-    send(message: Message) {
+    send(message: Message | string) {
       if (ended) throw new Error('Connector bridge closed');
-      const json = JSON.stringify(message) + '\n';
+      const json = (typeof message === 'string' ? message : JSON.stringify(message)) + '\n';
       if (Buffer.byteLength(json) > CONNECTOR_FRAME_LIMIT || stream.writableLength > CONNECTOR_FRAME_LIMIT * 2) throw new Error('Connector bridge response exceeds its buffer limit');
       stream.write(json);
     },
@@ -69,8 +69,10 @@ export function attachConnectorBridge(stream: Duplex, bridge: ConnectorBridge, s
         const result = await bridge.execute(message.name!, message.args, callSignal);
         if (callSignal.aborted) return;
         const response = {type: 'result', id: message.id, result: {...result}};
-        if (Buffer.byteLength(JSON.stringify(response)) + 1 > CONNECTOR_FRAME_LIMIT) delete response.result.structuredContent;
-        if (!callSignal.aborted) peer.send(response);
+        const json = JSON.stringify(response);
+        const oversized = Buffer.byteLength(json) + 1 > CONNECTOR_FRAME_LIMIT;
+        if (oversized) delete response.result.structuredContent;
+        if (!callSignal.aborted) peer.send(oversized ? response : json);
       } catch (error) {
         if (!callSignal.aborted) {
           try { peer.send({type: 'result', id: message.id, error: error instanceof Error ? error.message.slice(0, CONNECTOR_FRAME_LIMIT / 8) : 'Connector execution failed'}); }

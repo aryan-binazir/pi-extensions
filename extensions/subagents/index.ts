@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { ExtensionEditorComponent, SettingsManager, getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { ExtensionEditorComponent, SettingsManager, getAgentDir, keyHint, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { Box, Text } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { terminalLabel, terminalText } from '../terminal-text.ts';
 import { FramedPanel } from '../framed-panel.ts';
@@ -9,7 +10,7 @@ import { SubagentRegistry } from './registry.ts';
 import { TIMEOUT_BOUNDS } from './task.ts';
 import { thinkingPattern } from './thinking.ts';
 import { runWorkflow } from './workflow.ts';
-import { clipJson, taskView } from './presentation.ts';
+import { clipJson, taskRows, taskSummary, taskView } from './presentation.ts';
 import { abortable } from './cancellation.ts';
 import { SubagentTracker } from './tracker.ts';
 import { trackerFooter } from './tracker-footer.ts';
@@ -22,7 +23,17 @@ const taskSchema = Type.Object({
   tools: Type.Optional(Type.Array(Type.String())), extensions: Type.Optional(Type.Array(Type.String())), timeout: Type.Optional(Type.Integer(TIMEOUT_BOUNDS)),
 }, {additionalProperties: false});
 const completionGuidance = 'After calling subagent, do independent work or end your turn. Completion results are pushed automatically and resume the parent without polling. Do not call subagent_status or run sleep/wait loops just to await completion.';
-const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: value });
+const startReminder = 'Completion is pushed automatically; do not poll.';
+const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: undefined });
+const resultText = (content: object[]) => content.map(block => 'text' in block && typeof block.text === 'string' ? block.text : '').join('\n');
+/** Collapsed: one row per task, or the first 300 characters. Expanded: the text the model received. */
+function collapsible(text: string, expanded: boolean, color: (text: string) => string, muted: (text: string) => string): Text {
+  if (expanded) return new Text(terminalText(text).split('\n').map(color).join('\n'), 0, 0);
+  const [first = '', ...rest] = text.split('\n');
+  const rows = taskRows(first) ?? [terminalLabel(first.slice(0, 300)) + (first.length > 300 ? '…' : '')];
+  const shown = [...rows, ...rest.map(line => terminalLabel(line.slice(0, 300)))].filter(Boolean).map(color).join('\n');
+  return new Text(`${shown}\n${muted('(')}${keyHint('app.tools.expand', 'to expand')}${muted(')')}`, 0, 0);
+}
 
 export default function subagents(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
@@ -96,6 +107,12 @@ export default function subagents(pi: ExtensionAPI): void {
       renderActiveAgents();
     },
   });
+  pi.registerMessageRenderer('subagent-complete', (message, {expanded}, theme) => {
+    const box = new Box(1, 1, text => theme.bg('customMessageBg', text));
+    box.addChild(new Text(theme.fg('customMessageLabel', theme.bold('[subagent-complete]')), 0, 0));
+    box.addChild(collapsible(typeof message.content === 'string' ? message.content : resultText(message.content), expanded, text => theme.fg('customMessageText', text), text => theme.fg('muted', text)));
+    return box;
+  });
   const createRegistry = () => new SubagentRegistry({
     admission,
     notify: (content, options) => pi.sendMessage({customType: 'subagent-complete', content, display: true}, options),
@@ -164,7 +181,7 @@ export default function subagents(pi: ExtensionAPI): void {
       context = ctx;
       const {task, bridge} = admission.direct(params, ctx);
       const handle = await registry.spawn(task, signal, 'parent', bridge);
-      return result({ id: handle.id, status: 'queued', notification: completionGuidance });
+      return result({ id: handle.id, status: 'queued', notification: startReminder });
     },
   });
   registerSubagent();
@@ -180,8 +197,9 @@ export default function subagents(pi: ExtensionAPI): void {
         if (!task) throw new Error('Unknown or no longer retained subagent id');
         return trackedResult(taskView(task, 8192, params.outputOffset ?? 0));
       }
-      return trackedResult(registry.list(params.offset ?? 0, params.limit ?? 10).map(task => taskView(task)));
+      return trackedResult(registry.list(params.offset ?? 0, params.limit ?? 10).map(task => taskSummary(task)));
     },
+    renderResult: (value, {expanded}, theme) => collapsible(resultText(value.content), expanded, text => theme.fg('toolOutput', text), text => theme.fg('muted', text)),
   });
   pi.registerTool({
     name: 'subagent_cancel', label: 'Cancel subagent', description: 'Cancel a subagent by id or a unique prefix of it, or use id "all" to stop current children and workflows. Waits for supervised process cleanup; does not disable future delegation.', parameters: Type.Object({ id: Type.String() }),
@@ -190,6 +208,7 @@ export default function subagents(pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'workflow', label: 'TypeScript workflow', description: 'Compile and run an explicitly user-approved TypeScript async function body. api exposes spawn(task, stableStageLabel), parallel(array of async functions), retry(attempts, async function), checkpoint(key, async function), bounded readFile(path,maxBytes). Successful stages replay only with identical approved source, cwd, and tool scope. api.spawn accepts the same task/profile/model/thinking/preset/tools/extensions/cwd/timeout and connector delegation contract as subagent. Connector tools need explicit tools selection, exact read/write grants in user-scoped subagents.json delegatedTools, and active/callable parent permissions. Reader presets reject write grants. Requires interactive source review.',
     parameters: Type.Object({ source: Type.String({ minLength: 1, maxLength: 64000 }), timeout: Type.Optional(Type.Integer(TIMEOUT_BOUNDS)) }),
+    renderResult: (value, {expanded}, theme) => collapsible(resultText(value.content), expanded, text => theme.fg('toolOutput', text), text => theme.fg('muted', text)),
     async execute(_id, params, signal, _update, ctx) {
       signal?.throwIfAborted();
       context = ctx;

@@ -8,7 +8,7 @@ import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
 import {createAgentSession, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {Type} from 'typebox';
 import subagents from '../extensions/subagents/index.ts';
-import {until} from '../extensions/subagents/test-support.ts';
+import {parsed, until} from '../extensions/subagents/test-support.ts';
 import {SubagentRegistry} from '../extensions/subagents/registry.ts';
 
 const read = 'claude_jira_get_issue', write = 'claude_jira_update_issue';
@@ -74,7 +74,7 @@ async function fixture(run: (f: any) => Promise<void>, options: any = {}) {
         finally {options.executionDone?.(name);}
       }},
     });
-    const execute = (name: string, params: any = {}, signal?: AbortSignal) => session!.getToolDefinition(name)!.execute(name, params, signal, undefined, toolContext) as Promise<any>;
+    const execute = async (name: string, params: any = {}, signal?: AbortSignal) => parsed(await session!.getToolDefinition(name)!.execute(name, params, signal, undefined, toolContext) as any);
     let promptCount = 0;
     const parentTurn = async (name?: string, params?: any) => {
       let response = 0;
@@ -89,10 +89,10 @@ async function fixture(run: (f: any) => Promise<void>, options: any = {}) {
     };
     await parentTurn();
     const completed = async (id: string) => until(async () => {
-      const task = (await execute('subagent_status', {id})).details;
+      const task = (await execute('subagent_status', {id})).value;
       return ['queued', 'running'].includes(task.status) ? undefined : task;
     }, 'the delegated child to complete', 10000).catch(async error => {
-      throw new Error(`${error.message}: ${JSON.stringify((await execute('subagent_status', {id})).details)}`);
+      throw new Error(`${error.message}: ${JSON.stringify((await execute('subagent_status', {id})).value)}`);
     });
     await run({cwd, agentDir, session, execute, calls, hooks, approvals, completed, parentTurn, secret, settings, settingsPath, reload: async () => {await runner.emit({type: 'session_shutdown', reason: 'reload'}); await runner.emit({type: 'session_start', reason: 'reload'});}});
   } finally {
@@ -110,7 +110,7 @@ test('real Pi executable delegates connectors and preserves parent denials', {sk
       task: request(read, {issueKey}), tools: ['read', read],
       extensions: [new URL('./fixtures/delegated-provider.mjs', import.meta.url).pathname],
     });
-    const task = await completed(child.details.id);
+    const task = await completed(child.value.id);
     assert.equal(task.status, 'succeeded', JSON.stringify(task));
     const output = JSON.parse(task.output);
     assert.deepEqual(output.tools.sort(), ['read', read].sort());
@@ -126,7 +126,7 @@ for (const [runtime, binary] of [['SDK', undefined], ['installed Pi', process.en
       task: JSON.stringify({name: read, args: {issueKey: 'BBA-42'}, retry: true}), tools: [read],
       ...(binary ? {extensions: [new URL('./fixtures/delegated-provider.mjs', import.meta.url).pathname]} : {}),
     });
-    const task = await completed(child.details.id);
+    const task = await completed(child.value.id);
     assert.equal(task.status, 'succeeded', JSON.stringify(task));
     const output = JSON.parse(task.output);
     assert.equal(output.results[0].isError, false);
@@ -151,12 +151,12 @@ test('an explicitly granted connector executes in a real background child after 
   assert.equal(calls.length, 1);
   assert.ok(hooks.some((event: any) => event.toolName === read && event.parentToolCallId));
   assert.ok(!JSON.stringify(task).includes(secret));
-  assert.equal((await execute('subagent_status')).details.length, 1);
+  assert.equal((await execute('subagent_status')).value.length, 1);
 }));
 
 test('forged child requests cannot invoke a parent tool outside that child selection', async () => fixture(async ({execute, completed, calls}) => {
   const child = await execute('subagent', {task: JSON.stringify({attack: write}), tools: [read]});
-  const task = await completed(child.details.id);
+  const task = await completed(child.value.id);
   assert.equal(task.status, 'succeeded', JSON.stringify(task));
   assert.match(JSON.parse(task.output).error, /not delegated to this child.*claude_jira_update_issue/);
   assert.equal(calls.length, 0);
@@ -191,7 +191,7 @@ test('cancelled uncooperative connector calls retain their execution slots witho
       })});
       await until(() => calls.length === 32, 'all parent requests to enter the connector', 10000);
       await writeFile(gate, 'ready');
-      const task = await completed(child.details.id);
+      const task = await completed(child.value.id);
       assert.equal(task.status, 'succeeded', JSON.stringify(task));
       assert.match(JSON.parse(task.output).error, /Too many outstanding connector requests/);
       assert.equal(calls.length, 32);
@@ -204,13 +204,13 @@ test('read connectors overlap a writer while queued connector writes recheck par
   const first = await execute('subagent', {task: request(write), tools: [write]});
   await until(() => calls.length === 1, 'the first connector writer to start', 10000);
   const second = await execute('subagent', {task: request(write), tools: [write]});
-  assert.equal((await execute('subagent_status', {id: second.details.id})).details.status, 'queued');
+  assert.equal((await execute('subagent_status', {id: second.value.id})).value.status, 'queued');
   const reader = await execute('subagent', {task: request(), tools: [read], preset: 'reader'});
-  assert.equal((await completed(reader.details.id)).status, 'succeeded');
+  assert.equal((await completed(reader.value.id)).status, 'succeeded');
   assert.equal(calls.length, 2);
   session.setActiveToolsByName(session.getActiveToolNames().filter((name: string) => name !== write));
-  await execute('subagent_cancel', {id: first.details.id});
-  const queued = await completed(second.details.id);
+  await execute('subagent_cancel', {id: first.value.id});
+  const queued = await completed(second.value.id);
   assert.equal(queued.status, 'failed');
   assert.match(queued.error, /current parent permissions at launch.*claude_jira_update_issue/);
   assert.equal(calls.filter((call: any) => call.name === write).length, 1);
@@ -221,12 +221,12 @@ test('read connectors overlap a writer while queued connector writes recheck par
 
 test('unsupported connector definitions fail before any child is admitted', async () => fixture(async ({execute}) => {
   await assert.rejects(execute('subagent', {task: request(), tools: [read]}), /connector definitions.*1 MiB.*claude_jira_get_issue/i);
-  assert.deepEqual((await execute('subagent_status')).details, []);
+  assert.deepEqual((await execute('subagent_status')).value, []);
 }, {description: 'x'.repeat(1024 * 1024)}));
 
 test('oversized structured connector data keeps its bounded visible result callable', async () => fixture(async ({execute, completed}) => {
   const child = await execute('subagent', {task: request(), tools: [read]});
-  const task = await completed(child.details.id);
+  const task = await completed(child.value.id);
   assert.equal(task.status, 'succeeded', JSON.stringify(task));
   const output = JSON.parse(task.output);
   assert.equal(output.results[0].isError, false);
@@ -238,9 +238,9 @@ test('cancelling a child aborts its connector request in the parent', async () =
   const child = await execute('subagent', {task: request(), tools: [read]});
   await until(() => calls.length > 0, 'the parent-hosted connector request to start', 10000);
   assert.equal(calls[0].signal.aborted, false);
-  assert.equal((await execute('subagent_cancel', {id: child.details.id})).details.cancelled, true);
+  assert.equal((await execute('subagent_cancel', {id: child.value.id})).value.cancelled, true);
   assert.equal(calls[0].signal.aborted, true);
-  assert.equal((await execute('subagent_status', {id: child.details.id})).details.status, 'cancelled');
+  assert.equal((await execute('subagent_status', {id: child.value.id})).value.status, 'cancelled');
 }, {connector: async (_name: string, _args: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
   const abort = () => reject(new Error('Fixture connector aborted'));
   signal.addEventListener('abort', abort, {once: true});
@@ -256,11 +256,11 @@ test('cancelling during a parent permission hook prevents the connector effect',
     const child = await execute('subagent', {task: request(), tools: [read]});
     await until(() => entered, 'the parent permission hook to wait', 10000);
     try {
-      await execute('subagent_cancel', {id: child.details.id});
+      await execute('subagent_cancel', {id: child.value.id});
       release();
       await settled;
       assert.equal(calls.length, 0);
-      assert.equal((await execute('subagent_status', {id: child.details.id})).details.status, 'cancelled');
+      assert.equal((await execute('subagent_status', {id: child.value.id})).value.status, 'cancelled');
     } finally {release();}
   }, {permission: async (event: any) => {if (event.toolName === read) {entered = true; await approval;}}, executionDone: (name: string) => {if (name === read) done();}});
 });
@@ -268,7 +268,7 @@ test('cancelling during a parent permission hook prevents the connector effect',
 test('child timeout aborts a connector executing in the parent', async () => fixture(async ({execute, calls, completed}) => {
   const child = await execute('subagent', {task: request(), tools: [read], timeout: 5000});
   await until(() => calls.length === 1, 'the connector to begin before timeout', 10000);
-  const task = await completed(child.details.id);
+  const task = await completed(child.value.id);
   assert.equal(task.status, 'timed-out');
   assert.equal(calls[0].signal.aborted, true);
 }, {connector: async (_name: string, _args: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
@@ -279,7 +279,7 @@ test('child timeout aborts a connector executing in the parent', async () => fix
 
 test('oversized visible connector results return a normal child tool error', async () => fixture(async ({execute, completed}) => {
   const child = await execute('subagent', {task: request(), tools: [read]});
-  const task = await completed(child.details.id);
+  const task = await completed(child.value.id);
   assert.equal(task.status, 'succeeded', JSON.stringify(task));
   const result = JSON.parse(task.output).results[0];
   assert.equal(result.isError, true);
@@ -288,8 +288,8 @@ test('oversized visible connector results return a normal child tool error', asy
 
 test('workflow replay rechecks grant removal, reclassification, and active parent permissions', async () => fixture(async ({execute, calls, settings, settingsPath, reload, session}) => {
   const source = `return await api.spawn(${JSON.stringify({task: request(), tools: [read], preset: 'reader'})},'jira');`;
-  const first = (await execute('workflow', {source})).details;
-  assert.equal((await execute('workflow', {source})).details.id, first.id);
+  const first = (await execute('workflow', {source})).value;
+  assert.equal((await execute('workflow', {source})).value.id, first.id);
   assert.equal(calls.length, 1);
   session.setActiveToolsByName(session.getActiveToolNames().filter((name: string) => name !== read));
   await assert.rejects(execute('workflow', {source}), /exceed parent permissions.*claude_jira_get_issue/);
@@ -307,7 +307,7 @@ test('built-in defaults stay bounded and never implicitly include granted connec
   await writeFile(join(cwd, 'input'), 'Built-in tools still work');
   for (const preset of [undefined, 'reader', 'writer']) {
     const child = await execute('subagent', {task: request('read', {path: 'input'}), ...(preset ? {preset} : {})});
-    const task = await completed(child.details.id);
+    const task = await completed(child.value.id);
     assert.equal(task.status, 'succeeded', JSON.stringify(task));
     const result = JSON.parse(task.output);
     assert.deepEqual(result.tools.sort(), preset === 'reader' ? ['read'] : ['bash', 'edit', 'read', 'write']);
@@ -322,9 +322,9 @@ test('reader presets reject built-in and connector writes in both entry points w
     await assert.rejects(execute('subagent', task), new RegExp(`Reader preset.*${name}`));
     await assert.rejects(execute('workflow', {source: `return await api.spawn(${JSON.stringify(task)},'reject');`}), new RegExp(`Reader preset.*${name}`));
   }
-  assert.deepEqual((await execute('subagent_status')).details, []);
+  assert.deepEqual((await execute('subagent_status')).value, []);
   const child = await execute('subagent', {task: request(write), preset: 'writer', tools: [write]});
-  const task = await completed(child.details.id);
+  const task = await completed(child.value.id);
   assert.equal(task.status, 'succeeded', JSON.stringify(task));
   assert.equal(JSON.parse(task.output).results[0].isError, false);
   assert.equal(calls[0].name, write);
@@ -340,13 +340,13 @@ test('active and callable parent permissions both bound connector grants', async
   session.setActiveToolsByName(session.getActiveToolNames().filter((name: string) => name !== read));
   await assert.rejects(execute('subagent', {task: request(), tools: [read]}), /exceed parent permissions.*claude_jira_get_issue/);
   assert.equal(calls.length, 0);
-  assert.deepEqual((await execute('subagent_status')).details, []);
+  assert.deepEqual((await execute('subagent_status')).value, []);
 }));
 
 test('a running child cannot invoke a connector revoked by the parent', async () => fixture(async ({session, execute, completed, calls}) => {
   const child = await execute('subagent', {task: request(read, {issueKey: 'BBA-42'}, 300), tools: [read]});
   session.setActiveToolsByName(session.getActiveToolNames().filter((name: string) => name !== read));
-  const task = await completed(child.details.id);
+  const task = await completed(child.value.id);
   assert.equal(task.status, 'succeeded', JSON.stringify(task));
   const result = JSON.parse(task.output).results[0];
   assert.equal(result.isError, true);
@@ -356,9 +356,9 @@ test('a running child cannot invoke a connector revoked by the parent', async ()
 
 test('workflow children execute connector tools and preserve parent permission errors', async () => fixture(async ({execute, calls}) => {
   const source = (key: string) => `return await api.spawn(${JSON.stringify({task: request(read, {issueKey: key}), preset: 'reader', tools: [read]})},'jira');`;
-  const accepted = (await execute('workflow', {source: source('BBA-42')})).details;
+  const accepted = (await execute('workflow', {source: source('BBA-42')})).value;
   assert.equal(JSON.parse(accepted.output).results[0].isError, false);
-  const denied = (await execute('workflow', {source: source('DENIED')})).details;
+  const denied = (await execute('workflow', {source: source('DENIED')})).value;
   const result = JSON.parse(denied.output).results[0];
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /Parent connector permission denied/);
@@ -371,7 +371,7 @@ test('a rejected selection names unavailable and disallowed tools, returns a nor
   assert.match(rejected.content[0].text, /Unavailable.*missing_connector/);
   assert.match(rejected.content[0].text, /Disallowed.*ungranted_connector/);
   assert.match(rejected.content[0].text, /subagents.json.*\/reload/);
-  assert.deepEqual((await execute('subagent_status')).details, []);
+  assert.deepEqual((await execute('subagent_status')).value, []);
   const continued = await parentTurn(read, {issueKey: 'BBA-7'});
   assert.equal(continued.isError, false);
   assert.equal(calls.length, 1);
@@ -384,7 +384,7 @@ for (const [runtime, binary] of [['SDK', undefined], ['installed Pi', process.en
     const child = await execute('subagent', {task: request(write, args), tools: [write],
       ...(binary ? {extensions: [new URL('./fixtures/delegated-provider.mjs', import.meta.url).pathname]} : {}),
     });
-    const task = await completed(child.details.id);
+    const task = await completed(child.value.id);
     assert.equal(task.status, 'succeeded', JSON.stringify(task));
     const result = JSON.parse(task.output).results[0];
     assert.equal(result.isError ?? false, !approved);

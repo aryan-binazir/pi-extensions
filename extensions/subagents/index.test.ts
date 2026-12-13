@@ -9,7 +9,7 @@ import type { Host } from './test-support.ts';
 import { withPi } from '../../tests/pi-session.ts';
 import subagents from './index.ts';
 import { FramedPanel } from '../framed-panel.ts';
-import { until, withHost } from './test-support.ts';
+import { parsed, until, withHost } from './test-support.ts';
 
 const echoArgs = `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:JSON.stringify({args:process.argv.slice(2),cwd:process.cwd()})}],usage:{input:3,output:4}}}));`;
 
@@ -37,13 +37,25 @@ test('registered background tool launches tool-limited Pi and pushes completion 
   withHost({prefix: 'subagent-extension-', pi: echoArgs, ctx: {hasUI: false}}, async ({cwd, execute, notifications, tools}) => {
     const response = await execute('subagent', {task: 'Read synthetic checkout', preset: 'reader'});
     const guidance = tools.get('subagent').promptGuidelines;
-    assert.equal(JSON.parse(response.content[0].text).notification, guidance[0]);
+    assert.match(guidance[0], /Completion results are pushed automatically/);
+    assert.deepEqual(response.value, {id: response.value.id, status: 'queued', notification: 'Completion is pushed automatically; do not poll.'});
+    assert.equal(response.details, undefined);
     const completion = await until(() => notifications[0], 'the completion notification', 5000);
     assert.deepEqual(completion.options, {triggerTurn: true, deliverAs: 'followUp'});
     assert.equal(completion.type, 'subagent-complete');
     assert.equal(completion.task.status, 'succeeded');
-    assert.equal(completion.task.id, response.details.id);
-    assert.deepEqual(completion.task.usage, {input: 3, output: 4});
+    assert.equal(completion.task.id, response.value.id);
+    const acted = ['id', 'model', 'output', 'profile', 'status', 'task', 'thinking'];
+    assert.deepEqual(Object.keys(completion.task).sort(), acted);
+    assert.equal(completion.message.details, undefined);
+    const [row] = (await execute('subagent_status')).value;
+    assert.deepEqual(Object.keys(row).sort(), [...acted, 'outputLength', 'outputTruncated'].sort());
+    const detail = await execute('subagent_status', {id: response.value.id});
+    assert.equal(detail.details, undefined);
+    assert.deepEqual(detail.value.usage, {input: 3, output: 4});
+    assert.equal(detail.value.cwd, await realpath(cwd));
+    assert.equal(detail.value.owner, 'parent');
+    assert.match(detail.value.configProvenance.config, /^[0-9a-f]{64}$/);
     const child = JSON.parse(completion.task.output);
     assert.equal(child.cwd, await realpath(cwd));
     assertChildTools(child, ['read', 'grep', 'find', 'ls']);
@@ -69,9 +81,9 @@ test('RPC UI approves extensions once per real spawn and reauthorizes cached wor
         confirm: async title => { approvals.push(title); return title.includes('child extensions') ? allowExtensions : true; },
       } };
     } }, async ({ cwd, session, runner }) => {
-      const execute = (name: string, args: Record<string, unknown> = {}) => session.getToolDefinition(name)!.execute(name, args, undefined, undefined, runner.createToolContext(name, undefined));
+      const execute = async (name: string, args: Record<string, unknown> = {}) => parsed(await session.getToolDefinition(name)!.execute(name, args, undefined, undefined, runner.createToolContext(name, undefined)));
       const tasks = async () => {
-        const value = (await execute('subagent_status')).details;
+        const value = (await execute('subagent_status')).value;
         assert.ok(Array.isArray(value));
         return value;
       };
@@ -106,7 +118,7 @@ test('children keep running until a committed shutdown reaps them', async () =>
     const launch = () => execute('subagent', {task: 'wait', preset: 'reader'});
     await launch();
     await launch();
-    const status = async () => (await execute('subagent_status')).details;
+    const status = async () => (await execute('subagent_status')).value;
     const running = await until(async () => {
       const tasks = await status();
       return tasks.every((task: {output: string}) => task.output) ? tasks : undefined;
@@ -130,7 +142,7 @@ test('standalone registered subagents and workflows inherit active builtins and 
     const directChild = async (preset?: string) => {
       const response = await direct({task: 'valid direct child', preset});
       const task = await until(async () => {
-        const value = (await execute('subagent_status', {id: response.details.id})).details;
+        const value = (await execute('subagent_status', {id: response.value.id})).value;
         assert.ok(['queued', 'running', 'succeeded'].includes(value.status), JSON.stringify(value));
         return value.status === 'succeeded' ? value : undefined;
       }, 'the direct child to succeed', 5000);
@@ -144,7 +156,7 @@ test('standalone registered subagents and workflows inherit active builtins and 
     await assert.rejects(workflow(`return await api.spawn({task:'escape',cwd:${JSON.stringify(tmpdir())}},'escape');`), /escapes workflow cwd/);
     for (const preset of [undefined, 'reader', 'writer']) {
       const response = await workflow(`return await api.spawn(${JSON.stringify({task: 'valid', preset})},'valid');`);
-      const child = JSON.parse(response.details.output);
+      const child = JSON.parse(response.value.output);
       assertChildTools(child, ['read']);
       assertChildTools(await directChild(preset), ['read']);
       assert.equal(child.cwd, await realpath(cwd));
@@ -152,7 +164,7 @@ test('standalone registered subagents and workflows inherit active builtins and 
     active = ['subagent', 'workflow'];
     for (const preset of [undefined, 'reader', 'writer']) {
       const response = await workflow(`return await api.spawn(${JSON.stringify({task: 'reason only', preset})},'reason');`);
-      assertChildTools(JSON.parse(response.details.output), []);
+      assertChildTools(JSON.parse(response.value.output), []);
       assertChildTools(await directChild(preset), []);
     }
     await assert.rejects(workflow('return await api.readFile("input");'), /outside parent permissions/);
@@ -224,7 +236,7 @@ for (const tool of ['workflow', 'subagent']) {
             await Promise.resolve();
             assert.equal(mode.focus, mode.editor, 'late submission cannot reopen a dialog');
           }
-          assert.deepEqual((await host.execute('subagent_status')).details, []);
+          assert.deepEqual((await host.execute('subagent_status')).value, []);
         } finally {
           dialog.handleInput('\x1b');
         }
@@ -249,7 +261,7 @@ for (const edit of ['unchanged', 'changed', 'cancelled']) {
       host.ctx.ui.confirm = async () => { confirmations++; return true; };
       const run = host.execute('workflow', {source: 'return 1;'});
       if (edit === 'unchanged') {
-        assert.equal((await run).details, 1);
+        assert.equal((await run).value, 1);
         assert.equal(confirmations, 1);
       } else {
         await assert.rejects(run, /explicit source approval/);
@@ -291,7 +303,7 @@ for (const approval of ['execution', 'replay', 'cached child extensions']) {
         };
         host.ctx.ui.confirm = async () => true;
         if (approval !== 'execution') await host.execute('workflow', {source});
-        const before = (await host.execute('subagent_status')).details.length;
+        const before = (await host.execute('subagent_status')).value.length;
         host.ctx.ui.confirm = (title: string, message: string, opts: any) => {
           const wait = approval === 'execution' ? title.startsWith('Execute')
             : approval === 'replay' ? title.startsWith('Replay') : title.startsWith('Approve workflow child');
@@ -310,7 +322,7 @@ for (const approval of ['execution', 'replay', 'cached child extensions']) {
           assert.equal(mode.focus, mode.editor);
           assert.equal(mode.editor.getText(), 'parent draft');
           dialog.handleInput('\r');
-          assert.equal((await host.execute('subagent_status')).details.length, before);
+          assert.equal((await host.execute('subagent_status')).value.length, before);
         } finally {
           dialog.handleInput('\x1b');
         }
@@ -342,7 +354,7 @@ for (const trusted of [false, true]) {
         await until(() => restarted, 'the synthetic external editor to finish');
         assert.equal(await readFile(join(host.cwd, 'editor-used'), 'utf8'), trusted === true ? 'project' : 'global');
         dialog.handleInput('\r');
-        assert.equal((await run).details, 1);
+        assert.equal((await run).value, 1);
       } finally {
         dialog.handleInput('\x1b');
         await run.catch(() => {});
@@ -373,14 +385,14 @@ test('source review external editor respects runtime settings on the real Pi hos
     mode.ui.stop = () => {};
     mode.ui.start = () => { restarted = true; };
     mode.keybindings.matches = (data: string, action: string) => data === '\x07' && action === 'app.editor.external';
-    const run = session.getToolDefinition('workflow')!.execute('workflow', { source: 'return 1;', timeout: 5000 }, undefined, undefined, runner.createToolContext('workflow', undefined));
+    const run = session.getToolDefinition('workflow')!.execute('workflow', { source: 'return 1;', timeout: 5000 }, undefined, undefined, runner.createToolContext('workflow', undefined)).then(parsed);
     const dialog = await until(() => mode.focus instanceof ExtensionEditorComponent && mode.focus, 'source review');
     dialog.handleInput('\x07');
     try {
       await until(() => restarted, 'the synthetic external editor to finish');
       assert.equal(await readFile(join(cwd, 'editor-used'), 'utf8'), 'runtime');
       dialog.handleInput('\r');
-      assert.equal((await run).details, 1);
+      assert.equal((await run).value, 1);
     } finally {
       dialog.handleInput('\x1b');
       await run.catch(() => {});
@@ -416,7 +428,7 @@ for (const firstTool of ['subagent', 'workflow']) {
           secondDialog.handleInput('\r');
           const launched = await second;
           const finished = await until(async () => {
-            const task = (await host.execute('subagent_status', {id: launched.details.id})).details;
+            const task = (await host.execute('subagent_status', {id: launched.value.id})).value;
             return task.status === 'succeeded' ? task : undefined;
           }, 'the approved remaining child to finish');
           assert.equal(finished.status, 'succeeded');
@@ -443,8 +455,8 @@ test('an admission expiring while queued leaves the active approval usable', asy
       assert.deepEqual(mode.editorContainer.children, [dialog]);
       dialog.handleInput('\r');
       const launched = await active;
-      await until(async () => (await host.execute('subagent_status', {id: launched.details.id})).details.status === 'succeeded', 'the active child to finish');
-      const tasks = (await host.execute('subagent_status')).details;
+      await until(async () => (await host.execute('subagent_status', {id: launched.value.id})).value.status === 'succeeded', 'the active child to finish');
+      const tasks = (await host.execute('subagent_status')).value;
       assert.deepEqual(tasks.map((task: {task: string}) => task.task), ['active']);
       assert.equal(mode.focus, mode.editor);
     } finally {
@@ -472,7 +484,7 @@ for (const stop of ['escape', 'owner', 'timeout', 'submit']) {
       if (stop === 'owner') controller.abort();
       else if (stop === 'escape') dialog.handleInput('\x1b');
       else if (stop === 'submit') dialog.handleInput('\r');
-      if (stop === 'submit') assert.equal((await run).details, 1);
+      if (stop === 'submit') assert.equal((await run).value, 1);
       else await assert.rejects(run);
       assert.equal(host.ctx.ui.getEditorText(), draft);
       assert.equal(mode.focus, mode.editor);
@@ -512,10 +524,10 @@ test('real Pi subagent widget follows the shared panel and alt+r toggles both st
         setWidget: (_key, value) => { component = typeof value === 'function' ? value({ terminal: { rows: 24 } } as any, theme as any) : undefined; },
       } };
     } }, async ({ session, runner }) => {
-      const execute = (name: string, args: Record<string, unknown>) => session.getToolDefinition(name)!.execute(name, args, undefined, undefined, runner.createToolContext(name, undefined));
+      const execute = async (name: string, args: Record<string, unknown>) => parsed(await session.getToolDefinition(name)!.execute(name, args, undefined, undefined, runner.createToolContext(name, undefined)));
       const task = 'Inspect 界 🧪';
       const launched = await execute('subagent', { task, preset: 'reader' });
-      const { id } = launched.details as { id: string };
+      const { id } = launched.value as { id: string };
       const panel = new FramedPanel('alt+r', 'truncate');
       const content = { summary: `Subagents · 1 running · 0 queued · ${blue('alt+r')}`, title: `Subagents · 1 active · ${blue('alt+r')}`, rows: [`${id.slice(0, 8)} · ${blue('running')} · ${task}`], maxHeight: 12 };
       const toggle = runner.getShortcuts({}).get('alt+r')!;
@@ -547,7 +559,7 @@ test('subagent panel uses terminal labels without changing task briefs', async (
     const painted = widgets.get('interactive-tools:subagents')!.join('\n');
     assert.match(painted, /Task name/);
     assert.ok(!painted.includes('\u202e'));
-    assert.equal((await execute('subagent_status', {id: response.details.id})).details.task, task);
+    assert.equal((await execute('subagent_status', {id: response.value.id})).value.task, task);
   }));
 
 test('the active panel caps its height, lists running children first, and fits narrow widths', async () =>
@@ -560,7 +572,7 @@ test('the active panel caps its height, lists running children first, and fits n
       for (const line of lines) assert.equal(visibleWidth(line), width);
       return lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
     };
-    const spawn = async (task: string, preset = 'reader'): Promise<string> => (await execute('subagent', {task, preset})).details.id;
+    const spawn = async (task: string, preset = 'reader'): Promise<string> => (await execute('subagent', {task, preset})).value.id;
     const writer = await spawn('hold', 'writer');
     const queuedWriter = await spawn('hold', 'writer');
     const readers = [await spawn(`${'x'.repeat(99)}😀 cut inside the emoji`)];
@@ -613,8 +625,8 @@ test('the active panel caps its height, lists running children first, and fits n
 
 test('the short ID shown in the panel cancels its task, and an ambiguous prefix cancels nothing', async () =>
   withHost({prefix: 'subagent-short-id-', pi: 'setInterval(()=>{},1000)'}, async ({ctx, execute, commands, shortcuts, widgets, uiNotices}) => {
-    const spawn = async (): Promise<string> => (await execute('subagent', {task: 'hold', preset: 'reader'})).details.id;
-    const status = async (id: string) => (await execute('subagent_status', {id})).details.status;
+    const spawn = async (): Promise<string> => (await execute('subagent', {task: 'hold', preset: 'reader'})).value.id;
+    const status = async (id: string) => (await execute('subagent_status', {id})).value.status;
     const viaCommand = await spawn(), viaTool = await spawn();
     await shortcuts.get('alt+r').handler(ctx);
     const shown = widgets.get('interactive-tools:subagents')!.slice(2, 4).map(row => /│ (\S+) · /.exec(row)![1]);
@@ -622,19 +634,43 @@ test('the short ID shown in the panel cancels its task, and an ambiguous prefix 
     await commands.get('subagents').handler(`cancel ${shown[0]}`, ctx);
     assert.equal(uiNotices.at(-1), 'Cancellation completed');
     assert.equal(await status(viaCommand), 'cancelled');
-    assert.equal((await execute('subagent_cancel', {id: shown[1]})).details.cancelled, true);
+    assert.equal((await execute('subagent_cancel', {id: shown[1]})).value.cancelled, true);
     assert.equal(await status(viaTool), 'cancelled');
-    assert.equal((await execute('subagent_cancel', {id: ''})).details.cancelled, false);
+    assert.equal((await execute('subagent_cancel', {id: ''})).value.cancelled, false);
 
     const ids: string[] = [];
     for (let i = 0; i < 17; i++) ids.push(await spawn());
     const shared = [...'0123456789abcdef'].find(digit => ids.filter(id => id.startsWith(digit)).length > 1)!;
     const matching = ids.filter(id => id.startsWith(shared));
-    const refused = (await execute('subagent_cancel', {id: shared})).details;
+    const refused = (await execute('subagent_cancel', {id: shared})).value;
     assert.equal(refused.cancelled, false);
     assert.match(refused.error, new RegExp(`matches ${matching.length} active tasks`));
     await commands.get('subagents').handler(`cancel ${shared}`, ctx);
     assert.match(uiNotices.at(-1)!, new RegExp(`matches ${matching.length} active tasks`));
     for (const id of matching) assert.match(await status(id), /^(running|queued)$/);
-    assert.equal((await execute('subagent_cancel', {id: ids[0]})).details.cancelled, true, 'a full ID still cancels');
+    assert.equal((await execute('subagent_cancel', {id: ids[0]})).value.cancelled, true, 'a full ID still cancels');
+  }));
+
+test('completion notices and status results render one row per task until expanded', async () =>
+  withHost({prefix: 'subagent-render-', ctx: {hasUI: false}}, async ({messageRenderers, tools}) => {
+    initTheme('dark', false);
+    const theme = {fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text};
+    const lines = (component: {render(width: number): string[]}) => component.render(400).map(line => line.replace(/\x1b\[[0-9;]*m/g, '').trim()).filter(Boolean);
+    const first = {id: '11111111-aaaa', status: 'succeeded', output: 'First *line*\nsecond line'};
+    const batch = JSON.stringify({tasks: [first, {id: '22222222-bbbb', status: 'failed', error: 'Child exited with code 2', output: ''}], additionalCompletions: 2});
+    const notice = (content: string, expanded: boolean) => lines(messageRenderers.get('subagent-complete')({customType: 'subagent-complete', content}, {expanded, outputPad: 1}, theme));
+    const collapsed = notice(batch, false);
+    assert.deepEqual(collapsed.slice(0, 4), ['[subagent-complete]', '11111111 · succeeded · First *line*', '22222222 · failed · Child exited with code 2', '… 2 more']);
+    assert.equal(collapsed.length, 5);
+    assert.match(collapsed[4], /to expand\)$/);
+    assert.deepEqual(notice(JSON.stringify(first), false).slice(0, 2), ['[subagent-complete]', '11111111 · succeeded · First *line*']);
+    assert.equal(notice(batch, true).join(''), `[subagent-complete]${batch}`);
+
+    const status = (name: string, texts: string[], expanded: boolean) => lines(tools.get(name).renderResult({content: texts.map(text => ({type: 'text', text}))}, {expanded, isPartial: false}, theme));
+    const page = JSON.stringify([first, {id: '33333333-cccc', status: 'running', output: ''}]);
+    assert.deepEqual(status('subagent_status', [page, 'Luna tracker idle'], false).slice(0, 3), ['11111111 · succeeded · First *line*', '33333333 · running', 'Luna tracker idle']);
+    assert.deepEqual(status('subagent_status', [page, 'Luna tracker idle'], true), [page, 'Luna tracker idle']);
+    const large = JSON.stringify({report: 'x'.repeat(2000)});
+    assert.deepEqual(status('workflow', [large], false).slice(0, 1), [`${large.slice(0, 300)}…`]);
+    assert.equal(status('workflow', [large], true).join(''), large);
   }));

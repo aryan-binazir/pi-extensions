@@ -189,7 +189,7 @@ test('registered workflow children with large output and stderr journal bounded 
   const pi = `require('node:fs').appendFileSync('launches.log','x');process.stderr.write('e'.repeat(100000));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'\u754c'.repeat(60000)}]}}));`;
   await withHost({prefix: 'workflow-large-children-', pi, tools: ['read']}, async host => {
     const source = "const seen = []; for (let i = 0; i < 6; i++) { const r = await api.spawn({task: 'large ' + i, preset: 'reader'}, 's' + i); seen.push([r.id, r.status, r.task, r.output.length, r.stderr]); } return seen;";
-    const first = (await host.execute('workflow', {source})).details;
+    const first = (await host.execute('workflow', {source})).value;
     assert.equal(first.length, 6);
     for (const [, status, , length, stderr] of first) {
       assert.equal(status, 'succeeded');
@@ -199,7 +199,7 @@ test('registered workflow children with large output and stderr journal bounded 
     const sizes = await stageFiles(join(host.agentDir, 'workflow-journals'));
     assert.equal(sizes.length, 6);
     assert.ok(sizes.every(size => size < 180000 + 8192));
-    assert.deepEqual((await host.execute('workflow', {source})).details, first);
+    assert.deepEqual((await host.execute('workflow', {source})).value, first);
     assert.equal(await readFile(join(host.cwd, 'launches.log'), 'utf8'), 'x'.repeat(6));
   });
 });

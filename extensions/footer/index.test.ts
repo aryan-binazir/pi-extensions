@@ -270,6 +270,54 @@ test('no PR and merged or closed PRs are asked about again after ten minutes, or
   await h.emit('session_shutdown', ctx);
 });
 
+test('a command that names a PR where it cannot be read brings the ten minutes back to one, without a lookup of its own', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { mentionsPullRequest } = await import('./pull-request.ts');
+  for (const command of ['url="$(gh pr create --draft)"', 'bash -c "gh pr create"', 'timeout 60 gh pr create', '(gh pr close 3)', 'if true; then git push; fi', 'gh pr view', 'gh -R o/r pr checks']) {
+    assert.equal(mentionsPullRequest(command), true, command);
+  }
+  for (const command of ['git status', 'gh issue list', 'npm test', 'echo push\ngit status', 'b=$(git branch --show-current)']) assert.equal(mentionsPullRequest(command), false, command);
+  let created = false, asked = 0;
+  const h = harness(async () => {
+    asked++;
+    return created
+      ? { stdout: JSON.stringify({ number: 5, url: 'https://github.com/owner/repo/pull/5', state: 'OPEN', isDraft: false, headRefName: 'unsure' }), stderr: '', code: 0, killed: false }
+      : { stdout: '', stderr: 'no pull requests found for branch "unsure"', code: 1, killed: false };
+  });
+  let factory: Parameters<ExtensionContext['ui']['setFooter']>[0];
+  const ctx = { ...h.ctx, mode: 'tui' as const, model: undefined, getContextUsage: () => undefined, modelRegistry: { isUsingOAuth: () => false },
+    sessionManager: { getCwd: () => '/workspace/unsure-test', getSessionName: () => undefined, getSessionId: () => 'session', getLeafId: () => null, getEntries: () => [] },
+    ui: { ...h.ctx.ui, setFooter: (next: typeof factory) => { factory = next; } } } as unknown as ExtensionContext;
+  await h.emit('session_start', ctx);
+  const data = { getGitBranch: () => 'unsure', getAvailableProviderCount: () => 1, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {} };
+  const footer = factory!({ requestRender: () => {} } as never, { fg: (_color: string, text: string) => text } as never, data);
+  footer.render(120);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  const turn = async () => { await h.emit('agent_end', ctx); t.mock.timers.tick(1500); await new Promise(setImmediate); };
+  t.mock.timers.tick(61000); await turn();
+  assert.equal(asked, 1, 'no PR is kept past a minute');
+  created = true;
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'url="$(gh pr create --draft)"' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1, 'the mention forces nothing');
+  await turn();
+  assert.equal(asked, 2, 'the turn end looks again, as the answer is over a minute old');
+  assert.match(stripVTControlCharacters(footer.render(120)[0]), /\(unsure\) #5\s+Auto: unavailable$/);
+  created = false;
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'git push' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  t.mock.timers.tick(61000); await turn();
+  t.mock.timers.tick(61000); await turn();
+  assert.equal(asked, 4, 'settled again on no PR');
+  await h.emit('user_bash', ctx, { type: 'user_bash', command: 'gh pr view', excludeFromContext: false, cwd: '/workspace/unsure-test' });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 4);
+  await turn();
+  assert.equal(asked, 5, 'a ! command that names a PR does the same');
+  footer.dispose?.();
+  await h.emit('session_shutdown', ctx);
+});
+
 test('mutation command words handle quoting, assignments, global flags and command chains', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
   const { changesPullRequest } = await import('./pull-request.ts');
@@ -277,16 +325,14 @@ test('mutation command words handle quoting, assignments, global flags and comma
     'git push', 'git pull', 'git switch main', 'git checkout main', 'git merge topic', 'git rebase main', 'git reset --hard', 'git branch topic',
     'gh pr create --draft', 'gh -R owner/repo pr edit --title x', 'gh --repo=owner/repo pr merge', 'gh pr -R owner/repo close 7',
     'gh pr reopen 7', 'gh pr ready', 'gh pr checkout 7', 'gh pr new --draft', 'gh pr co 7', 'gh pr $SUB', 'gh pr "$(echo create)"',
-    'url=$(gh pr create --draft)', 'url=`gh pr create`', '(gh pr close 3)', '{ gh pr create; }', 'if true; then gh pr merge; fi',
-    'for b in a; do git push; done', 'time gh pr create', '! git push', 'GH_TOKEN=$(token) gh pr create --draft', 'A=$(true) git push',
-    'x=$( gh pr create )', 'url="$(gh pr create --draft)"', 'export URL=$(gh pr create)', 'echo $(gh pr create)', '( gh pr create )',
+    'GH_TOKEN=$(token) gh pr create --draft', 'A=$(true) git push',
     'cd sub && FOO=bar /usr/bin/git -C "folder with space" -c key=value push',
     'command git --no-pager push', 'env FLAG=value git pull', "'git' 'push'", 'git status; gh pr create --draft',
   ]) assert.equal(changesPullRequest(command), true, command);
   for (const command of ['git status', 'git diff', 'git log', 'git -c x=push status', 'echo "git push"', "printf '%s' 'gh pr create'", 'ls .github', 'echo digit', 'rg legit', '# git push',
     'gh pr view', 'gh -R owner/repo pr view', 'gh pr checks --watch', 'gh pr list --state merged', 'gh pr status', 'gh pr diff', 'gh pr', 'gh pr view create',
-    'url=$(gh pr view --json url)', '(gh pr checks)', 'x=git push', 'echo then git push', 'git commit -m "then gh pr create"', 'gh pr list --search "create"',
-    'url="$(gh pr view --json url)"', 'echo "see $(gh pr checks)"', 'gh pr comment -b x', 'gh pr update-branch']) {
+    'gh pr comment -b x', 'gh pr update-branch', 'gh pr view $(git branch --show-current)', 'b=$(git branch --show-current)',
+    "echo 'use `gh pr create` to open'", "git commit -m 'run $(git push) later'", 'url="$(gh pr create --draft)"', 'bash -c "gh pr create"']) {
     assert.equal(changesPullRequest(command), false, command);
   }
 });

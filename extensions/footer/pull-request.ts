@@ -8,7 +8,8 @@ export interface PullRequest { number: number; url: string; state: 'OPEN' | 'CLO
 export interface PullRequests {
   /** Selects a target and schedules a lookup when its cache is stale. */
   get(cwd: string, branch: string | null): PullRequest | undefined;
-  refresh(changed?: boolean): void;
+  /** `true` looks again whatever the answer's age, `false` once it has aged out, and `'unsure'` only ages a no-PR, merged or closed answer after a minute instead of ten. */
+  refresh(changed?: boolean | 'unsure'): void;
   dispose(quit?: boolean): void;
 }
 
@@ -35,44 +36,40 @@ const parse = (result: ExecResult, branch: string): PullRequest | undefined => {
   return { number: pr.number as number, url, state: pr.state as PullRequest['state'], isDraft: pr.isDraft };
 };
 
-const substitution = /^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$\(|`|\()+/;
-const leading = new Set(['{', '(', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', '!', 'command', 'env', '--']);
-/**
- * Whether a command can change the branch or its PR. A command is read at the start of a simple
- * command and of a substitution or subshell, quoted or not; an unreadable gh pr subcommand counts.
- */
+/** Whether a simple command can change the branch or its PR. A gh pr subcommand given by expansion counts. */
 export function changesPullRequest(command: string): boolean {
   return invocations(command).some(invocation => {
-    const words = [...invocation.assignments, invocation.name, ...invocation.args].flatMap(word => /\$\(|`/.test(word) ? word.split(/\s+/).filter(Boolean) : [word]);
-    let first = 0;
-    while (leading.has(words[first]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first] ?? '')) first++;
-    return words.some((start, at) => {
-      if (at !== first && !substitution.test(start)) return false;
-      const name = basename(start.replace(substitution, ''));
-      if (name !== 'git' && name !== 'gh') return false;
-      let i = at + 1;
-      const word = () => {
-        while (words[i]?.startsWith('-')) {
-          const flag = words[i++];
-          if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
-          if (flag === '--') break;
-        }
-        return (words[i++] ?? '').replace(/[)`;]+$/, '');
-      };
-      if (name === 'git') return ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
-      if (word() !== 'pr') return false;
-      const sub = word();
-      return /[$`]/.test(sub) || ['create', 'new', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout', 'co'].includes(sub);
-    });
+    let name = basename(invocation.name), args = invocation.args;
+    if (name === 'command' || name === 'env') {
+      let i = 0;
+      while (args[i] === '--' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[i] ?? '')) i++;
+      name = basename(args[i] ?? ''); args = args.slice(i + 1);
+    }
+    if (name !== 'git' && name !== 'gh') return false;
+    let i = 0;
+    const word = () => {
+      while (args[i]?.startsWith('-')) {
+        const flag = args[i++];
+        if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
+        if (flag === '--') break;
+      }
+      return args[i++] ?? '';
+    };
+    if (name === 'git') return ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
+    if (word() !== 'pr') return false;
+    const sub = word();
+    return /[$`]/.test(sub) || ['create', 'new', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout', 'co'].includes(sub);
   });
 }
+/** Text that names gh pr or git push where changesPullRequest cannot read it, as in `url="$(gh pr create)"` or `bash -c`. */
+export const mentionsPullRequest = (command: string) => /\bgh\b[^\n]*\bpr\b|\bgit\b[^\n]*\bpush\b/.test(command);
 
 interface CachedRequest {
   pr?: PullRequest;
   completed?: number;
   /**
-   * The last lookup found no PR or a merged or closed one without a command having asked for it. That
-   * rarely changes from outside the session, and a command this file cannot read is caught a turn later.
+   * The last lookup found no PR or a merged or closed one, no command had asked for it, and none has
+   * mentioned a PR since. That rarely changes from outside the session.
    */
   settled?: boolean;
   unavailable?: boolean;
@@ -162,6 +159,7 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     },
     refresh(changed = true) {
       if (disposed || offline()) return;
+      if (changed === 'unsure') { if (target) target.entry.settled = false; return; }
       if (!target) { cache.changed ||= changed; return; }
       const entry = target.entry;
       if (changed) { entry.unavailable = false; entry.dirty = true; schedule(); }

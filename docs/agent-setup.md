@@ -290,8 +290,10 @@ After an agent Bash call that can change the branch or its PR: `git push`,
 `checkout`, `co`. When Ar runs one of those with `!` or `!!`, as it starts and
 again after the next turn. And after an agent turn once the last answer is a
 minute old, or ten minutes old when it was no PR or a merged or closed one.
-So a PR opened outside the session, or by something the footer cannot read
-such as a script or `bash -c`, can take ten minutes to appear.
+An answer one of those commands asked for, or one followed by any Bash command
+that names `gh pr` or `git push` (inside `$(...)` or `bash -c`, say), keeps the
+one minute. So a PR opened outside the session, or by a script or tool that
+names neither, can go unseen until the first turn that ends ten minutes on.
 Without a PR, `gh`, sign-in or network, the footer shows no link and no
 error. gh searches the repository it resolves as the base (it prefers an
 `upstream` remote) for a PR whose head branch has the local branch's name; PRs

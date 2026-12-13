@@ -678,8 +678,10 @@ test('completion notices and status results render one row per task until expand
     assert.deepEqual(status('workflow', [report], false).slice(0, 1), [report]);
     const failure = Array.from({length: 30}, (_, index) => `error TS${index}: bad`);
     const brief = status('workflow', [failure.join('\n')], false);
-    assert.deepEqual(brief.slice(0, 10), failure.slice(0, 10));
-    assert.equal(brief.length, 11);
+    assert.deepEqual(brief.slice(0, 12), [...failure.slice(0, 11), '… 19 more lines']);
+    assert.equal(brief.length, 13);
+    const many = Array.from({length: 16}, (_, index) => ({id: `${index}`.padStart(8, '0'), status: 'succeeded', output: 'done'}));
+    assert.deepEqual(notice(JSON.stringify({tasks: many, additionalCompletions: 4}), false).slice(1, 18), [...many.map(task => `${task.id} · succeeded · done`), '… 4 more']);
     const raw = (name: string, text: string) => tools.get(name).renderResult({content: [{type: 'text', text}]}, {expanded: false, isPartial: false}, theme).render(400).join('\n');
     const hostile = raw('workflow', JSON.stringify({id: '\x1b[2J\x1b[Hgone', status: 'ok\x1b]52;c;ZXZpbA==\x07\nsecond', output: 'fine\x1b[31m'}));
     assert.match(hostile.replace(/\x1b\[[0-9;]*m/g, ''), /^gone · ok second · fine *\n/);

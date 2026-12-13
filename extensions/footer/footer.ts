@@ -32,12 +32,14 @@ export function permissionFooter(
   let cacheLines: string[] = [];
   let memo: { sm: ExtensionContext['sessionManager']; id: string; leaf: string | null; count: number; model: ExtensionContext['model'];
     totals: Record<'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'cost', number>;
-    cacheHit: number | undefined; usage: ContextUsage | undefined } | undefined;
+    cacheHit: number | undefined; usage: ContextUsage | undefined; name: string | undefined } | undefined;
   // Usage totals and context usage scan the whole session, but the footer renders every frame. Like
   // Pi's footer, reuse them until the session, leaf, entry count or model changes: entries are
-  // append-only and every append moves the leaf. Pi also keys on a virtual model's routed model,
-  // which extensions cannot see. It follows the latest response, so only a model catalog refresh
-  // between responses can leave its context window stale, until the next entry or leaf move.
+  // append-only and every append moves the leaf. The session name is kept with them: Pi finds it by
+  // scanning entries backwards, and a rename appends an entry. Pi also keys on a virtual model's
+  // routed model, which extensions cannot see. It follows the latest response, so only a model
+  // catalog refresh between responses can leave its context window stale, until the next entry or
+  // leaf move.
   const sessionStats = (ctx: ExtensionContext) => {
     const sm = ctx.sessionManager, id = sm.getSessionId(), leaf = sm.getLeafId(), model = ctx.model;
     // ReadonlySessionManager omits getEntryCount, but Pi hands extensions its SessionManager.
@@ -60,7 +62,7 @@ export function permissionFooter(
       } else if (entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.usage) add(entry.message.usage);
       else if ((entry.type === 'compaction' || entry.type === 'branch_summary') && entry.usage) add(entry.usage);
     }
-    return memo = { sm, id, leaf, count, model, totals, cacheHit, usage: ctx.getContextUsage() };
+    return memo = { sm, id, leaf, count, model, totals, cacheHit, usage: ctx.getContextUsage(), name: sm.getSessionName() };
   };
   const home = process.env.HOME || process.env.USERPROFILE;
   let rawCwd: string | undefined, homeCwd = '';
@@ -79,12 +81,11 @@ export function permissionFooter(
         rawCwd = raw; homeCwd = cwd;
       }
       const cwd = homeCwd;
-      const branch = data.getGitBranch(), name = ctx.sessionManager.getSessionName();
+      const branch = data.getGitBranch(), { totals, cacheHit, usage, name } = sessionStats(ctx);
       const base = terminalLabel(`${cwd}${branch ? ` (${branch})` : ''}`), tail = name ? ` • ${terminalLabel(name)}` : '';
       const pr = pullRequests?.get(raw, branch), label = pr && pullRequestLabel(pr);
       const statuses = data.getExtensionStatuses();
       const auto = terminalLabel(statuses.get(STATUS_KEY) ?? 'Auto: unavailable');
-      const { totals, cacheHit, usage } = sessionStats(ctx);
       const stats: string[] = [];
       for (const [key, prefix] of [['input', '↑'], ['output', '↓'], ['cacheRead', 'R'], ['cacheWrite', 'W']] as const) {
         if (totals[key]) stats.push(`${prefix}${tokens(totals[key])}`);

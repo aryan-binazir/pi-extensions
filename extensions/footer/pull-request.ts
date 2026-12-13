@@ -45,18 +45,24 @@ export function changesPullRequest(command: string): boolean {
     }
     if (name !== 'git' && name !== 'gh') return false;
     let i = 0;
-    while (args[i]?.startsWith('-')) {
-      const flag = args[i++];
-      if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
-      if (flag === '--') break;
-    }
-    return name === 'gh' ? args[i] === 'pr' : ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(args[i]);
+    const word = () => {
+      while (args[i]?.startsWith('-')) {
+        const flag = args[i++];
+        if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '-R', '--repo', '--hostname'].includes(flag)) i++;
+        if (flag === '--') break;
+      }
+      return args[i++];
+    };
+    return name === 'gh' ? word() === 'pr' && ['create', 'merge', 'close', 'reopen', 'ready', 'edit', 'checkout'].includes(word())
+      : ['push', 'pull', 'switch', 'checkout', 'merge', 'rebase', 'reset', 'branch'].includes(word());
   });
 }
 
 interface CachedRequest {
   pr?: PullRequest;
   completed?: number;
+  /** The last lookup answered no PR or a merged or closed one, which rarely changes from outside the session. */
+  settled?: boolean;
   unavailable?: boolean;
   pending?: Promise<void>;
   dirty?: boolean;
@@ -67,7 +73,7 @@ interface RequestCache { entries: Map<string, CachedRequest>; lastKey?: string; 
 const cacheKey = Symbol.for('pi-interactive:footer.pull-requests.v1');
 const unavailable = (message: string) => /ENOENT|command not found|not found in PATH|none of the git remotes|no git remotes found|known GitHub host|not a git repository|not a GitHub (?:host|repository)/i.test(message);
 const offline = () => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? '');
-const stale = (entry: CachedRequest) => entry.completed === undefined || Date.now() - entry.completed >= 60000;
+const stale = (entry: CachedRequest) => entry.completed === undefined || Date.now() - entry.completed >= (entry.settled ? 600000 : 60000);
 
 export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): PullRequests {
   const registry = globalThis as unknown as Record<symbol, RequestCache | undefined>;
@@ -98,9 +104,11 @@ export function pullRequests(exec: ExtensionAPI['exec'], onChange: () => void): 
     entry.pending = Promise.resolve().then(() => exec('gh', args, { cwd, signal, timeout: 10000 }))
       .then(result => {
         entry.unavailable = !result.killed && ((result.code !== 0 && !result.stderr.trim()) || unavailable(result.stderr));
-        if (!result.killed && (result.code === 0 || entry.unavailable || /no pull requests found/i.test(result.stderr))) entry.pr = parse(result, branch);
+        const answered = !result.killed && (result.code === 0 || entry.unavailable || /no pull requests found/i.test(result.stderr));
+        if (answered) entry.pr = parse(result, branch);
+        entry.settled = answered && entry.pr?.state !== 'OPEN';
       })
-      .catch(error => { entry.unavailable = unavailable(String(error)); })
+      .catch(error => { entry.unavailable = unavailable(String(error)); entry.settled = false; })
       .then(() => {
         entry.completed = Date.now(); entry.pending = undefined; entry.controller = undefined;
         for (const listener of entry.listeners) listener(!same(previous, entry.pr));

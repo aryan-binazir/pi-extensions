@@ -446,7 +446,7 @@ describe('PR lookup lifecycle', () => {
     assert.deepEqual(calls, [], 'a branch with a running lookup stays');
     for (const requests of [visitor, holder, waiter, probe, late]) requests.dispose();
   });
-  test('fresh no-PR answers throttle revisits, and stale ones refresh once', async () => {
+  test('no-PR answers throttle revisits for ten minutes, and stale ones refresh once', async () => {
     const gh = fakeGh(), f = fixture(gh.exec);
     f.footer.render(140); await advance();
     await gh.calls[0].answer({ code: 1, stderr: 'no pull requests found' });
@@ -455,12 +455,14 @@ describe('PR lookup lifecycle', () => {
     }
     await advance();
     assert.equal(gh.calls.length, 1, 'a fresh negative answer is reusable');
-    await advance(60000);
-    for (const branch of ['feature', 'other', 'main']) {
-      f.changeBranch(branch); f.footer.render(140);
+    for (const [wait, lookups] of [[60000, 1], [540000, 2]]) {
+      await advance(wait);
+      for (const branch of ['feature', 'other', 'main']) {
+        f.changeBranch(branch); f.footer.render(140);
+      }
+      await advance();
+      assert.equal(gh.calls.length, lookups, 'a negative answer goes stale after ten minutes and gets one lookup');
     }
-    await advance();
-    assert.equal(gh.calls.length, 2, 'a stale negative answer gets one lookup');
     assert.equal(gh.calls[1].args.at(-1), 'main');
     await gh.calls[1].answer({ code: 1, stderr: 'no pull requests found' });
     f.footer.dispose();
@@ -506,7 +508,7 @@ describe('PR lookup lifecycle', () => {
     await gh.calls[0].answer({ code: 1, stderr: 'no pull requests found' });
     const shared = fixture(gh.exec, true);
     shared.footer.render(140);
-    await advance(60000);
+    await advance(600000);
     for (const branch of ['feature', 'other', 'detached']) {
       first.changeBranch(branch); first.footer.render(140);
     }
@@ -683,6 +685,24 @@ test('session stats are reused until the session, leaf, entry count or model cha
   f.footer.invalidate();
   assert.deepEqual(render().work, [1, 1]);
   assert.deepEqual(render().work, [0, 0]);
+  f.footer.dispose();
+});
+
+test('the session name is read once per session change, not per frame, and follows a rename', () => {
+  const f = fixture(), manager = SessionManager.inMemory('/workspace/project');
+  let reads = 0;
+  const getSessionName = manager.getSessionName.bind(manager);
+  manager.getSessionName = () => { reads++; return getSessionName(); };
+  f.ctx.sessionManager = manager;
+  const row = () => stripVTControlCharacters(f.footer.render(140)[0]).replace(/\s+Auto:.*$/, '');
+  assert.equal(row(), '/workspace/project (main)');
+  for (const width of [140, 80, 140]) f.footer.render(width);
+  assert.equal(reads, 1);
+  manager.appendSessionInfo('Renamed');
+  assert.equal(row(), '/workspace/project (main) • Renamed');
+  manager.appendSessionInfo('');
+  assert.equal(row(), '/workspace/project (main)');
+  assert.equal(reads, 3);
   f.footer.dispose();
 });
 

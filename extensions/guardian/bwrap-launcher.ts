@@ -122,8 +122,20 @@ export interface BwrapCapabilities {
   supportsPerms: boolean;
 }
 
-const capabilityCache = new Map<string, BwrapCapabilities | undefined>();
+const CAPABILITIES = Symbol.for('pi-interactive:guardian.bwrap-capabilities.v1');
+const unusable = new Set<string>();
 const capabilityProbes = new Map<string, { controller: AbortController; result: Promise<BwrapCapabilities | undefined>; waiters: number }>();
+
+/** Names this build of the program at `path`, so a replaced binary is probed again; undefined when it is missing. */
+export function bwrapIdentity(path: string): string | undefined {
+  try { const info = statSync(path); return `${path}:${info.ino}:${info.mtimeMs}:${info.size}`; } catch { return undefined; }
+}
+
+/** Usable builds, kept for the process so `/reload` does not ask again; plain data, as it outlives this module. */
+function knownCapabilities(): Map<string, BwrapCapabilities> {
+  const registry = globalThis as unknown as Record<symbol, Map<string, BwrapCapabilities> | undefined>;
+  return registry[CAPABILITIES] ??= new Map();
+}
 
 /**
  * What `bwrap --help` lists. Codex requires `--as-pid-1` (bubblewrap 0.8) and `--perms`; Guardian installs seccomp
@@ -131,9 +143,10 @@ const capabilityProbes = new Map<string, { controller: AbortController; result: 
  */
 export async function bwrapCapabilities(path: string, signal?: AbortSignal): Promise<BwrapCapabilities | undefined> {
   signal?.throwIfAborted();
-  let key: string;
-  try { const info = statSync(path); key = `${path}:${info.ino}:${info.mtimeMs}:${info.size}`; } catch { return undefined; }
-  if (capabilityCache.has(key)) return capabilityCache.get(key);
+  const key = bwrapIdentity(path);
+  if (!key || unusable.has(key)) return undefined;
+  const known = knownCapabilities().get(key);
+  if (known) return known;
   let probe = capabilityProbes.get(key);
   if (!probe) {
     const controller = new AbortController();
@@ -141,7 +154,9 @@ export async function bwrapCapabilities(path: string, signal?: AbortSignal): Pro
       const help = `${result.stdout}\n${result.stderr}`;
       const capabilities = result.spawnError || result.timedOut || result.aborted || !help.includes('--as-pid-1')
         ? undefined : { supportsPerms: help.includes('--perms') };
-      if (!controller.signal.aborted) capabilityCache.set(key, capabilities);
+      if (!controller.signal.aborted) {
+        if (capabilities) knownCapabilities().set(key, capabilities); else unusable.add(key);
+      }
       return capabilities;
     }).finally(() => { if (capabilityProbes.get(key)?.controller === controller) capabilityProbes.delete(key); });
     probe = { controller, result, waiters: 0 };

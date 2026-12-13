@@ -456,3 +456,48 @@ test('a probe that found a sandbox is kept for the process; one that found none 
   assert.match(String(failed), /synthetic probe failure/);
   assert.equal(probes.has(failing), false, 'a failed probe is looked for again too');
 });
+
+test('a reload reuses a proven proc mount, but not one refused, failed or proven by a replaced bwrap', { skip: process.platform !== 'linux' && 'bubblewrap is Linux-only' }, async t => {
+  const cwd = tempDir(t), dir = tempDir(t), count = join(dir, 'probes'), outcome = join(dir, 'outcome'), launcher = join(dir, 'bwrap');
+  isolatedRegistry(t);
+  const install = (note = '') => {
+    writeFileSync(launcher, `#!/bin/sh
+${note}
+if [ "$1" = "--help" ]; then printf '%s\\n' --as-pid-1 --perms; exit 0; fi
+for arg do
+  if [ "$arg" = "--seccomp" ]; then printf '%s\\n' "$@"; exit 0; fi
+done
+printf . >> '${count}'
+. '${outcome}'
+`);
+    chmodSync(launcher, 0o755);
+  };
+  const previousPath = process.env.PATH;
+  process.env.PATH = dir;
+  t.after(() => { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; });
+  let round = 0;
+  const reload = async () => (await import(`./sandbox.ts?reload=${++round}`) as typeof import('./sandbox.ts')).bubblewrapSandbox({ program: launcher, source: 'system' });
+  /** Whether the command was given a fresh `/proc`, and how many preflights have run so far. */
+  const launch = async (instance: PlatformSandbox) => {
+    const result = await runSandboxed(instance, ['/bin/true'], { mode: 'read-only', networkAccess: false }, { cwd, env: process.env, timeoutMs: 10_000, maxBytes: 4096 });
+    assert.equal(result.exitCode, 0, result.stderr || result.spawnError);
+    return [result.stdout.split('\n').includes('--proc'), readFileSync(count, 'utf8').length];
+  };
+
+  install();
+  writeFileSync(outcome, "echo 'bwrap: something else broke' >&2; exit 1");
+  const first = await reload();
+  assert.deepEqual(await launch(first), [true, 1]);
+  assert.deepEqual(await launch(first), [true, 2], 'a failed preflight proves nothing, even within one module instance');
+
+  writeFileSync(outcome, `echo "bwrap: Can't mount proc on /newroot/proc: Operation not permitted" >&2; exit 1`);
+  assert.deepEqual(await launch(first), [false, 3]);
+  assert.deepEqual(await launch(first), [false, 3]);
+  writeFileSync(outcome, 'exit 0');
+  assert.deepEqual(await launch(await reload()), [true, 4], 'a reload looks past a kept refusal');
+  assert.deepEqual(await launch(await reload()), [true, 4], 'a reload keeps a proven mount');
+
+  install('# a newer build');
+  writeFileSync(outcome, `echo "bwrap: Can't mount proc on /newroot/proc: Operation not permitted" >&2; exit 1`);
+  assert.deepEqual(await launch(await reload()), [false, 5], 'a replaced bwrap is probed again');
+});

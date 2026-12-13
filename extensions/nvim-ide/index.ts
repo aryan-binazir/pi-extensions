@@ -79,6 +79,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
   let generation = 0;
   let ctx: ExtensionContext | undefined;
   let sessionCwd = '';
+  let linked = false;
   const workspaceCwd = () => sessionCwd;
   const warn = (message: string) => { try { if (ctx?.hasUI) ctx.ui.notify(message, 'warning'); } catch {} };
   const follow = new FollowQueue({ link: () => link, cwd: workspaceCwd, following, warn });
@@ -96,6 +97,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
   pi.on('session_start', async (_event, context) => {
     follow.reset();
     editPaths.clear();
+    linked = false;
     ctx = context;
     paint({ connected: false, mentions: 0 });
     const previous = link, mine = ++generation;
@@ -105,6 +107,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
     sessionCwd = context.cwd;
     const current = new IdeLink({ cwd: workspaceCwd, onChange: state => {
       if (link !== current) return;
+      linked ||= state.connected;
       if (!state.connected || shown === undefined) paint(state);
       else if (!paintTimer && statusText(state) !== shown) {
         paintTimer = setTimeout(() => { paintTimer = undefined; if (link === current) paint(current.state); }, 300);
@@ -127,7 +130,7 @@ export default function nvimIde(pi: ExtensionAPI): void {
     const notices: string[] = [];
     if (batch.undelivered) notices.push(`${batch.undelivered} editor send${batch.undelivered === 1 ? '' : 's'} could not be resolved. Re-send the file from the editor.`);
     if (batch.dropped) notices.push(`${batch.dropped} editor send${batch.dropped === 1 ? '' : 's'} dropped because the queue was full or initialization was interrupted. Re-send the file from the editor.`);
-    const snapshot = await editorContext(current.state, batch.mentions.map(mention => ({ mention })), notices, deliveredAmbient(context));
+    const snapshot = await editorContext(current.state, batch.mentions.map(mention => ({ mention })), notices, linked ? deliveredAmbient(context) : '');
     if (link !== current) return;
     if (snapshot.omittedReferences) notices.push(`${snapshot.omittedReferences} editor references omitted by the context budget. Re-send fewer files.`);
     if (notices.length) warn(notices.join('\n'));

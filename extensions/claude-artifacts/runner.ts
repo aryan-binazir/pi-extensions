@@ -168,7 +168,8 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
   const handshake = `PIJOB ${randomBytes(16).toString('hex')}: carry out the Pi artifact job instruction supplied in the hook context for this prompt. If no such instruction is present, do nothing and reply "no job".`;
   const policy = createPolicy(plan), responses: unknown[] = [], written: { transcript?: unknown; scratchpad?: unknown } = {};
   let started = false, settled = false, settle!: (outcome: Settle) => void;
-  const outcome = new Promise<Settle>(resolve => { settle = value => { settled = true; resolve(value); }; });
+  const watchAbort = new AbortController();
+  const outcome = new Promise<Settle>(resolve => { settle = value => { settled = true; watchAbort.abort(); resolve(value); }; });
   const fail = (message: string): Settle => ({ ok: false, error: new Error(message) });
   const done = { continue: false, stopReason: 'Pi artifact job finished.' };
 
@@ -221,7 +222,8 @@ async function runSession(plan: Plan, jobDir: string, { signal, stopAfter }: Con
     const deadline = Date.now() + START_TIMEOUT_MS;
     const paneDead = ['display-message', '-p', '-t', 'job', '#{pane_dead}'], capture = ['capture-pane', '-p', '-t', 'job'];
     while (!settled) {
-      await delay(250);
+      await delay(250, undefined, { signal: watchAbort.signal }).catch(() => {});
+      if (settled) return;
       const withScreen = !started;
       const output = await tmux(...paneDead, ...withScreen ? [';', ...capture] : []).catch(() => '1');
       const flagEnd = output.indexOf('\n'), dead = (flagEnd < 0 ? output : output.slice(0, flagEnd)).trim() === '1';

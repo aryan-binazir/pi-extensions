@@ -367,7 +367,7 @@ test('a worker holding typed-array memory past the cap is killed with a clear er
   const {setInterval: realSet, clearInterval: realClear} = globalThis;
   const watching = new Set<unknown>();
   let watched = 0;
-  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => { const timer = realSet(...args); watching.add(timer); watched++; return timer; }) as typeof setInterval;
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => { assert.equal(args[1], 250); const timer = realSet(...args); watching.add(timer); watched++; return timer; }) as typeof setInterval;
   globalThis.clearInterval = (timer => { watching.delete(timer); realClear(timer); }) as typeof clearInterval;
   try {
     await assert.rejects(runWorkflow({...options,

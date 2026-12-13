@@ -149,15 +149,17 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
     // watched where /proc exists; elsewhere the read fails and nothing is enforced.
     let memoryExceeded = false;
     let statusFile: number | undefined;
-    const status = Buffer.alloc(4096);
+    const status = Buffer.alloc(16384);
     const kib = (field: Buffer, end: number) => {
       let index = status.indexOf(field);
       if (index < 0 || index >= end) return 0;
+      index += field.length;
+      while (index < end && (status[index] === 32 || status[index] === 9)) index++;
       let value = 0;
-      for (index += field.length; index < end; index++) {
+      for (; index < end; index++) {
         const digit = status[index]! - 48;
-        if (digit >= 0 && digit <= 9) value = value * 10 + digit;
-        else if (value) break;
+        if (digit < 0 || digit > 9) break;
+        value = value * 10 + digit;
       }
       return value;
     };
@@ -307,7 +309,7 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
     finally {
       clearInterval(memoryWatch);
       controller.abort();
-      if (statusFile !== undefined) closeSync(statusFile);
+      if (statusFile !== undefined) { closeSync(statusFile); statusFile = undefined; }
       stop();
       controller.signal.removeEventListener('abort', stop);
       if (worker.exitCode === null && worker.signalCode === null)

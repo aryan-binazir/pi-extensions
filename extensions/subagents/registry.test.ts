@@ -470,7 +470,8 @@ const close = (child: ChildProcess) => { child.emit('exit', 0, null); child.emit
 for (const chunk of [1 << 20, 7]) test(`a recorded Pi child stream in ${chunk}-character chunks reports its text, usage and outcome while decoding only records the registry reads`, async t => {
   const role = (line: string) => { const event = JSON.parse(line); return `${event.type}:${event.message?.role ?? event.assistantMessageEvent?.type ?? event.isError ?? ''}`; };
   const kinds = new Map(recorded.map(line => [line, role(line)]));
-  const unread = new Set(['message_end:toolResult', 'message_end:user', 'tool_execution_end:false']);
+  const unread = new Set(['message_end:toolResult', 'message_end:user', 'message_end:system', 'tool_execution_end:false',
+    ...['thinking', 'text', 'toolcall'].flatMap(part => [`message_update:${part}_start`, `message_update:${part}_end`]), 'message_update:thinking_delta', 'message_update:toolcall_delta']);
   for (const kind of unread) assert.ok([...kinds.values()].includes(kind), `the recording has ${kind}`);
   const decoded: string[] = [];
   const parse = JSON.parse;
@@ -549,19 +550,75 @@ test('text that only looks like an unread record inside a string value is still 
   } finally { await registry.shutdown(); }
 });
 
-test('an oversized recorded tool result message is still counted as dropped', async () => {
-  const message = JSON.parse(recordedLine(event => event.type === 'message_end' && event.message.role === 'toolResult'));
-  message.message.content[0].text = 'x'.repeat(300000);
+test('a streamed update that is not text counts as activity and changes nothing else', async () => {
+  for (const type of ['thinking_delta', 'toolcall_end']) {
+    const child = fakeChild();
+    let updates = 0;
+    const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'output') updates++; }});
+    try {
+      const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+      const before = registry.get(handle.id);
+      child.stdout!.emit('data', recordedLine(event => event.assistantMessageEvent?.type === type) + '\n');
+      assert.equal(updates, 1, type);
+      assert.deepEqual(registry.get(handle.id), before);
+    } finally { close(child); await registry.shutdown(); }
+  }
+});
+
+test('streamed text accumulates whatever the key order or spacing of its record', async () => {
+  const usage = {input: 1};
+  const event = (delta: string) => ({type: 'text_delta', contentIndex: 0, delta});
   const child = fakeChild();
   const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
   try {
     const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
-    const line = JSON.stringify(message) + '\n';
-    for (let offset = 0; offset < line.length; offset += 65536) child.stdout!.emit('data', line.slice(offset, offset + 65536));
-    child.stdout!.emit('data', recorded.at(-3) + '\n');
+    for (const line of [
+      JSON.stringify({type: 'message_update', usage, assistantMessageEvent: event('recorded ')}),
+      JSON.stringify({type: 'message_update', usage, assistantMessageEvent: {contentIndex: 0, delta: 'inner-order ', type: 'text_delta'}}),
+      JSON.stringify({assistantMessageEvent: event('outer-order '), type: 'message_update'}),
+      JSON.stringify({type: 'message_update', usage, assistantMessageEvent: event('spaced ')}).replace('"assistantMessageEvent":{', '"assistantMessageEvent": { '),
+      JSON.stringify({type: 'message_update', usage, assistantMessageEvent: event('indented')}, null, 1).replaceAll('\n', ''),
+    ]) child.stdout!.emit('data', line + '\n');
+    assert.equal(registry.get(handle.id)?.output, 'recorded inner-order outer-order spaced indented');
+  } finally { close(child); await registry.shutdown(); }
+});
+
+for (const role of ['toolResult', 'user', 'system']) for (const first of [65536, 14, 1 << 20]) test(`an oversized ${role} message whose first chunk is ${first} characters is not counted as dropped and does not hide a stall`, async () => {
+  const message = JSON.parse(recordedLine(event => event.type === 'message_end' && event.message.role === role));
+  message.message.content = [{type: 'text', text: 'x'.repeat(300000)}];
+  const line = JSON.stringify(message) + '\n';
+  const failed = ['tool_execution_start', 'tool_execution_end'].map(type => recordedLine(event => event.type === type && event.toolCallId === 'call_1') + '\n');
+  const child = fakeChild();
+  let updates = 0;
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: event => { if (event.tasks === 'output') updates++; }});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    const emit = (text: string) => child.stdout!.emit('data', text);
+    for (const text of [...failed, ...failed, ...failed, failed[0]]) emit(text);
+    emit(line.slice(0, first));
+    for (let offset = first; offset < line.length; offset += 65536) emit(line.slice(offset, offset + 65536));
+    emit(failed[1]);
     close(child);
     const result = await handle.done;
-    assert.equal(result.droppedRecords, 1);
+    assert.equal(result.status, 'stalled');
+    assert.equal(result.droppedRecords, 0);
+    assert.equal(updates, first === 14 ? 0 : 1);
     assert.equal(result.usageIncomplete, undefined);
+  } finally { await registry.shutdown(); }
+});
+
+for (const role of ['toolResult', 'user', 'system']) test(`an oversized assistant message whose tool arguments hold a ${role} message cannot reuse an earlier success`, async () => {
+  const success = recorded.filter(line => line.startsWith('{"type":"message_end","message":{"role":"assistant"')).at(-1)!;
+  const oversized = JSON.stringify({type: 'message_end', message: {role: 'assistant', content: [{type: 'toolCall', id: '1', name: 'write', arguments: {message: {role, content: 'x'.repeat(300000)}}}], stopReason: 'toolUse'}});
+  const child = fakeChild();
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    child.stdout!.emit('data', `${success}\n${oversized}\n`);
+    close(child);
+    const result = await handle.done;
+    assert.equal(result.status, 'incomplete');
+    assert.equal(result.usageIncomplete, true);
+    assert.equal(result.droppedRecords, 1);
   } finally { await registry.shutdown(); }
 });

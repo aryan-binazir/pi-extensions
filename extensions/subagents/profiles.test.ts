@@ -112,12 +112,17 @@ test('fast aliases use their registered base; capability clamping is visible', a
 
 test('generated guidance uses effective custom descriptions and remappings, not hard-coded brands', async () => fixture(async ({load, put, global, ctx}) => {
   const defaults = profileGuidance(load(), ctx);
-  assert.match(defaults, /Default profile \(used when profile is omitted\): implement \(openai-codex\/gpt-6-astra \/ medium\)/);
-  assert.match(defaults, /Available subagent profiles/);
-  assert.doesNotMatch(defaults, /Choose by uncertainty|Use low only/);
+  assert.match(defaults, /^implement \(default\): openai-codex\/gpt-6-astra \/ medium — General implementation$/m);
+  assert.match(defaults, /^implement-small: openai-codex\/gpt-6-astra \/ low — .*Only for a straightforward, local change with a settled approach and clear verification\.$/m);
+  assert.match(defaults, /^implement-complex: .* \/ high — .*Substantial uncertainty or high risk\.$/m);
+  assert.equal(defaults.match(/\(default\)/g)?.length, 1);
+  const [header] = defaults.split('\n');
+  for (const kept of [/subagent and api\.spawn/, /select model \/ thinking/, /reader\/writer presets independently select permissions/, /Pass profile when a specialized one fits; otherwise the default is used/, /Respect configured model mappings and explicit user choices/, /Judge complexity by uncertainty, coupling, and failure consequences, not task length alone/]) assert.match(header, kept);
+  assert.doesNotMatch(header, /astra|luna|low|medium|high/i);
   await put(global, {defaultProfile: 'local', profiles: {local: {model: 'inherit', thinking: 'inherit', description: 'Local model', useWhen: 'Local work'}, implement: {model: 'test/fixture', thinking: 'high', useWhen: 'Uncertain implementation'}}});
   const guidance = profileGuidance(load(), ctx);
-  assert.match(guidance, /Default profile \(used when profile is omitted\): local \(test\/selected \(inherit\) \/ low \(inherit\)\)/);
+  assert.match(guidance, /^local \(default\): test\/selected \(inherit\) \/ low \(inherit\) — Local model; Local work$/m);
+  assert.doesNotMatch(guidance, /^implement \(default\)/m);
   assert.match(guidance, /implement: test\/fixture \/ high.*Uncertain implementation/);
 }));
 

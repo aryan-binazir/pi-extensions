@@ -23,9 +23,9 @@ const astra = 'openai-codex/gpt-6-astra';
 const bundledProfiles = {
   defaultProfile: 'implement',
   profiles: {
-    research: {model: 'openai-codex/gpt-6-luna', thinking: 'medium', description: 'Research', useWhen: 'Gather evidence, compare options, or monitor long-running scripts (e.g. call-*). Report observed progress or failures; silence alone is not a stall. Do not duplicate the built-in subagent tracker.'},
-    'implement-small': {model: astra, thinking: 'low', description: 'Settled implementation', useWhen: 'Local change with a settled approach and clear verification.'},
-    implement: {model: astra, thinking: 'medium', description: 'General implementation', useWhen: 'Default for implementation work.'},
+    research: {model: 'openai-codex/gpt-6-luna', thinking: 'medium', description: 'Research', useWhen: 'Gather evidence, compare options, or monitor long-running scripts (e.g. call-*). Report observed progress or failures; silence alone is not a stall.'},
+    'implement-small': {model: astra, thinking: 'low', description: 'Settled implementation', useWhen: 'Only for a straightforward, local change with a settled approach and clear verification.'},
+    implement: {model: astra, thinking: 'medium', description: 'General implementation', useWhen: ''},
     'implement-complex': {model: astra, thinking: 'high', description: 'Complex implementation', useWhen: 'Substantial uncertainty or high risk.'},
     review: {model: astra, thinking: 'high', description: 'Review', useWhen: 'Find correctness, security and regression risks.'},
   },
@@ -143,9 +143,8 @@ export function resolveProfile(task: TaskSpec, config: ProfileConfig, ctx: Pick<
 export function profileGuidance(config: ProfileConfig, parent?: Pick<ExtensionContext, 'model' | 'thinkingLevel'>): string {
   const selection = (profile: Profile) => `${profile.model === 'inherit' ? (parent?.model ? baseModel(`${parent.model.provider}/${parent.model.id}`) + ' (inherit)' : 'inherit parent model') : baseModel(profile.model)} / ${profile.thinking === 'inherit' ? `${parent?.thinkingLevel ?? 'parent thinking'} (inherit)` : profile.thinking}`;
   return [
-    'Available subagent profiles (subagent and api.spawn):',
-    `Default profile (used when profile is omitted): ${config.defaultProfile} (${selection(config.profiles[config.defaultProfile])}).`,
-    ...Object.entries(config.profiles).map(([name, profile]) => `${name}: ${selection(profile)} — ${profile.description}${profile.useWhen ? `; ${profile.useWhen}` : ''}`),
+    'Subagent profiles (subagent and api.spawn) select model / thinking; reader/writer presets independently select permissions. Pass profile when a specialized one fits; otherwise the default is used. Respect configured model mappings and explicit user choices. Judge complexity by uncertainty, coupling, and failure consequences, not task length alone.',
+    ...Object.entries(config.profiles).map(([name, profile]) => `${name}${name === config.defaultProfile ? ' (default)' : ''}: ${selection(profile)} — ${profile.description}${profile.useWhen ? `; ${profile.useWhen}` : ''}`),
   ].join('\n');
 }
 

@@ -22,7 +22,7 @@ changes. Resolve the agent directory from `PI_CODING_AGENT_DIR`, defaulting to
    is setup drift, not a skipped optional feature.
 2. **Shared instructions:** verify `APPEND_SYSTEM.md` is a readable symlink to
    this repository's tracked file in a stable checkout. With Subagents selected,
-   also check its profile catalog is available; the file link alone is insufficient.
+   also check its profile catalog is available; the extension supplies it, not this file.
 3. **Required and opted-in features:** follow the corresponding README step for
    Escape Continue, Regen, Inline skills, Guardian, Hooks, the footer with PR links,
    Claude bridge, and each configured or requested optional feature. For Escape Continue, compare
@@ -163,13 +163,13 @@ profiles or the background tracker's model.
 ## Global system-prompt append (agent setup)
 
 [`APPEND_SYSTEM.md`](../APPEND_SYSTEM.md) is the version-controlled source for shared
-cross-project instructions, including editable subagent selection guidance.
+cross-project instructions.
 Keep repository rules in `AGENTS.md`. Pi appends this file to its default system
 prompt rather than replacing it.
 
-With Subagents enabled, the symlinked file and the extension's generated profile
-catalog are two separate pieces, and neither substitutes for the other; see
-[Subagent profiles](subagents.md#subagent-profiles).
+Subagent selection guidance is not in this file: the Subagents extension generates
+it with its profile catalog, so delegated children, which cannot delegate, do not
+receive it; see [Subagent profiles](subagents.md#subagent-profiles).
 
 Agents setting up this repository must link this file into Pi's global agent
 directory. Run the following from a **stable checkout** of this repository, not a

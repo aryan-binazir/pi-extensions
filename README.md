@@ -45,9 +45,9 @@ load; helpers and tests are not extensions.
 8. **Reload Pi.** Complete provider authentication where required. Pi manages MCP
    servers through its built-in MCP support and `~/.pi/agent/mcp.json`.
 
-With Subagents enabled, the system prompt includes **both** the editable selection
-instructions from `APPEND_SYSTEM.md` and the effective profile catalog added by the
-extension. They are separate setup steps. See [complete setup](docs/agent-setup.md).
+`APPEND_SYSTEM.md` holds shared cross-project instructions. With Subagents enabled,
+the extension itself adds the profile catalog and selection guidance to the system
+prompt; the file is not needed for that. See [complete setup](docs/agent-setup.md).
 
 ## Extensions
 
@@ -147,7 +147,8 @@ results. `gh api`, MCP/API calls and user `!`/`!!` commands are not covered.
 
 Profiles choose model and thinking; `reader`/`writer` presets independently
 control tool permissions. Selection guidance — which profile to reach for, and
-the bundled default — lives in [`APPEND_SYSTEM.md`](APPEND_SYSTEM.md).
+the default — is generated with the profile catalog; edit a profile's `useWhen`
+to change it.
 
 Overrides merge field by field:
 

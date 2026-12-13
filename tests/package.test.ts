@@ -94,7 +94,7 @@ test('todo context composes with the structured subagent prompt section', async 
   assert.match(String(reminder.content), /\[pending\] Composed task/);
   assert.equal(result.systemPromptOptions.forceSystemPrompt, undefined);
   assert.equal(result.systemPromptOptions.customPrompt, 'BASE_PROMPT');
-  assert.match(result.systemPromptOptions.sections.subagent_profiles, /Default profile \(used when profile is omitted\): implement/);
+  assert.match(result.systemPromptOptions.sections.subagent_profiles, /^implement \(default\): /m);
   assert.doesNotMatch(JSON.stringify(result.systemPromptOptions.sections), /Composed task/);
 }));
 

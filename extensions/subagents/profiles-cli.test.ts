@@ -24,7 +24,7 @@ test('config CLI shares merging, gates local settings on saved trust, and fails 
     const config = JSON.parse(run('--json'));
     assert.equal(config.profiles.implement.thinking, 'low');
     assert.equal(config.profiles.implement.model, 'openai-codex/gpt-6-astra');
-    assert.match(run(), /Default profile.*implement/);
+    assert.match(run(), /^implement \(default\): /m);
     assert.match(run('--help'), /Usage: show-config/);
     writeFileSync(join(cwd, '.pi', 'subagents.local.json'), '{broken');
     const failed = spawnSync('bash', [launcher, '--cwd', cwd], {env, encoding: 'utf8'});

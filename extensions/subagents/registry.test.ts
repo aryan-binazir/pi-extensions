@@ -359,3 +359,23 @@ test('the supervisor rejects malformed tasks returned by an admission port', asy
   }
   assert.equal(launches, 0);
 });
+
+test('a task whose cwd vanished while it was queued fails naming the missing cwd', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'subagent-cwd-gone-')));
+  const cwd = join(root, 'work');
+  await mkdir(cwd);
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)']})});
+  try {
+    const running = await registry.spawn({task: 'hold', cwd, preset: 'writer'});
+    const queued = await registry.spawn({task: 'queued', cwd, preset: 'writer'});
+    assert.equal(registry.get(queued.id)?.status, 'queued');
+    await rm(cwd, {recursive: true});
+    registry.cancel(running.id);
+    const value = await queued.done;
+    assert.equal(value.status, 'failed');
+    assert.equal(value.error, `Task cwd no longer exists: ${cwd}`);
+    assert.equal(registry.hasActive(), false);
+    const next = await registry.spawn({task: 'next', cwd: root, preset: 'writer'});
+    assert.equal(registry.get(next.id)?.status, 'running', 'the failed launch released its slot');
+  } finally { await registry.shutdown(); await rm(root, {recursive: true, force: true}); }
+});

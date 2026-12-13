@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:os';
 import { basename, isAbsolute } from 'node:path';
 import { thinkingLevel, thinkingPattern } from './thinking.ts';
 import { abortable } from './cancellation.ts';
@@ -463,7 +465,10 @@ export class SubagentRegistry {
       let control = '';
       entry.process.stdio[4]?.on('data', chunk => { control = (control + String(chunk)).slice(0, 16); });
       entry.process.stderr?.on('data', chunk => appendStderr(String(chunk)));
-      entry.process.on('error', error => { entry.result.error = error.message; sawError = true; });
+      entry.process.on('error', (error: NodeJS.ErrnoException) => {
+        entry.result.error = error.code === 'ENOENT' && !existsSync(entry.spec.cwd) ? `Task cwd no longer exists: ${entry.spec.cwd}` : error.message;
+        sawError = true;
+      });
       entry.process.on('close', (exitCode, signal) => {
         const reported = /^\d{1,3}\n$/.test(control) && Number(control) <= 255 ? Number(control) : undefined;
         const code = entry.supervised && signal === 'SIGKILL' && reported !== undefined ? reported : exitCode;
@@ -472,7 +477,10 @@ export class SubagentRegistry {
         if (entry.result.status === 'running') {
           entry.result.status = code !== 0 || sawError || assistantError ? 'failed' : lastStopReason === 'stop' ? 'succeeded' : 'incomplete';
           if (entry.result.status === 'incomplete') entry.result.error = `Child did not produce a complete assistant result (${lastStopReason ?? 'missing terminal outcome'})`;
-          if (entry.result.status === 'failed' && !entry.result.error) entry.result.error = `Child exited with code ${code}`;
+          if (entry.result.status === 'failed' && !entry.result.error) {
+            const killedBy = code === null ? signal : entry.supervised && code > 128 ? Object.entries(constants.signals).find(([, number]) => number === code - 128)?.[0] : undefined;
+            entry.result.error = killedBy ? `Child killed by ${killedBy}` : `Child exited with code ${code}`;
+          }
         }
         this.finish(entry);
         toolCalls.clear(); pending = ''; pendingBytes = 0; control = '';

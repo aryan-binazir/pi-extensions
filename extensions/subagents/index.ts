@@ -147,10 +147,13 @@ export default function subagents(pi: ExtensionAPI): void {
     if (registry.isShutdown) registry = createRegistry();
   });
   pi.on('session_shutdown', () => registry.shutdown());
-  const cancelTasks = async (id: string) => {
+  const cancelTasks = async (id: string): Promise<{cancelled: boolean; count?: number; error?: string}> => {
     if (id === 'all') return registry.cancelAll();
-    const cancelled = registry.cancel(id);
-    await registry.wait(id);
+    const matches = !id || registry.get(id) ? [id] : registry.activeTasks().filter(task => task.id.startsWith(id)).map(task => task.id);
+    if (matches.length > 1) return {cancelled: false, error: `ID ${id} matches ${matches.length} active tasks; use more of the ID`};
+    const [match = id] = matches;
+    const cancelled = registry.cancel(match);
+    await registry.wait(match);
     return {cancelled};
   };
   const registerSubagent = (config?: ProfileConfig) => pi.registerTool({
@@ -181,7 +184,7 @@ export default function subagents(pi: ExtensionAPI): void {
     },
   });
   pi.registerTool({
-    name: 'subagent_cancel', label: 'Cancel subagent', description: 'Cancel a subagent by id, or use id "all" to stop current children and workflows. Waits for supervised process cleanup; does not disable future delegation.', parameters: Type.Object({ id: Type.String() }),
+    name: 'subagent_cancel', label: 'Cancel subagent', description: 'Cancel a subagent by id or a unique prefix of it, or use id "all" to stop current children and workflows. Waits for supervised process cleanup; does not disable future delegation.', parameters: Type.Object({ id: Type.String() }),
     async execute(_id, params) { return result(await cancelTasks(params.id)); },
   });
   pi.registerTool({
@@ -242,8 +245,10 @@ export default function subagents(pi: ExtensionAPI): void {
     description: 'Show background agents and latest report or cancel: /subagents [cancel ID|all]', handler: async (args, ctx) => {
       context = ctx;
       const [command, id] = args.trim().split(/\s+/);
-      if (command === 'cancel' && id) ctx.ui.notify((await cancelTasks(id)).cancelled ? 'Cancellation completed' : 'No active task with that ID', 'info');
-      else ctx.ui.notify(JSON.stringify({tasks: registry.list().map(({ id, status, usage }) => ({ id, status, usage })), tracker: tracker.status, latestReport: latestReport ?? null}), 'info');
+      if (command === 'cancel' && id) {
+        const outcome = await cancelTasks(id);
+        ctx.ui.notify(outcome.cancelled ? 'Cancellation completed' : outcome.error ?? 'No active task with that ID', 'info');
+      } else ctx.ui.notify(JSON.stringify({tasks: registry.list().map(({ id, status, usage }) => ({ id, status, usage })), tracker: tracker.status, latestReport: latestReport ?? null}), 'info');
     },
   });
 }

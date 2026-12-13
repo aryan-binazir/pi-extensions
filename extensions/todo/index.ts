@@ -132,7 +132,7 @@ export default function todo(pi: ExtensionAPI): void {
       state = next;
       dirty = false;
       paint(ctx);
-      return { content: [{ type: 'text', text: todos.length ? `Declared progress saved: ${todos.filter(item => item.status === 'completed').length}/${todos.length} completed.` : 'Todo list cleared.' }], details: clone(state) };
+      return { content: [{ type: 'text', text: todos.length ? `Declared progress saved: ${todos.filter(item => item.status === 'completed').length}/${todos.length} completed.` : 'Todo list cleared.' }], details: undefined };
     },
   });
   pi.on('message_start', event => {
@@ -146,7 +146,8 @@ export default function todo(pi: ExtensionAPI): void {
   pi.on('context_with_system', event => {
     persist();
     if (!active()) return;
-    const warning = state.staleTurns >= 6 ? 'STALE TODO: Before proceeding, reconcile this list with actual work; explain blockers or clear obsolete tasks. Do not mark tasks complete without evidence.' : state.staleTurns >= 3 ? 'This todo list has not changed for several turns. Update actual progress or explain the blocker.' : 'Keep the todo list current as work progresses.';
-    return { messages: [...event.messages, { role: 'custom', customType: 'interactive-tools:todo-reminder', display: false, timestamp: Date.now(), content: `${warning}\nPersisted todos are declared progress, not verified completion:\n${state.todos.map(item => `[${item.status}] ${item.content}`).join('\n')}` }] };
+    const warning = state.staleTurns >= 6 ? 'STALE TODO: Before proceeding, reconcile this list with actual work; explain blockers or clear obsolete tasks. Do not mark tasks complete without evidence.' : state.staleTurns >= 3 ? 'This todo list has not changed for several turns. Update actual progress or explain the blocker.' : '';
+    const header = warning ? `${warning}\nPersisted todos are declared progress, not verified completion:` : 'Keep these todos current (declared progress, not verified):';
+    return { messages: [...event.messages, { role: 'custom', customType: 'interactive-tools:todo-reminder', display: false, timestamp: Date.now(), content: `${header}\n${state.todos.map(item => `[${item.status}] ${item.content}`).join('\n')}` }] };
   });
 }

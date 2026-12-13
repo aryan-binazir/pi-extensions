@@ -241,6 +241,26 @@ test('auto-approved writes run inside the sandbox, so a link swapped in after th
   assert.equal(readFileSync(join(cwd, 'deep/ok.txt'), 'utf8'), 'ok');
 });
 
+test('a sandboxed write makes missing directories, reuses existing ones and never writes past a failed one', sandboxed, async t => {
+  const { cwd } = workspace(t);
+  const write = (path: string, content: string) => sandboxedWrite(join(cwd, path), content, isolated(), cwd, detected!);
+  await write('new/deeper/a.txt', 'made');
+  await write('new/deeper/b.txt', 'reused');
+  await write('new/deeper/a.txt', 'overwritten');
+  symlinkSync('new/deeper', join(cwd, 'alias'));
+  await write('alias/c.txt', 'through a link to a directory');
+  assert.deepEqual(['a.txt', 'b.txt', 'c.txt'].map(name => readFileSync(join(cwd, 'new/deeper', name), 'utf8')), ['overwritten', 'reused', 'through a link to a directory']);
+  writeFileSync(join(cwd, 'plain'), 'a file');
+  await assert.rejects(write('plain/under/d.txt', 'x'), /blocked by the sandbox: mkdir: /);
+  symlinkSync('missing-target', join(cwd, 'dangling'));
+  await assert.rejects(write('dangling/e.txt', 'x'), /blocked by the sandbox: mkdir: /);
+  assert.equal(readFileSync(join(cwd, 'plain'), 'utf8'), 'a file');
+  assert.equal(existsSync(join(cwd, 'missing-target')), false);
+  mkdirSync(join(cwd, '.git'));
+  await assert.rejects(write('.git/config', 'x'), /blocked by the sandbox: .*(Operation not permitted|Read-only file system)/s);
+  assert.equal(existsSync(join(cwd, '.git/config')), false);
+});
+
 for (const tool of ['write', 'edit'] as const) test(`aborting a sandboxed ${tool} reaps the writer and releases the Pi session`, { skip: process.platform === 'win32' }, async t => {
   const { cwd } = workspace(t);
   const target = join(cwd, 'blocked.txt');

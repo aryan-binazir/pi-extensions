@@ -13,10 +13,12 @@ including approval and queue time.
   permissions; explicit tool requests outside those permissions are rejected.
 - **Hooks.** Every child loads this checkout's [hooks](../README.md#hooks) first,
   so the same switches and protection apply; a child does not start without them.
-- **Guardian.** When the parent runs [Guardian](guardian.md), every child loads it too,
+- **Guardian.** When the parent runs [Guardian](guardian.md), every child that can
+  run commands, change files, call connector tools or load extra extensions loads it too,
   so a child cannot run what the parent would review: its commands use the same
-  execution mode, rules and reviewer. Such a child does not start
-  without it; a parent without Guardian starts children without it. Children have no
+  execution mode, rules and reviewer. A child limited to Pi's `read`, `grep`, `find` and `ls` gives Guardian
+  nothing to review and runs without it. No child starts while the parent's Guardian is
+  missing; a parent without Guardian starts children without it. Children have no
   interactive user, so an approval that would ask gets rejected instead; the child
   reports that and the parent can run the command itself.
 - **Model.** Children default to the `implement` profile:
@@ -216,7 +218,7 @@ filesystem/process permissions, memory limits and a wall-clock timeout. Its
 JavaScript heap is limited to 64 MiB on every platform. On Linux the worker is
 also killed once its resident memory plus swap, typed arrays and buffers
 included, exceeds 256 MiB; this is checked on every capability call and about
-every 100 ms, so it can overshoot briefly. Other platforms enforce only the heap
+every 250 ms, so it can overshoot briefly. Other platforms enforce only the heap
 limit, which typed arrays and buffers do not count against.
 It exposes no host JavaScript objects as capabilities. This is not an OS sandbox;
 Node permissions do not enforce a network boundary.
@@ -271,10 +273,8 @@ await api.spawn({task: "Implement and verify the agreed change", profile: "imple
 
 Bundled profiles are `research` (Luna medium), `implement-small` (Astra low),
 `implement` (Astra medium, default), `implement-complex` and `review` (Astra high).
-Guidance on which one to choose lives in the shared
-[`APPEND_SYSTEM.md`](../APPEND_SYSTEM.md); use the
-[symlink setup](agent-setup.md#global-system-prompt-append-agent-setup) to load it
-globally. The extension contributes the effective profile catalog through the structured
+The extension contributes the effective profile catalog, with guidance on which
+one to choose (each profile's `useWhen`), through the structured
 `subagent_profiles` prompt section, using the same resolver as the read-only
 CLI—no subprocess is launched during prompt setup. It does not force-replace the
 system prompt, so other sections such as submitted editor snapshots remain visible to providers.
@@ -366,8 +366,9 @@ Snapshot lifetime and provenance:
 - Local files are machine-owned and gitignored; this does not untrack files already
   committed. Settings symlinks and non-regular files are rejected.
 - `subagent_status` includes each task's profile and resolved model/thinking; by id
-  it adds bounded field provenance and the configuration fingerprint. Tool descriptions refresh profile
-  choices without enabling tools.
+  it adds bounded field provenance and the configuration fingerprint. The prompt section lists profile
+  choices; the `subagent` and `workflow` descriptions state connector rules (and
+  `subagent` the grant list) only when `delegatedTools` has entries, and refresh without enabling tools.
 - Workflow identity includes the effective configuration and the captured parent
   model/thinking; a change starts a different journal. Cached spawn stages recheck
   model availability, and new stages fail if cwd, trust or configuration changed
@@ -379,12 +380,14 @@ Snapshot lifetime and provenance:
 Registered subagents share one report-only `openai-codex/gpt-6-luna` tracker
 with medium reasoning per owning session, covering direct and workflow children.
 
-- **Cadence.** It starts asynchronously with work and checks fingerprints every
-  minute, with a 30-second request deadline. Task identity, owner, status, brief
-  or error changes report on the next tick and reset the output-only interval to
+- **Cadence.** Its first check runs 20 seconds after work starts, so a batch that
+  ends sooner makes no request and leaves the footer slot empty; it then checks
+  fingerprints every minute, with a 30-second request deadline. Task identity,
+  owner, status, brief or error changes report on the next tick and reset the output-only interval to
   60 seconds. Output-only reports become eligible after one, then two, then four,
   then five minute ticks, capped at five. Unchanged state skips the call and
-  report even after that interval; token/cost usage changes alone do not count.
+  report even after that interval; token/cost usage changes alone do not count,
+  nor does output outside the snapshot below.
   Failed requests retry on the next minute tick without advancing the backoff.
   Stopping or invalidating tracking clears deduplication, forcing a status report
   that resets backoff.

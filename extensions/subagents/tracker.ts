@@ -4,7 +4,13 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { TaskResult } from './registry.ts';
 import { clipJson } from './presentation.ts';
 
+const compact = (task: TaskResult) => ({
+  id: task.id, owner: task.owner, status: task.status,
+  brief: clipJson(task.task, 600), output: clipJson(task.output, 1000, true),
+  usage: task.usage, error: task.error && clipJson(task.error, 300),
+});
 export class SubagentTracker {
+  static firstReportDelayMs = 20000;
   status = 'Luna tracker idle';
   private timer?: NodeJS.Timeout;
   private request?: AbortController;
@@ -27,6 +33,7 @@ export class SubagentTracker {
       return;
     }
     if (this.timer || this.request) return;
+    if (!this.nextAt) this.nextAt = Date.now() + SubagentTracker.firstReportDelayMs;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.run();
@@ -58,29 +65,22 @@ export class SubagentTracker {
     try {
       const tasks = this.tasks();
       const statusState = createHash('sha256');
-      const outputState = createHash('sha256');
-      for (const task of [...tasks].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+      for (const task of [...tasks].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
         statusState.update(JSON.stringify([task.id, task.owner, task.status, task.task, task.error]));
-        outputState.update(JSON.stringify([task.id, task.output]));
-      }
       const statusFingerprint = statusState.digest('hex');
-      const outputFingerprint = outputState.digest('hex');
+      const observed = {
+        running: tasks.filter(task => task.status === 'running').slice(0, 4).map(compact),
+        queuedCount: tasks.filter(task => task.status === 'queued').length,
+        recentCompletions: tasks.filter(task => !['running', 'queued'].includes(task.status)).slice(-4).map(compact),
+      };
+      const outputFingerprint = createHash('sha256').update(JSON.stringify(observed, (key, value) => key === 'usage' ? undefined : value)).digest('hex');
       const statusChanged = statusFingerprint !== this.reportedStatus;
       if (!statusChanged) {
         this.ticksUntilOutput = Math.max(0, this.ticksUntilOutput - 1);
         if (outputFingerprint === this.reportedOutput || this.ticksUntilOutput > 0) return;
       }
       this.status = 'Luna tracker observing';
-      const compact = (task: TaskResult) => ({
-        id: task.id, owner: task.owner, status: task.status,
-        brief: clipJson(task.task, 600), output: clipJson(task.output, 1000, true),
-        usage: task.usage, error: task.error && clipJson(task.error, 300),
-      });
-      const snapshot = JSON.stringify({
-        running: tasks.filter(task => task.status === 'running').slice(0, 4).map(compact),
-        queuedCount: tasks.filter(task => task.status === 'queued').length,
-        recentCompletions: tasks.filter(task => !['running', 'queued'].includes(task.status)).slice(-4).map(compact),
-      });
+      const snapshot = JSON.stringify(observed);
       const registry = this.context()?.modelRegistry;
       const model = registry?.find('openai-codex', 'gpt-6-luna');
       if (!model) throw new Error('openai-codex/gpt-6-luna unavailable');

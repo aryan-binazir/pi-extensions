@@ -1,6 +1,7 @@
-import { supervisorAdmission, admissionFixture } from './test-support.ts';
+import { supervisorAdmission, admissionFixture, until } from './test-support.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -9,6 +10,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { piInvocation, prepareTask, SubagentRegistry } from './registry.ts';
+import { loadProfiles } from './profiles.ts';
+import { ALL_TOOLS, READ_TOOLS } from './task.ts';
 
 test('compiled Pi launches the parent executable while Node and generic Bun keep PATH lookup', async () => {
   const {task: spec} = await supervisorAdmission.queue({task: 'literal', cwd: tmpdir(), tools: []}, new AbortController().signal);
@@ -321,7 +324,7 @@ test('cancellation escalation does not signal the process group again at exit or
   } finally { await registry.shutdown(); }
 });
 
-test('every child loads the hooks and Guardian extensions before any other and refuses to start without them', async () => {
+test('a child loads the hooks and Guardian extensions before any other and refuses to start without them', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'subagent-hooks-'));
   try {
     const hooks = fileURLToPath(new URL('../hooks/index.ts', import.meta.url));
@@ -346,6 +349,62 @@ test('every child loads the hooks and Guardian extensions before any other and r
   } finally { await rm(cwd, {recursive: true, force: true}); }
 });
 
+
+test('under every profile only a child limited to Pi read tools starts without Guardian', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'subagent-guardian-'));
+  try {
+    const guardian = await realpath(fileURLToPath(new URL('../guardian/index.ts', import.meta.url)));
+    const extra = join(cwd, 'extra.ts');
+    await writeFile(extra, 'export default () => {};');
+    const config = loadProfiles(cwd, false, join(cwd, 'agent'));
+    config.delegatedTools = {mcp_search: 'read', mcp_post: 'write'};
+    const connectors = Object.keys(config.delegatedTools);
+    const definitions = () => [
+      ...ALL_TOOLS.map(name => ({name, sourceInfo: {path: ['bash', 'write', 'edit'].includes(name) ? guardian : `builtin:${name}`}})),
+      ...connectors.map(name => ({name, description: '', parameters: {}, sourceInfo: {path: join(cwd, 'connector.ts')}})),
+    ] as any;
+    const {admission, ctx} = admissionFixture({cwd: () => cwd, tools: () => [...ALL_TOOLS, ...connectors], approve: async () => true, definitions, config: () => config, grants: () => config.delegatedTools});
+    const loadsGuardian = async (raw: Record<string, unknown>) => {
+      const direct = admission.direct({task: 'Check', ...raw}, ctx);
+      const {task, bridge} = await admission.queue(direct.task, new AbortController().signal, direct.bridge);
+      assert.equal(task.guardian, guardian, 'the parent runs Guardian, so every task resolves it');
+      const loaded = [false, true].map(bridged => piInvocation(task, bridged).args.includes(guardian));
+      if (bridge?.tools.length) assert.equal(loaded[1], true, JSON.stringify(raw));
+      return loaded[0];
+    };
+    const subsets = Array.from({length: 1 << ALL_TOOLS.length}, (_, mask) => ALL_TOOLS.filter((_tool, bit) => mask & (1 << bit)));
+    const profiles = Object.keys(config.profiles);
+    assert.deepEqual(profiles, ['research', 'implement-small', 'implement', 'implement-complex', 'review']);
+    for (const profile of profiles) {
+      for (const tools of subsets) {
+        const readOnly = tools.length > 0 && tools.every(tool => READ_TOOLS.includes(tool));
+        assert.equal(await loadsGuardian({profile, tools}), !readOnly, `${profile} ${tools.join(',')}`);
+        for (const connector of connectors)
+          assert.equal(await loadsGuardian({profile, tools: [...tools, connector]}), true, `${profile} ${tools.join(',')} ${connector}`);
+      }
+      assert.equal(await loadsGuardian({profile, preset: 'reader'}), false, `${profile} reader`);
+      assert.equal(await loadsGuardian({profile, preset: 'reader', tools: ['read', 'mcp_search']}), true, `${profile} reader with a connector`);
+      assert.equal(await loadsGuardian({profile, preset: 'reader', extensions: [extra]}), true, `${profile} reader with an extension`);
+      assert.equal(await loadsGuardian({profile, preset: 'writer'}), true, `${profile} writer`);
+      assert.equal(await loadsGuardian({profile}), true, `${profile} default`);
+    }
+  } finally { await rm(cwd, {recursive: true, force: true}); }
+});
+
+test('a running child keeps at most an 8 KiB stderr tail', async () => {
+  const marker = join(await mkdtemp(join(tmpdir(), 'subagent-stderr-')), 'written');
+  const script = `process.stderr.write('x'.repeat(40000) + 'tail', () => require('fs').writeFileSync(${JSON.stringify(marker)}, '')); setInterval(() => {}, 1000);`;
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', script]})});
+  try {
+    const task = await registry.spawn({task: 'noisy', cwd: tmpdir()});
+    await until(() => existsSync(marker) && registry.get(task.id)!.stderr.endsWith('tail'), 'stderr');
+    const running = registry.get(task.id)!;
+    assert.equal(running.status, 'running');
+    assert.equal(running.stderr.length, 8192);
+    registry.cancel(task.id);
+    await task.done;
+  } finally { await registry.shutdown(); await rm(join(marker, '..'), {recursive: true, force: true}); }
+});
 
 test('the supervisor rejects malformed tasks returned by an admission port', async () => {
   const signal = new AbortController().signal;

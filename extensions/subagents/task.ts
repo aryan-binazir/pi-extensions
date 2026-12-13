@@ -13,7 +13,7 @@ export interface TaskSpec {
   timeout?: number;
 }
 
-/** `guardian` is set when the parent runs Guardian, so the child loads it too. */
+/** `guardian` is set when the parent runs Guardian; the child loads it unless it only has Pi's read tools. */
 export interface ValidTask extends TaskSpec { tools: string[]; extensions: string[]; hooks: string; guardian?: string; timeout: number }
 export const READ_TOOLS = ['read', 'grep', 'find', 'ls'];
 export const ALL_TOOLS = [...READ_TOOLS, 'write', 'edit', 'bash'];

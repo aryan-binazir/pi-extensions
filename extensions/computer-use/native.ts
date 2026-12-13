@@ -48,7 +48,7 @@ process.stdin.on('error', stop);
 `;
 export function pngResult(bytes: Buffer, output: string): DesktopResult {
   if (bytes.length < 24 || bytes.length > maxBytes || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) || bytes.toString('ascii', 12, 16) !== 'IHDR') throw new Error('Desktop returned an invalid or oversized PNG');
-  return { image: bytes.toString('base64'), mimeType: 'image/png', output, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), coordinates: 'Click x/y are fractions from 0 to 1 within this output.' };
+  return { image: bytes.toString('base64'), mimeType: 'image/png', output, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 export class LinuxDesktop implements DesktopBackend {
   private pointer?: WaylandPointer;
@@ -129,7 +129,7 @@ export class LinuxDesktop implements DesktopBackend {
     if (action.action === 'type') {
       if (this.textEntry === 'paste') { if (action.text) await this.paste(action.text, signal); }
       else await this.command('wtype', ['-'], signal, action.text);
-      return { dispatched: true, applicationOutcome: 'Inspect to verify text insertion' };
+      return { dispatched: true };
     }
     if (action.action === 'screenshot') {
       const outputs = await this.wayland().outputs(signal), output = action.output ?? outputs[0];
@@ -138,7 +138,7 @@ export class LinuxDesktop implements DesktopBackend {
     }
     if (action.action === 'click') await this.wayland().click(action.output, action.x, action.y, action.button ?? 'left', signal);
     else await this.wayland().scroll(action.output, action.dx, action.dy, signal);
-    return { dispatched: true, applicationOutcome: 'Compositor acknowledged the request; inspect to verify the application result' };
+    return { dispatched: true };
   }
   async close() {
     this.pointer?.close(); this.pointer = undefined;

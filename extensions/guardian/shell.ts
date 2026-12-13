@@ -187,6 +187,12 @@ function innerShellScript(command: readonly string[]): string | undefined {
   return undefined;
 }
 
+interface LiteralWalk {
+  argv: readonly string[];
+  commands: readonly (readonly string[])[];
+  truncated: boolean;
+}
+
 export class Shell {
   constructor(private readonly parser: Parser) {}
 
@@ -291,11 +297,18 @@ export class Shell {
    * command wherever a literal one hides. With `nonLiteral`, an argument that is not statically known becomes that
    * word instead of being dropped. Never use it to prove a command is safe.
    */
-  expandLiteralCommands(command: readonly string[], nonLiteral?: string): string[][] {
+  expandLiteralCommands(command: readonly string[], nonLiteral?: string): readonly (readonly string[])[] {
     return this.walkLiteralCommands(command, nonLiteral).commands;
   }
 
-  private walkLiteralCommands(command: readonly string[], nonLiteral?: string): { commands: string[][]; truncated: boolean } {
+  /** One call judges the same argv array several times; walks die with the array, and a changed array is walked again. */
+  private readonly walks = new WeakMap<readonly string[], Map<string | undefined, LiteralWalk>>();
+
+  private walkLiteralCommands(command: readonly string[], nonLiteral?: string): LiteralWalk {
+    let walks = this.walks.get(command);
+    if (!walks) this.walks.set(command, walks = new Map());
+    const known = walks.get(nonLiteral);
+    if (known && known.argv.length === command.length && known.argv.every((word, index) => word === command[index])) return known;
     const commands: string[][] = [];
     const seen = new Set<string>();
     let truncated = false;
@@ -325,7 +338,10 @@ export class Shell {
       }
     };
     visit(command, 0, true);
-    return { commands, truncated };
+    for (const found of commands) Object.freeze(found);
+    const walk = { argv: [...command], commands: Object.freeze(commands), truncated };
+    walks.set(nonLiteral, walk);
+    return walk;
   }
 
   /** The command behind a `sudo`, `env` or `trap` wrapper, if any. */
@@ -400,5 +416,5 @@ export function loadShell(): Promise<Shell> {
     const parser = new Parser();
     parser.setLanguage(language);
     return new Shell(parser);
-  })();
+  })().catch(error => { loading = undefined; throw error; });
 }

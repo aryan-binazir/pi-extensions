@@ -22,7 +22,8 @@ const taskSchema = Type.Object({
   model: Type.Optional(Type.String()), thinking: Type.Optional(Type.String({pattern: `^${thinkingPattern}$`})), preset: Type.Optional(Type.Union([Type.Literal('reader'), Type.Literal('writer')])),
   tools: Type.Optional(Type.Array(Type.String())), extensions: Type.Optional(Type.Array(Type.String())), timeout: Type.Optional(Type.Integer(TIMEOUT_BOUNDS)),
 }, {additionalProperties: false});
-const completionGuidance = 'After calling subagent, do independent work or end your turn. Completion results are pushed automatically and resume the parent without polling. Do not call subagent_status or run sleep/wait loops just to await completion.';
+const completionRule = 'After calling subagent, do independent work or end your turn: completion results are pushed automatically and resume the parent. Do not call subagent_status or run sleep/wait loops to await completion, and do not launch or poll a watcher; a built-in report-only tracker already reports progress, separately from results.';
+const grantList = (config?: ProfileConfig) => Object.entries(config?.delegatedTools ?? {}).map(([name, grant]) => `${name} (${grant})`).join(', ');
 const startReminder = 'Completion is pushed automatically; do not poll.';
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: undefined });
 const resultText = (content: object[]) => content.map(block => 'text' in block && typeof block.text === 'string' ? block.text : '').join('\n');
@@ -150,7 +151,7 @@ export default function subagents(pi: ExtensionAPI): void {
       locationKey = key; snapshot = undefined; configError = undefined;
       try { snapshot = loadProfiles(location.cwd, location.trusted); }
       catch (error) { configError = error instanceof Error ? error : new Error(String(error)); }
-      registerSubagent(snapshot);
+      registerSubagent(snapshot); registerWorkflow(snapshot);
     }
     if (configError) throw configError;
     return snapshot!;
@@ -179,8 +180,8 @@ export default function subagents(pi: ExtensionAPI): void {
     return {cancelled};
   };
   const registerSubagent = (config?: ProfileConfig) => pi.registerTool({
-    name: 'subagent', label: 'Subagent', description: 'Start a background Pi agent with an explicit task brief, validated workspace, and bounded tools. Returns task ID immediately; completion is pushed here. Built-in defaults stay within parent permissions. Connector tools must be requested explicitly in tools, have exact read/write grants in user-scoped subagents.json delegatedTools, and be active and callable in the parent. Reader presets reject write grants. Selected connectors execute through parent permission checks via child proxies; connector credentials stay in the parent. Requires Pi 0.99.1+ tools/executeTool support. Explicit child extensions require approval and cannot add tools outside the selected names. Context separation is not an OS sandbox. Same-directory writers serialize.' + (config ? ` Profiles: ${Object.keys(config.profiles).join(', ')}; default: ${config.defaultProfile}. Connector grants: ${Object.entries(config.delegatedTools).map(([name, grant]) => `${name} (${grant})`).join(', ') || 'none'}.` : ''), parameters: taskSchema,
-    promptGuidelines: [completionGuidance, 'The subagent extension automatically runs a shared report-only Luna tracker. Do not launch or poll a watcher; worker results arrive directly, independently of tracker reports.'],
+    name: 'subagent', label: 'Subagent', description: 'Start a background Pi agent with an explicit task brief, validated workspace, and bounded tools. Returns task ID immediately; completion is pushed here. Built-in defaults stay within parent permissions. Explicit child extensions require approval and cannot add tools outside the selected names. Context separation is not an OS sandbox. Same-directory writers serialize.' + (grantList(config) ? ` Connector tools must be requested explicitly in tools, have exact read/write grants in user-scoped subagents.json delegatedTools, and be active and callable in the parent. Reader presets reject write grants. Selected connectors execute through parent permission checks via child proxies; connector credentials stay in the parent. Requires Pi 0.99.1+ tools/executeTool support. Connector grants: ${grantList(config)}.` : ''), parameters: taskSchema,
+    promptGuidelines: [completionRule],
     async execute(_id, params, signal, _update, ctx) {
       signal?.throwIfAborted();
       context = ctx;
@@ -191,7 +192,7 @@ export default function subagents(pi: ExtensionAPI): void {
   });
   registerSubagent();
   pi.registerTool({
-    name: 'subagent_status', label: 'Subagent status', description: 'Inspect bounded subagent summaries (up to 10 per page), or output detail by id (up to 8 KiB JSON text). Use offset/limit for summary pages and outputOffset/nextOutputOffset for retained output pages. Output offsets count UTF-16 code units. Completion notifications are automatic; do not poll for completion. Use subagent_status only for a requested progress check, debugging, or retrieving omitted/truncated results.', parameters: Type.Object({id: Type.Optional(Type.String({maxLength: 100})), offset: Type.Optional(Type.Integer({minimum: 0})), limit: Type.Optional(Type.Integer({minimum: 1, maximum: 10})), outputOffset: Type.Optional(Type.Integer({minimum: 0, maximum: 65536}))}),
+    name: 'subagent_status', label: 'Subagent status', description: 'Inspect bounded subagent summaries (up to 10 per page), or output detail by id (up to 8 KiB JSON text). Use offset/limit for summary pages and outputOffset/nextOutputOffset for retained output pages. Output offsets count UTF-16 code units. Do not poll for completion; use only for a requested progress check, debugging, or retrieving omitted/truncated results.', parameters: Type.Object({id: Type.Optional(Type.String({maxLength: 100})), offset: Type.Optional(Type.Integer({minimum: 0})), limit: Type.Optional(Type.Integer({minimum: 1, maximum: 10})), outputOffset: Type.Optional(Type.Integer({minimum: 0, maximum: 65536}))}),
     async execute(_id, params = {}) {
       const trackedResult = (value: unknown) => {
         const bounded = result(value);
@@ -210,8 +211,8 @@ export default function subagents(pi: ExtensionAPI): void {
     name: 'subagent_cancel', label: 'Cancel subagent', description: 'Cancel a subagent by id or a unique prefix of it, or use id "all" to stop current children and workflows. Waits for supervised process cleanup; does not disable future delegation.', parameters: Type.Object({ id: Type.String() }),
     async execute(_id, params) { return result(await cancelTasks(params.id)); },
   });
-  pi.registerTool({
-    name: 'workflow', label: 'TypeScript workflow', description: 'Compile and run an explicitly user-approved TypeScript async function body. api exposes spawn(task, stableStageLabel), parallel(array of async functions), retry(attempts, async function), checkpoint(key, async function), bounded readFile(path,maxBytes). Successful stages replay only with identical approved source, cwd, and tool scope. api.spawn accepts the same task/profile/model/thinking/preset/tools/extensions/cwd/timeout and connector delegation contract as subagent. Connector tools need explicit tools selection, exact read/write grants in user-scoped subagents.json delegatedTools, and active/callable parent permissions. Reader presets reject write grants. Requires interactive source review.',
+  const registerWorkflow = (config?: ProfileConfig) => pi.registerTool({
+    name: 'workflow', label: 'TypeScript workflow', description: 'Compile and run an explicitly user-approved TypeScript async function body. api exposes spawn(task, stableStageLabel), parallel(array of async functions), retry(attempts, async function), checkpoint(key, async function), bounded readFile(path,maxBytes). Successful stages replay only with identical approved source, cwd, and tool scope. api.spawn accepts the same task/profile/model/thinking/preset/tools/extensions/cwd/timeout and connector delegation contract as subagent.' + (grantList(config) ? ' Connector tools need explicit tools selection, exact read/write grants in user-scoped subagents.json delegatedTools, and active/callable parent permissions. Reader presets reject write grants.' : '') + ' Requires interactive source review.',
     parameters: Type.Object({ source: Type.String({ minLength: 1, maxLength: 64000 }), timeout: Type.Optional(Type.Integer(TIMEOUT_BOUNDS)) }),
     renderResult: (value, {expanded}, theme) => collapsible(resultText(value.content), expanded, text => theme.fg('toolOutput', text), text => theme.fg('muted', text)),
     async execute(_id, params, signal, _update, ctx) {
@@ -265,6 +266,7 @@ export default function subagents(pi: ExtensionAPI): void {
       }, signal));
     },
   });
+  registerWorkflow();
   pi.registerCommand('subagents', {
     description: 'Show background agents and latest report or cancel: /subagents [cancel ID|all]', handler: async (args, ctx) => {
       context = ctx;

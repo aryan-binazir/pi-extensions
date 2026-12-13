@@ -12,13 +12,16 @@ import {
   clearBaseUndo,
   collapsePaste,
   expandPastes,
+  expandPayloads,
   hasPasteRegistry,
+  hasPastes,
   pasteMarkers,
   placeCursor,
   projectDisplay,
   readPastes,
   retainRawText,
   setCursorPosition,
+  shareUndoPayloads,
   writePastes,
 } from "./adapter.ts";
 
@@ -202,6 +205,53 @@ test("projectDisplay leaves safe text and its offsets untouched", () => {
   assert.equal(text, raw);
   assert.ok(offsets instanceof Uint32Array);
   assert.deepEqual(Array.from(offsets), Array.from({ length: raw.length + 1 }, (_, i) => i));
+});
+
+test("projectDisplay maps every control character and every offset", () => {
+  let raw = "";
+  for (let code = 0; code < 0x100; code++) raw += `${String.fromCharCode(code)}é😀`;
+  const { text, offsets, lines } = projectDisplay(raw);
+  const shown = (code: number) =>
+    code === 9 ? "    " : code === 10 ? "\n"
+    : code < 32 ? String.fromCharCode(0x2400 + code)
+    : code === 127 ? "␡"
+    : code >= 128 && code < 160 ? `\\x${code.toString(16)}` : String.fromCharCode(code);
+  let expected = "";
+  for (let i = 0; i < raw.length; i++) {
+    assert.equal(offsets[i], expected.length, `offset of code unit ${i}`);
+    expected += shown(raw.charCodeAt(i));
+  }
+  assert.equal(text, expected);
+  assert.equal(offsets[raw.length], expected.length);
+  assert.deepEqual(lines, expected.split("\n"));
+});
+
+test("hasPastes reports whether the registry holds a payload", () => {
+  assert.equal(hasPastes(editor()), false);
+  assert.equal(hasPastes(pasted()), true);
+});
+
+test("expandPayloads expands a detached registry exactly as the editor would", () => {
+  const e = pasted();
+  const text = `${e.getText()} [paste #99] ${e.getText()}`;
+  assert.equal(expandPayloads(readPastes(e).pastes, text), expandPastes(e, text));
+  assert.equal(expandPayloads(new Map(), text), text);
+});
+
+test("shareUndoPayloads leaves the base undo history able to restore a payload", () => {
+  const e = editor(CustomEditor);
+  e.handleInput(`\x1b[200~${PAYLOAD}\x1b[201~`);
+  const marker = e.getText(), [payload] = readPastes(e).pastes.values();
+  shareUndoPayloads(e, () => keys(e, " one two"));
+  const { stack } = (e as unknown as { undoStack: { stack: { pastes: Map<number, string> }[] } }).undoStack;
+  assert.ok(stack.length >= 2);
+  for (const snapshot of stack.slice(1)) assert.deepEqual([...snapshot.pastes.values()], [payload]);
+  e.handleInput("\x1f");
+  assert.equal(e.getText(), `${marker} one`);
+  assert.equal(e.getExpandedText(), `${payload} one`);
+  let ran = false;
+  assert.throws(() => shareUndoPayloads({} as unknown as CustomEditor, () => { ran = true; }), /Unsupported Pi undo layout/);
+  assert.equal(ran, false);
 });
 
 test("cancelAutocomplete closes Pi's popup and rejects an editor without one", async () => {

@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { constants, readFileSync } from 'node:fs';
+import { closeSync, constants, openSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
@@ -21,6 +21,7 @@ interface WorkflowOptions {
   timeout?: number;
 }
 const WORKER_MEMORY_CAP_MIB = 256;
+const VM_RSS = Buffer.from('\nVmRSS:'), VM_SWAP = Buffer.from('\nVmSwap:');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const execFileAsync = promisify(execFile);
 // Pi may itself be a Bun executable. Probe Node independently and use the
@@ -147,18 +148,35 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
     // --max-old-space-size leaves typed arrays unbounded, so the resident size is
     // watched where /proc exists; elsewhere the read fails and nothing is enforced.
     let memoryExceeded = false;
+    let statusFile: number | undefined;
+    const status = Buffer.alloc(16384);
+    const kib = (field: Buffer, end: number) => {
+      let index = status.indexOf(field);
+      if (index < 0 || index >= end) return 0;
+      index += field.length;
+      while (index < end && (status[index] === 32 || status[index] === 9)) index++;
+      let value = 0;
+      for (; index < end; index++) {
+        const digit = status[index]! - 48;
+        if (digit < 0 || digit > 9) break;
+        value = value * 10 + digit;
+      }
+      return value;
+    };
     const checkMemory = () => {
-      if (worker.exitCode !== null || worker.signalCode !== null)
+      if (controller.signal.aborted || worker.exitCode !== null || worker.signalCode !== null)
         return;
-      let status: string;
-      try { status = readFileSync(`/proc/${worker.pid}/status`, 'utf8'); } catch { return; }
-      const kib = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, 'm').exec(status)?.[1] ?? 0);
-      if (kib('VmRSS') + kib('VmSwap') > WORKER_MEMORY_CAP_MIB * 1024) {
+      let end: number;
+      try {
+        statusFile ??= openSync(`/proc/${worker.pid}/status`, 'r');
+        end = readSync(statusFile, status, 0, status.length, 0);
+      } catch { return; }
+      if (kib(VM_RSS, end) + kib(VM_SWAP, end) > WORKER_MEMORY_CAP_MIB * 1024) {
         memoryExceeded = true;
         stop();
       }
     };
-    const memoryWatch = setInterval(checkMemory, 100);
+    const memoryWatch = setInterval(checkMemory, 250);
     memoryWatch.unref();
     const activeStages = new Set<string>();
     const capabilities = async (message: Record<string, unknown>) => {
@@ -291,6 +309,7 @@ async function runApprovedWorkflow(options: WorkflowOptions): Promise<unknown> {
     finally {
       clearInterval(memoryWatch);
       controller.abort();
+      if (statusFile !== undefined) { closeSync(statusFile); statusFile = undefined; }
       stop();
       controller.signal.removeEventListener('abort', stop);
       if (worker.exitCode === null && worker.signalCode === null)

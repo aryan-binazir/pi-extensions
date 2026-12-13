@@ -137,9 +137,10 @@ test('the TUI footer schedules PR lookups, coalesces mutations and throttles tur
   assert.match(stripVTControlCharacters(footer.render(120)[0]), /\(feature\) #42\s+Auto: unavailable$/);
   const bash = (command: string) => h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command } });
   await h.emit('agent_end', ctx);
-  for (const command of ['git status', 'git diff', 'git log', 'echo git push', 'echo "gh pr create"', 'git -c alias.x=push status', '# git push\ngit status']) await bash(command);
+  for (const command of ['git status', 'git diff', 'git log', 'echo git push', 'echo "gh pr create"', 'git -c alias.x=push status', '# git push\ngit status',
+    'gh pr view', 'gh pr checks --watch', 'gh pr list', 'gh pr status', 'gh pr diff']) await bash(command);
   t.mock.timers.tick(2000); await new Promise(setImmediate);
-  assert.equal(asked.length, 1, 'read-only git commands and command text ask nothing');
+  assert.equal(asked.length, 1, 'read-only git and gh commands and command text ask nothing');
   await bash('git push');
   t.mock.timers.tick(1000);
   await bash('gh pr create --draft');
@@ -200,7 +201,11 @@ test('a PR Ar creates with ! or !! appears without waiting for the turn throttle
   const bang = (command: string, excludeFromContext = false) => h.emit('user_bash', ctx, { type: 'user_bash', command, excludeFromContext, cwd: '/workspace/bang-test' });
   assert.equal(await bang('git status'), undefined, 'Pi still runs the command itself');
   t.mock.timers.tick(1500); await new Promise(setImmediate);
-  assert.equal(asked, 1, 'read-only commands ask nothing');
+  assert.equal(await bang('gh pr view'), undefined);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  await h.emit('agent_end', ctx);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1, 'read-only commands ask nothing, now or after the turn');
   assert.equal(await bang('gh pr create --draft', true), undefined);
   t.mock.timers.tick(1500); await new Promise(setImmediate);
   assert.equal(asked, 2, 'Pi reports the command before running it, so this lookup can come too early');
@@ -216,16 +221,118 @@ test('a PR Ar creates with ! or !! appears without waiting for the turn throttle
   await h.emit('session_shutdown', ctx);
 });
 
+test('no PR and merged or closed PRs are asked about again after ten minutes, or at once after a mutation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const none = { stdout: '', stderr: 'no pull requests found for branch "quiet"', code: 1, killed: false };
+  const pr = (state: string) => ({ stdout: JSON.stringify({ number: 9, url: 'https://github.com/owner/repo/pull/9', state, isDraft: false, headRefName: 'quiet' }), stderr: '', code: 0, killed: false });
+  let answer = none, asked = 0;
+  const h = harness(async () => { asked++; return answer; });
+  let factory: Parameters<ExtensionContext['ui']['setFooter']>[0];
+  const ctx = { ...h.ctx, mode: 'tui' as const, model: undefined, getContextUsage: () => undefined, modelRegistry: { isUsingOAuth: () => false },
+    sessionManager: { getCwd: () => '/workspace/quiet-test', getSessionName: () => undefined, getSessionId: () => 'session', getLeafId: () => null, getEntries: () => [] },
+    ui: { ...h.ctx.ui, setFooter: (next: typeof factory) => { factory = next; } } } as unknown as ExtensionContext;
+  await h.emit('session_start', ctx);
+  const data = { getGitBranch: () => 'quiet', getAvailableProviderCount: () => 1, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {} };
+  const footer = factory!({ requestRender: () => {} } as never, { fg: (_color: string, text: string) => text } as never, data);
+  footer.render(120);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1);
+  /** Ends a turn `ms` after the last lookup and reports how many lookups have run once its debounce passes. */
+  const turnAfter = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await h.emit('agent_end', ctx);
+    t.mock.timers.tick(1500); await new Promise(setImmediate);
+    return asked;
+  };
+  for (const [state, next] of [['no PR', pr('MERGED')], ['merged', pr('CLOSED')], ['closed', { ...none, stderr: 'error connecting to api.github.com' }]] as const) {
+    const before: number = asked;
+    assert.equal(await turnAfter(61000), before, `${state}: a minute-old answer is kept`);
+    assert.equal(await turnAfter(535000), before, `${state}: kept just short of ten minutes`);
+    answer = next;
+    assert.equal(await turnAfter(1000), before + 1, `${state}: asked again after ten minutes`);
+  }
+  assert.equal(await turnAfter(58000), asked, 'a failed lookup is not retried within a minute');
+  answer = none;
+  assert.equal(await turnAfter(1000), 5, 'a failed lookup keeps the one-minute retry');
+  answer = pr('OPEN');
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'gh pr create --draft' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 6, 'a PR created in the session appears without waiting ten minutes');
+  assert.match(stripVTControlCharacters(footer.render(120)[0]), /\(quiet\) #9\s+Auto: unavailable$/);
+  assert.equal(await turnAfter(61000), 7, 'an open PR keeps the one-minute lifetime');
+  answer = none;
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'git push' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 8);
+  assert.equal(await turnAfter(61000), 9, 'no PR right after a push is checked once more a minute later, for a create this file could not read');
+  assert.equal(await turnAfter(61000), 9, 'and then kept for ten minutes');
+  footer.dispose?.();
+  await h.emit('session_shutdown', ctx);
+});
+
+test('a command that names a PR where it cannot be read brings the ten minutes back to one, without a lookup of its own', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { mentionsPullRequest } = await import('./pull-request.ts');
+  for (const command of ['url="$(gh pr create --draft)"', 'bash -c "gh pr create"', 'timeout 60 gh pr create', '(gh pr close 3)', 'if true; then git push; fi', 'gh pr view', 'gh -R o/r pr checks']) {
+    assert.equal(mentionsPullRequest(command), true, command);
+  }
+  for (const command of ['git status', 'gh issue list', 'npm test', 'echo push\ngit status', 'b=$(git branch --show-current)']) assert.equal(mentionsPullRequest(command), false, command);
+  let created = false, asked = 0;
+  const h = harness(async () => {
+    asked++;
+    return created
+      ? { stdout: JSON.stringify({ number: 5, url: 'https://github.com/owner/repo/pull/5', state: 'OPEN', isDraft: false, headRefName: 'unsure' }), stderr: '', code: 0, killed: false }
+      : { stdout: '', stderr: 'no pull requests found for branch "unsure"', code: 1, killed: false };
+  });
+  let factory: Parameters<ExtensionContext['ui']['setFooter']>[0];
+  const ctx = { ...h.ctx, mode: 'tui' as const, model: undefined, getContextUsage: () => undefined, modelRegistry: { isUsingOAuth: () => false },
+    sessionManager: { getCwd: () => '/workspace/unsure-test', getSessionName: () => undefined, getSessionId: () => 'session', getLeafId: () => null, getEntries: () => [] },
+    ui: { ...h.ctx.ui, setFooter: (next: typeof factory) => { factory = next; } } } as unknown as ExtensionContext;
+  await h.emit('session_start', ctx);
+  const data = { getGitBranch: () => 'unsure', getAvailableProviderCount: () => 1, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {} };
+  const footer = factory!({ requestRender: () => {} } as never, { fg: (_color: string, text: string) => text } as never, data);
+  footer.render(120);
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  const turn = async () => { await h.emit('agent_end', ctx); t.mock.timers.tick(1500); await new Promise(setImmediate); };
+  t.mock.timers.tick(61000); await turn();
+  assert.equal(asked, 1, 'no PR is kept past a minute');
+  created = true;
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'url="$(gh pr create --draft)"' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 1, 'the mention forces nothing');
+  await turn();
+  assert.equal(asked, 2, 'the turn end looks again, as the answer is over a minute old');
+  assert.match(stripVTControlCharacters(footer.render(120)[0]), /\(unsure\) #5\s+Auto: unavailable$/);
+  created = false;
+  await h.emit('tool_result', ctx, { type: 'tool_result', toolName: 'bash', input: { command: 'git push' } });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  t.mock.timers.tick(61000); await turn();
+  t.mock.timers.tick(61000); await turn();
+  assert.equal(asked, 4, 'settled again on no PR');
+  await h.emit('user_bash', ctx, { type: 'user_bash', command: 'gh pr view', excludeFromContext: false, cwd: '/workspace/unsure-test' });
+  t.mock.timers.tick(1500); await new Promise(setImmediate);
+  assert.equal(asked, 4);
+  await turn();
+  assert.equal(asked, 5, 'a ! command that names a PR does the same');
+  footer.dispose?.();
+  await h.emit('session_shutdown', ctx);
+});
+
 test('mutation command words handle quoting, assignments, global flags and command chains', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
   const { changesPullRequest } = await import('./pull-request.ts');
   for (const command of [
     'git push', 'git pull', 'git switch main', 'git checkout main', 'git merge topic', 'git rebase main', 'git reset --hard', 'git branch topic',
-    'gh pr create --draft', 'gh -R owner/repo pr view', 'gh --repo=owner/repo pr merge',
+    'gh pr create --draft', 'gh -R owner/repo pr edit --title x', 'gh --repo=owner/repo pr merge', 'gh pr -R owner/repo close 7',
+    'gh pr reopen 7', 'gh pr ready', 'gh pr checkout 7', 'gh pr new --draft', 'gh pr co 7', 'gh pr $SUB', 'gh pr "$(echo create)"',
+    'GH_TOKEN=$(token) gh pr create --draft', 'A=$(true) git push',
     'cd sub && FOO=bar /usr/bin/git -C "folder with space" -c key=value push',
     'command git --no-pager push', 'env FLAG=value git pull', "'git' 'push'", 'git status; gh pr create --draft',
   ]) assert.equal(changesPullRequest(command), true, command);
-  for (const command of ['git status', 'git diff', 'git log', 'git -c x=push status', 'echo "git push"', "printf '%s' 'gh pr create'", 'ls .github', 'echo digit', 'rg legit', '# git push']) {
+  for (const command of ['git status', 'git diff', 'git log', 'git -c x=push status', 'echo "git push"', "printf '%s' 'gh pr create'", 'ls .github', 'echo digit', 'rg legit', '# git push',
+    'gh pr view', 'gh -R owner/repo pr view', 'gh pr checks --watch', 'gh pr list --state merged', 'gh pr status', 'gh pr diff', 'gh pr', 'gh pr view create',
+    'gh pr comment -b x', 'gh pr update-branch', 'gh pr view $(git branch --show-current)', 'b=$(git branch --show-current)',
+    "echo 'use `gh pr create` to open'", "git commit -m 'run $(git push) later'", 'url="$(gh pr create --draft)"', 'bash -c "gh pr create"']) {
     assert.equal(changesPullRequest(command), false, command);
   }
 });

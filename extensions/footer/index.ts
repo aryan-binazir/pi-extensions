@@ -2,7 +2,7 @@ import { isBashToolResult, type ExtensionAPI, type ExtensionContext } from '@ear
 import { GUARDIAN_STATUS_EVENT } from '../guardian/config.ts';
 
 import { permissionFooter, STATUS_KEY as KEY } from './footer.ts';
-import { pullRequests, type PullRequests, changesPullRequest } from './pull-request.ts';
+import { pullRequests, type PullRequests, changesPullRequest, mentionsPullRequest } from './pull-request.ts';
 
 export default function footer(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
@@ -56,10 +56,13 @@ export default function footer(pi: ExtensionAPI): void {
   pi.on('session_shutdown', event => { stop(event); unsubscribe(); });
   pi.on('agent_end', () => { prs?.refresh(userChanged); userChanged = false; });
   pi.on('tool_result', event => {
-    if (isBashToolResult(event) && changesPullRequest(String(event.input.command ?? ''))) prs?.refresh();
+    if (!isBashToolResult(event)) return;
+    const command = String(event.input.command ?? '');
+    if (changesPullRequest(command)) prs?.refresh();
+    else if (mentionsPullRequest(command)) prs?.refresh('unsure');
   });
   pi.on('user_bash', event => {
-    if (!changesPullRequest(event.command)) return;
+    if (!changesPullRequest(event.command)) { if (mentionsPullRequest(event.command)) prs?.refresh('unsure'); return; }
     userChanged = true;
     prs?.refresh();
   });

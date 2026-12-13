@@ -22,7 +22,7 @@ changes. Resolve the agent directory from `PI_CODING_AGENT_DIR`, defaulting to
    is setup drift, not a skipped optional feature.
 2. **Shared instructions:** verify `APPEND_SYSTEM.md` is a readable symlink to
    this repository's tracked file in a stable checkout. With Subagents selected,
-   also check its profile catalog is available; the file link alone is insufficient.
+   also check its profile catalog is available; the extension supplies it, not this file.
 3. **Required and opted-in features:** follow the corresponding README step for
    Escape Continue, Regen, Inline skills, Guardian, Hooks, the footer with PR links,
    Claude bridge, and each configured or requested optional feature. For Escape Continue, compare
@@ -163,13 +163,13 @@ profiles or the background tracker's model.
 ## Global system-prompt append (agent setup)
 
 [`APPEND_SYSTEM.md`](../APPEND_SYSTEM.md) is the version-controlled source for shared
-cross-project instructions, including editable subagent selection guidance.
+cross-project instructions.
 Keep repository rules in `AGENTS.md`. Pi appends this file to its default system
 prompt rather than replacing it.
 
-With Subagents enabled, the symlinked file and the extension's generated profile
-catalog are two separate pieces, and neither substitutes for the other; see
-[Subagent profiles](subagents.md#subagent-profiles).
+Subagent selection guidance is not in this file: the Subagents extension generates
+it with its profile catalog, so delegated children, which cannot delegate, do not
+receive it; see [Subagent profiles](subagents.md#subagent-profiles).
 
 Agents setting up this repository must link this file into Pi's global agent
 directory. Run the following from a **stable checkout** of this repository, not a
@@ -282,10 +282,18 @@ plain text. Inside tmux, also set `set -as terminal-features ',*:hyperlinks'`.
 
 The extension runs
 `gh pr view --json number,url,state,isDraft,headRefName -- <branch>` in the
-session directory whenever the footer's branch or directory changes, after
-agent Bash calls that use `git` or `gh`, and after an agent turn once the last
-answer is a minute old; it does not poll. A `git` or `gh` command Ar runs with
-`!` or `!!` updates the link as it starts and again after the next turn.
+session directory at these moments; it does not poll. When the footer's branch
+or directory changes, unless it already holds a fresh answer for the new one.
+After an agent Bash call that can change the branch or its PR: `git push`,
+`pull`, `switch`, `checkout`, `merge`, `rebase`, `reset`, `branch`, or
+`gh pr create`, `new`, `merge`, `close`, `reopen`, `ready`, `edit`,
+`checkout`, `co`. When Ar runs one of those with `!` or `!!`, as it starts and
+again after the next turn. And after an agent turn once the last answer is a
+minute old, or ten minutes old when it was no PR or a merged or closed one.
+An answer one of those commands asked for, or one followed by any Bash command
+that names `gh pr` or `git push` (inside `$(...)` or `bash -c`, say), keeps the
+one minute. So a PR opened outside the session, or by a script or tool that
+names neither, can go unseen until the first turn that ends ten minutes on.
 Without a PR, `gh`, sign-in or network, the footer shows no link and no
 error. gh searches the repository it resolves as the base (it prefers an
 `upstream` remote) for a PR whose head branch has the local branch's name; PRs

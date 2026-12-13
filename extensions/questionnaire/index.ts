@@ -67,7 +67,15 @@ export default function questionnaire(pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const finish = (result: Result) => ({
-        content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({
+            ...result,
+            answers: result.answers.map((answer) =>
+              answer.wasCustom ? { id: answer.id, value: answer.value, wasCustom: true } : answer,
+            ),
+          }),
+        }],
         details: result,
       });
       if (ctx.mode !== "tui")
@@ -167,6 +175,8 @@ export default function questionnaire(pi: ExtensionAPI) {
             const clipCache = new Map<string, string>();
             const headerCache = new Map<string, string>();
             let cachedWidth = -1;
+            let lastFrame: string[] | undefined;
+            let frameRows = -1;
             const submit = (cancelled: boolean, reason?: string) => {
               if (settled) return;
               settled = true;
@@ -205,6 +215,7 @@ export default function questionnaire(pi: ExtensionAPI) {
             editor.onSubmit = (value) => {
               const q = params.questions[tab];
               if (!q) return;
+              lastFrame = undefined;
               if (!value.trim() || value.length > 16000) {
                 refused = true;
                 editor.setText(value);
@@ -225,9 +236,10 @@ export default function questionnaire(pi: ExtensionAPI) {
             return {
               get focused() { return editor.focused; },
               set focused(value: boolean) { editor.focused = value; },
-              invalidate() { editor.invalidate(); },
+              invalidate() { lastFrame = undefined; editor.invalidate(); },
               handleInput(data: string) {
                 if (settled) return;
+                lastFrame = undefined;
                 refused = false;
                 if (matchesKey(data, "ctrl+c")) {
                   submit(true);
@@ -296,6 +308,7 @@ export default function questionnaire(pi: ExtensionAPI) {
               render(width: number) {
                 const w = Math.max(1, width - 4);
                 const rows = tui.terminal?.rows ?? 24;
+                if (lastFrame && cachedWidth === width && frameRows === rows) return lastFrame;
                 const minViewportRows = 3;
                 const maxViewportRows = 18;
                 const reservedDockRows = 5;
@@ -398,7 +411,7 @@ export default function questionnaire(pi: ExtensionAPI) {
                   const clipped = memo(clipCache, line, () => truncateToWidth(line, w));
                   return fit(`${blue("│")} ${clipped}${" ".repeat(Math.max(0, w - visibleWidth(clipped)))} ${blue("│")}`);
                 };
-                return [
+                const lines = [
                   ...(framed ? [fit(edge("╭", "╮"))] : decorationRows >= 1 ? [fit(theme.fg("borderMuted", "─".repeat(width)))] : []),
                   ...[
                     ...(showHeader ? [header] : []),
@@ -410,6 +423,9 @@ export default function questionnaire(pi: ExtensionAPI) {
                   ].map(frame),
                   ...(framed ? [fit(edge("╰", "╯"))] : []),
                 ];
+                lastFrame = editing ? undefined : lines;
+                frameRows = rows;
+                return lines;
               },
             };
           },

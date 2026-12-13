@@ -28,6 +28,7 @@ interface Host {
   key(key: string): void;
   focus(): void;
   render(width?: number): string[];
+  invalidate(): void;
   options(): unknown;
   mounts(): number;
 }
@@ -70,6 +71,7 @@ async function withQuestionnaire<T>(
       },
       focus: () => { dialog().focused = true; },
       render: (width = 60) => dialog().render(width),
+      invalidate: () => dialog().invalidate(),
       options: () => uiOptions,
       mounts: () => mounts,
     });
@@ -640,6 +642,62 @@ test("the model receives the answers as JSON text", () => withQuestionnaire({}, 
   h.key("\r");
   assert.equal((await result).content[0].text, '{"cancelled":false,"answers":[{"id":"a","value":"yes","label":"Yes","wasCustom":false}]}');
 }));
+
+test("a free-text answer reaches the model once, marked as custom", () => withQuestionnaire({}, async (h) => {
+  const result = h.run([{ id: "why", prompt: "Why?", options: [] }]);
+  h.key("\r");
+  h.key("because");
+  h.key("\r");
+  const outcome = await result;
+  assert.equal(outcome.content[0].text, '{"cancelled":false,"answers":[{"id":"why","value":"because","wasCustom":true}]}');
+  assert.deepEqual(outcome.details.answers, [{ id: "why", value: "because", label: "because", wasCustom: true }]);
+}));
+
+test("an unchanged questionnaire reuses its frame until state, size or theme changes", async () => {
+  let paints = 0;
+  let color = "34";
+  await withQuestionnaire({ fg: (_: string, s: string) => { paints++; return `\x1b[${color}m${s}\x1b[39m`; } }, async (h) => {
+    const pending = h.run([{ ...question("a"), options: [{ value: "1", label: "One" }, { value: "2", label: "Two" }] }, question("b")]);
+    try {
+      const idle = (label: string, width = 60) => {
+        const first = h.render(width);
+        const before = paints;
+        assert.equal(h.render(width), first, `${label}: same frame`);
+        assert.equal(paints, before, `${label}: nothing is re-coloured`);
+        return first;
+      };
+      const text = (lines: string[]) => stripTerminalSequences(lines.join("\n"));
+      const opened = idle("opened");
+      h.key("\u001b[B");
+      const moved = idle("after a key");
+      assert.match(text(opened), /❯ 1\. One/);
+      assert.match(text(moved), /❯ 2\. Two/);
+      assert.ok(idle("narrower", 40).every((line) => visibleWidth(line) === 40));
+      assert.deepEqual(idle("width restored"), moved);
+      h.terminal.rows = 12;
+      assert.ok(idle("shorter").length < moved.length);
+      h.terminal.rows = 24;
+      assert.deepEqual(idle("height restored"), moved);
+      color = "35";
+      h.invalidate();
+      assert.ok(idle("after invalidate").some((line) => line.includes("\x1b[35m❯")));
+      h.key("\u001b[B");
+      h.key("\r");
+      h.key("x");
+      const typing = h.render();
+      assert.notEqual(h.render(), typing, "the editor owns the frame while typing");
+      h.key("\x1b");
+      assert.match(text(idle("after leaving the editor")), /❯ 3\. Type something else/);
+      h.key("\t");
+      h.key("\t");
+      for (let press = 0; press < 5; press++) h.key("\u001b[A");
+      assert.match(text(idle("review tab")), /Answer every question/);
+    } finally {
+      h.key("\x1b");
+      await pending;
+    }
+  });
+});
 
 test("custom answers preserve literal paste markers inside earlier payloads", () => withQuestionnaire({}, async (h) => {
   const result = h.run([{ id: "literal", prompt: "Paste literal text", options: [] }]);

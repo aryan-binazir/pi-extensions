@@ -17,7 +17,7 @@ import {
   cancelAutocomplete,
   clampOffset,
   openTranscriptSearch,
-  readPastes, writePastes, pasteMarkers, expandPastes, collapsePaste,
+  readPastes, writePastes, pasteMarkers, expandPastes, collapsePaste, hasPastes, shareUndoPayloads,
   type PasteState, markViEditor, NEEDS_PROJECTION,
 } from "./adapter.ts";
 let graphemes: Intl.Segmenter | undefined;
@@ -299,7 +299,7 @@ class ViMode {
     };
     try {
       this.handlingBaseInput = true;
-      try { this.base.handleInput(data); }
+      try { shareUndoPayloads(this.editor, () => this.base.handleInput(data)); }
       finally { this.handlingBaseInput = false; }
       this.draft = undefined;
       const historyReset = history !== this.undoHistory;
@@ -317,6 +317,14 @@ class ViMode {
   }
   getExpandedText(): string {
     return expandPastes(this.editor, this.base.getText());
+  }
+  private expandedLength(): number {
+    const markers = this.markers();
+    let length = this.text().length;
+    if (markers.length === 0) return length;
+    const { pastes } = readPastes(this.editor);
+    for (const marker of markers) length += (pastes.get(Number(marker[1])) ?? marker[0]).length - marker[0].length;
+    return length;
   }
   insertTextAtCursor(text: string): void {
     text = safeDraft(text);
@@ -366,6 +374,8 @@ class ViMode {
     this.boundaryText = "";
     this.markerText = undefined;
     const payloads = readPastes(this.editor, text);
+    // Base setText snapshots the registry for an undo entry that clearBaseUndo drops below.
+    writePastes(this.editor, { pastes: new Map(), counter: payloads.counter });
     this.base.setText(text);
     this.draft = undefined;
     writePastes(this.editor, payloads);
@@ -380,7 +390,10 @@ class ViMode {
     this.boundaryLength = text.length;
     const markers = this.markers();
     this.codeUnitBoundaries = markers.length === 0 && !this.scan().segment;
-    if (this.codeUnitBoundaries) return;
+    if (this.codeUnitBoundaries) {
+      this.boundaries = [0];
+      return;
+    }
     const boundaries: number[] = [];
     let m = 0;
     for (const { index } of segmenter().segment(text)) {
@@ -689,7 +702,7 @@ class ViMode {
     for (; replaced < n && b < end; replaced++) b = this.next(b);
     const growth = char.length * n - expandPastes(this.editor, text.slice(a, b)).length;
     this.cancel();
-    if (replaced < n || this.getExpandedText().length + growth > MAX_DRAFT) return;
+    if (replaced < n || this.expandedLength() + growth > MAX_DRAFT) return;
     this.checkpoint();
     this.writeText(text.slice(0, a) + char.repeat(n) + text.slice(b));
     this.move(a + char.length * (n - 1));
@@ -782,7 +795,7 @@ class ViMode {
     const selected = visual ? expandPastes(this.editor, t.slice(a, b)) : "";
     const separator = r.line && r.text && !r.text.endsWith("\n") ? "\n" : "";
     const repeatedLength = r.text.length * n + separator.length * (n - 1);
-    const remainingLength = this.getExpandedText().length - selected.length;
+    const remainingLength = this.expandedLength() - selected.length;
     if (remainingLength + repeatedLength > MAX_DRAFT) return;
     let value = (r.text + separator).repeat(n),
       before = "",
@@ -932,7 +945,7 @@ class ViMode {
     }
     if (this.mode === "insert") {
       this.insertion ??= this.snapshot();
-      if (matchesKey(data, "backspace")) {
+      if (hasPastes(this.editor) && matchesKey(data, "backspace")) {
         const p = this.pos();
         const marker = this.markers().find((m) => m.index + m[0].length === p);
         if (marker) {

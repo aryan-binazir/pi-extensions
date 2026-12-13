@@ -113,6 +113,18 @@ test('the rule set matches Codex for each mode', () => {
   assert.equal(networkSeccompRules('restricted').size, 21);
 });
 
+test('every caller gets its own copy of the same program', () => {
+  for (const arch of ARCHES) for (const mode of ['restricted', 'vm-socket-restricted'] as const) {
+    const first = seccompProgram(mode, arch), pristine = Buffer.from(first);
+    first.fill(0);
+    const second = seccompProgram(mode, arch);
+    assert.notEqual(second, first);
+    assert.ok(second.equals(pristine), `${mode} ${arch}`);
+  }
+  assert.ok(!seccompProgram('restricted', 'x64').equals(seccompProgram('vm-socket-restricted', 'x64')));
+  assert.ok(!seccompProgram('restricted', 'x64').equals(seccompProgram('restricted', 'arm64')));
+});
+
 test('only x86-64 and arm64 have a filter', () => {
   assert.equal(seccompSupported('x64'), true);
   assert.equal(seccompSupported('arm64'), true);

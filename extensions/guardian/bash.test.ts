@@ -197,6 +197,22 @@ test('network hints cover DNS failures without blaming ordinary failures or enab
   assert.doesNotMatch(text(socket), /network access is disabled/i);
 });
 
+test('one call parses its script once for each reader, also when the failure hint reads it again', sandboxed, async t => {
+  const { run } = setup(t);
+  const parser = (shell as unknown as { parser: { parse?: (...args: unknown[]) => unknown } }).parser;
+  const parse = parser.parse!;
+  let parses = 0;
+  parser.parse = function (this: unknown, ...args: unknown[]) { parses++; return parse.apply(this, args); };
+  t.after(() => { delete parser.parse; });
+  const parsesFor = async (command: string) => { parses = 0; const result = await run({ command }); return { parses, output: text(result) }; };
+  // The Railway boundary with and without placeholders, the database boundary, and the rules.
+  assert.equal((await parsesFor('echo hi')).parses, 4);
+  assert.equal((await parsesFor('exit 1')).parses, 4);
+  const hinted = await parsesFor('curl --version >/dev/null; echo "HTTP 401"; exit 1');
+  assert.match(hinted.output, /network access is disabled/i);
+  assert.equal(hinted.parses, 4, 'a script the rules cannot read as plain words is still walked once');
+});
+
 test('never-policy hints do not recommend forbidden escalation', sandboxed, async t => {
   const { outside, run, requests } = setup(t, { config: { approvalPolicy: 'never' } });
   for (const command of ['printf "Could not resolve host: example.invalid\\n" >&2; exit 1', `printf nope > ${outside}/denied`]) {

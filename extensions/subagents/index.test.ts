@@ -18,8 +18,9 @@ function assertChildTools(child: {args: string[]}, tools: string[]) {
   assert.equal(child.args[child.args.indexOf('--tools') + 1], tools.join(','));
   assert.ok(child.args.includes('--no-extensions'));
   const loaded = child.args.flatMap((arg, i) => arg === '-e' ? [child.args[i + 1]] : []);
-  assert.deepEqual(loaded.map(path => path.split('/').slice(-3).join('/')), ['extensions/hooks/index.ts', 'extensions/guardian/index.ts'],
-    'hooks and Guardian are the mandatory child extensions, so a child cannot run what the parent would review');
+  const readOnly = tools.length > 0 && tools.every(tool => ['read', 'grep', 'find', 'ls'].includes(tool));
+  assert.deepEqual(loaded.map(path => path.split('/').slice(-3).join('/')), ['extensions/hooks/index.ts', ...(readOnly ? [] : ['extensions/guardian/index.ts'])],
+    'hooks always load, and Guardian loads unless the child only has Pi read tools, so a child cannot run what the parent would review');
 }
 
 test('workflow registration requires exact source approval and protects sensitive reads', async () =>
@@ -34,10 +35,8 @@ test('workflow registration requires exact source approval and protects sensitiv
   }));
 
 test('registered background tool launches tool-limited Pi and pushes completion to its parent', async () =>
-  withHost({prefix: 'subagent-extension-', pi: echoArgs, ctx: {hasUI: false}}, async ({cwd, execute, notifications, tools}) => {
+  withHost({prefix: 'subagent-extension-', pi: echoArgs, ctx: {hasUI: false}}, async ({cwd, execute, notifications}) => {
     const response = await execute('subagent', {task: 'Read synthetic checkout', preset: 'reader'});
-    const guidance = tools.get('subagent').promptGuidelines;
-    assert.match(guidance[0], /Completion results are pushed automatically/);
     assert.deepEqual(response.value, {id: response.value.id, status: 'queued', notification: 'Completion is pushed automatically; do not poll.'});
     assert.equal(response.details, undefined);
     const completion = await until(() => notifications[0], 'the completion notification', 5000);

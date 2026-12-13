@@ -3,6 +3,9 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fixtureModelRegistry, until, withHost } from './test-support.ts';
+import { SubagentTracker } from './tracker.ts';
+
+SubagentTracker.firstReportDelayMs = 0;
 
 const pi = `if(process.argv.at(-1)==='large')console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'\u754c'.repeat(50000)}]}}));else if(process.argv.at(-1)==='batch'){console.log(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'ready'}}));const timer=setInterval(()=>{if(require('node:fs').existsSync('release')){clearInterval(timer);console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'done'}]}}));}},5);}else if(process.argv.at(-1)==='hold')setInterval(()=>{},1000);else if(process.argv.at(-1)==='loop'){for(let i=0;i<4;i++){console.log(JSON.stringify({type:'tool_execution_start',toolCallId:String(i),toolName:'bash',args:{command:'missing'}}));console.log(JSON.stringify({type:'tool_execution_end',toolCallId:String(i),toolName:'bash',result:{content:[{type:'text',text:'not found'}],details:{}},isError:true}));}setInterval(()=>{},1000);}else console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:JSON.stringify(process.argv.slice(2))}]}}));`;
 

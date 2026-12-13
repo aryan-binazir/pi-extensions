@@ -103,10 +103,14 @@ test('ambient context is keyed by file and selection, and a selection the budget
   assert.deepEqual(await editorContext(connected, []), { omittedReferences: 0 }, 'a connected editor with no file says nothing');
   const relinked = await editorContext(connected, [], [], first.ambient);
   assert.match(relinked.text!, /^<editor_context>\nThe editor link was re-established and has not reported a file or selection yet; the earlier ones may no longer apply\. nvim_context reads the current state\.\n/);
-  assert.equal(relinked.ambient, '');
+  assert.equal(relinked.ambient, 'unknown');
+  assert.deepEqual(await editorContext(connected, [], [], 'unknown'), { omittedReferences: 0 }, 'the unknown state is stated once');
+  assert.match((await editorContext(connected, [], [], 'disconnected')).text!, /re-established/, 'a reconnect after a disconnect notice is announced');
+  assert.deepEqual(await editorContext({ connected: false, mentions: 0 }, [], [], 'disconnected'), { omittedReferences: 0 });
+  assert.equal((await editorContext({ ...at(3), connected: false }, [], [], first.ambient)).ambient, 'disconnected', 'a selection left on a closed link is not presented as live');
   const long = await editorContext(at(0, '/' + 'p'.repeat(2000)), []);
   assert.ok(long.text!.endsWith('p…[truncated]\n</editor_context>') && long.text!.length < 1100, 'a long path is clipped once');
-  assert.deepEqual(await editorContext({ connected: false, mentions: 0 }, [], [], first.ambient), { text: '<editor_context>\nThe editor is disconnected; the earlier active file and selection no longer apply.\n</editor_context>', ambient: '', omittedReferences: 0 });
+  assert.deepEqual(await editorContext({ connected: false, mentions: 0 }, [], [], first.ambient), { text: '<editor_context>\nThe editor is not connected; the earlier active file and selection may no longer apply.\n</editor_context>', ambient: 'disconnected', omittedReferences: 0 });
 
   const held: LinkState = { ...connected, selection: { filePath: '/selection.ts', text: 'AMBIENT'.repeat(7000), start: { line: 0, character: 0 }, end: { line: 0, character: 49000 }, isEmpty: false } };
   const whole = await editorContext(held, []);

@@ -94,24 +94,25 @@ async function readMention(mention: Mention, budget: number): Promise<Source> {
 
 const wrapped = (lines: string[]) => `<editor_context>\n${lines.join('\n')}\n</editor_context>`;
 const wrapperChars = wrapped([]).length;
-function ambientKey(sel: LinkState['selection']): string {
-  if (!sel) return '';
-  return createHash('sha256').update(JSON.stringify(sel.isEmpty ? [sel.filePath] : [sel.filePath, sel.start.line, sel.end.line, sel.text, sel.truncated === true])).digest('base64url');
-}
+const staleLines = {
+  unknown: 'The editor link was re-established and has not reported a file or selection yet; the earlier ones may no longer apply. nvim_context reads the current state.',
+  disconnected: 'The editor is not connected; the earlier active file and selection may no longer apply.',
+};
 
 /**
- * The message for one submitted turn: explicit sends and notices, plus the ambient active file or selection only when
- * it differs from `delivered`, the `ambient` key returned by the last message the model still has. `ambient` is set
- * only when this message itself states the ambient context, so a key never outlives the message that carried it.
+ * The message for one submitted turn: explicit sends and notices, plus the ambient editor state only when it differs
+ * from `delivered`, the `ambient` key of the newest message that stated it and that the model still has. The key is a
+ * hash of the active file or selection, `unknown` (connected, nothing reported since: the editor only reports changes)
+ * or `disconnected`. `ambient` is set only when this message states the ambient state, so a key never outlives it.
  */
 export async function editorContext(state: LinkState, mentions: MentionContent[], notices: string[] = [], delivered = ''): Promise<{ text?: string; ambient?: string; omittedReferences: number }> {
-  const sel = state.selection;
-  let ambient = ambientKey(sel);
-  const fresh = sel && ambient !== delivered ? sel : undefined;
-  // A link that just (re)connected knows no selection until the editor reports a change, which is not the same as having none.
-  const stale = sel || !delivered ? undefined : state.connected
-    ? 'The editor link was re-established and has not reported a file or selection yet; the earlier ones may no longer apply. nvim_context reads the current state.'
-    : 'The editor is disconnected; the earlier active file and selection no longer apply.';
+  const sel = state.connected ? state.selection : undefined;
+  const now = sel
+    ? createHash('sha256').update(JSON.stringify(sel.isEmpty ? [sel.filePath] : [sel.filePath, sel.start.line, sel.end.line, sel.text, sel.truncated === true])).digest('base64url')
+    : state.connected ? 'unknown' : 'disconnected';
+  let ambient = now;
+  const fresh = now !== delivered ? sel : undefined;
+  const stale = !sel && delivered && now !== delivered ? staleLines[state.connected ? 'unknown' : 'disconnected'] : undefined;
   const cursorLine = fresh?.isEmpty ? `Active file: ${pathText(fresh.filePath)} (no selection)` : undefined;
   if (!mentions.length && !notices.length) {
     const line = stale ?? cursorLine;

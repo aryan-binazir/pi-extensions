@@ -148,10 +148,10 @@ test('editor context is a per-turn message that is sent only when the file or se
 
     await fire('session_start', {}, ctx);
     const early = await turn();
-    assert.doesNotMatch(early?.context ?? '', /disconnected/, 'a link still connecting is not reported as a disconnect');
     await until(() => status.at(-1) === 'Neovim ✓');
-    const relinked = early ?? await turn();
-    assert.match(relinked.context, /has not reported a file or selection yet; the earlier ones may no longer apply\. nvim_context reads the current state\./);
+    const relinked = /re-established/.test(early.context) ? early : await turn();
+    if (relinked !== early) assert.match(early.context, /The editor is not connected; the earlier active file and selection may no longer apply\./, 'a prompt that beats the handshake claims no more than that');
+    assert.match(relinked.context, /has not reported a file or selection yet; the earlier ones may no longer apply\. nvim_context reads the current state\./, 'the relinked editor is announced even after a not-connected notice');
     assert.equal(await turn(), undefined, 'the unknown state is reported once');
     cursor(0, join(project, 'b.ts'));
     await until(() => status.at(-1) === 'Neovim ✓ b.ts:1');
@@ -159,7 +159,7 @@ test('editor context is a per-turn message that is sent only when the file or se
 
     await ide.close();
     await until(() => status.at(-1) === undefined);
-    assert.match((await turn()).context, /The editor is disconnected; the earlier active file and selection no longer apply\./);
+    assert.match((await turn()).context, /The editor is not connected; the earlier active file and selection may no longer apply\./);
     assert.equal(await turn(), undefined, 'the disconnect is reported once');
   });
 });

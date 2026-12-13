@@ -324,7 +324,7 @@ test('cancellation escalation does not signal the process group again at exit or
   } finally { await registry.shutdown(); }
 });
 
-test('every child loads the hooks and Guardian extensions before any other and refuses to start without them', async () => {
+test('a child loads the hooks and Guardian extensions before any other and refuses to start without them', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'subagent-hooks-'));
   try {
     const hooks = fileURLToPath(new URL('../hooks/index.ts', import.meta.url));

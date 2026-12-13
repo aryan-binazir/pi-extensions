@@ -16,9 +16,9 @@ including approval and queue time.
 - **Guardian.** When the parent runs [Guardian](guardian.md), every child that can
   run commands, change files, call connector tools or load extra extensions loads it too,
   so a child cannot run what the parent would review: its commands use the same
-  execution mode, rules and reviewer. Such a child does not start
-  without it. A child limited to Pi's `read`, `grep`, `find` and `ls` gives Guardian
-  nothing to review and starts without it, as does any child of a parent without Guardian. Children have no
+  execution mode, rules and reviewer. A child limited to Pi's `read`, `grep`, `find` and `ls` gives Guardian
+  nothing to review and runs without it. No child starts while the parent's Guardian is
+  missing; a parent without Guardian starts children without it. Children have no
   interactive user, so an approval that would ask gets rejected instead; the child
   reports that and the parent can run the command itself.
 - **Model.** Children default to the `implement` profile:

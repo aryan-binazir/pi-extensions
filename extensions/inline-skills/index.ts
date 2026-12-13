@@ -86,6 +86,7 @@ export default function inlineSkills(pi: ExtensionAPI): void {
         const after = editor.getCursor();
         if (after.line !== before.line || editor.isShowingAutocomplete()) return true;
         const edited = editor.getLines()[before.line] ?? "";
+        if (edited.length === text.length) return true;
         const slash = inlineSlash(edited, after.line, after.col);
         if (slash === undefined) return true;
         const backspace = getKeybindings().matches(data, "tui.editor.deleteCharBackward");

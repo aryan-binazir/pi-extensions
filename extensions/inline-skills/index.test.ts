@@ -242,6 +242,10 @@ test("on a multi-KB line the menu opens for typing and backspace only, not paste
   await h.press("\x1b[200~k\x1b[201~");
   assert.deepEqual(h.menu(), [], "paste inside the token");
   assert.equal(h.editor.getText(), `${filler}/rock tail`);
+  await h.press("\x7f");
+  await h.press("\x1b");
+  await h.type("k");
+  assert.deepEqual(h.menu(), ["skill:rocket"], "typed");
   await h.press("\x05");
   await h.type(" plain");
   assert.deepEqual(h.menu(), [], "typing outside a token");

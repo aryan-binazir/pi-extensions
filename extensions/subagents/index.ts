@@ -26,13 +26,18 @@ const completionGuidance = 'After calling subagent, do independent work or end y
 const startReminder = 'Completion is pushed automatically; do not poll.';
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: undefined });
 const resultText = (content: object[]) => content.map(block => 'text' in block && typeof block.text === 'string' ? block.text : '').join('\n');
-/** Collapsed: one row per task, or the first 300 characters. Expanded: the text the model received. */
+/** Collapsed: one row per task, else up to 10 lines of 300 characters. Expanded: the text the model received. */
 function collapsible(text: string, expanded: boolean, color: (text: string) => string, muted: (text: string) => string): Text {
-  if (expanded) return new Text(terminalText(text).split('\n').map(color).join('\n'), 0, 0);
-  const [first = '', ...rest] = text.split('\n');
-  const rows = taskRows(first) ?? [terminalLabel(first.slice(0, 300)) + (first.length > 300 ? '…' : '')];
-  const shown = [...rows, ...rest.map(line => terminalLabel(line.slice(0, 300)))].filter(Boolean).map(color).join('\n');
-  return new Text(`${shown}\n${muted('(')}${keyHint('app.tools.expand', 'to expand')}${muted(')')}`, 0, 0);
+  const full = terminalText(text);
+  const paint = (lines: string[]) => lines.map(color).join('\n');
+  if (expanded) return new Text(paint(full.split('\n')), 0, 0);
+  const clip = (line: string) => terminalLabel(line.slice(0, 300)) + (line.length > 300 ? '…' : '');
+  const [first = '', ...rest] = full.split('\n');
+  const rows = taskRows(first);
+  const lines = [...(rows?.length ? rows : [clip(first)]), ...rest.map(clip)].filter(Boolean);
+  const shown = lines.slice(0, 10);
+  if (shown.join('\n') === full) return new Text(paint(shown), 0, 0);
+  return new Text(`${paint(shown)}\n${muted('(')}${keyHint('app.tools.expand', 'to expand')}${muted(')')}`, 0, 0);
 }
 
 export default function subagents(pi: ExtensionAPI): void {

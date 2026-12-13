@@ -379,3 +379,26 @@ test('a task whose cwd vanished while it was queued fails naming the missing cwd
     assert.equal(registry.get(next.id)?.status, 'running', 'the failed launch released its slot');
   } finally { await registry.shutdown(); await rm(root, {recursive: true, force: true}); }
 });
+
+test('an oversized unread record split inside its type is not counted and does not hide a stall', async () => {
+  const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
+  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+  try {
+    const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+    const emit = (text: string) => child.stdout!.emit('data', text);
+    const failedRead = (id: string) => {
+      emit(JSON.stringify({type: 'tool_execution_start', toolCallId: id, toolName: 'read', args: {path: 'missing'}}) + '\n');
+      emit(JSON.stringify({type: 'tool_execution_end', toolCallId: id, toolName: 'read', result: {content: []}, isError: true}) + '\n');
+    };
+    failedRead('1'); failedRead('2');
+    const oversized = JSON.stringify({type: 'turn_end', payload: 'x'.repeat(300000)});
+    emit(oversized.slice(0, 14)); emit(oversized.slice(14) + '\n');
+    emit(oversized + '\n');
+    failedRead('3'); failedRead('4');
+    child.emit('exit', 0, null); child.emit('close', 0, null);
+    const result = await handle.done;
+    assert.equal(result.status, 'stalled');
+    assert.equal(result.droppedRecords, 0);
+    assert.equal(result.usageIncomplete, undefined);
+  } finally { await registry.shutdown(); }
+});

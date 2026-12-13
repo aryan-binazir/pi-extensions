@@ -38,7 +38,7 @@ export function taskView(task: TaskResult, outputBytes = 512, outputOffset?: num
   };
 }
 
-const MODEL_PATTERN_WARNING = /^Warning: No models match pattern "[^"\n]*"\n?/gm;
+const MODEL_PATTERN_WARNING = /^Warning: No models match pattern "[^"\n]*"(?:\n|$)/gm;
 
 /** What a parent needs to act on a task; `taskView` by id keeps the rest. */
 export function taskSummary(task: TaskResult, outputBytes = 512) {
@@ -63,13 +63,14 @@ export function taskSummary(task: TaskResult, outputBytes = 512) {
 export function taskRows(json: string): string[] | undefined {
   let value: unknown;
   try { value = JSON.parse(json); } catch { return undefined; }
-  const tasks: unknown = Array.isArray(value) ? value : value && typeof value === 'object' && 'tasks' in value ? value.tasks : [value];
+  const batch = value && typeof value === 'object' && 'tasks' in value && Object.keys(value).every(key => key === 'tasks' || key === 'additionalCompletions') ? value : undefined;
+  const tasks: unknown = Array.isArray(value) ? value : batch ? batch.tasks : [value];
   if (!Array.isArray(tasks) || !tasks.every((task): task is {id: string; status: string; output?: unknown; error?: unknown} =>
     Boolean(task) && typeof task === 'object' && typeof task.id === 'string' && typeof task.status === 'string')) return undefined;
   const rows = tasks.map(task => {
     const detail = [task.error, task.output].find((text): text is string => typeof text === 'string' && text.trim() !== '') ?? '';
-    return [task.id.slice(0, 8), task.status, terminalLabel(terminalLabel(detail.trim().split('\n', 1)[0]).slice(0, 160))].filter(Boolean).join(' · ');
+    return [terminalLabel(task.id).slice(0, 8), terminalLabel(task.status).slice(0, 32), terminalLabel(terminalLabel(detail.trim().split('\n', 1)[0]).slice(0, 160))].filter(Boolean).join(' · ');
   });
-  const more = !Array.isArray(value) && value && typeof value === 'object' && 'additionalCompletions' in value ? Number(value.additionalCompletions) : 0;
+  const more = batch && 'additionalCompletions' in batch ? Number(batch.additionalCompletions) : 0;
   return more > 0 ? [...rows, `… ${more} more`] : rows;
 }

@@ -78,10 +78,13 @@ const RAILWAY_DATA_HOST = /(^|[^A-Za-z0-9-])(backboard\.railway\.(app|com)|([A-Z
 /** Stands for an argument the shell walk could not resolve; the shell reads it as an expansion again inside `eval`. */
 const NON_LITERAL = '$*';
 
+const GLOB_CHARACTER = /[*?[]/;
+
 /** Whether a glob such as `railw?y` or `/opt/bin/rail*` can expand to the CLI. Four literal characters are required, so `*` and `r*` do not count. */
 function globNamesRailway(word: string): boolean {
+  if (!GLOB_CHARACTER.test(word)) return false;
   const pattern = (word.split('/').pop() ?? '').replace(/\*+/g, '*');
-  if (!/[*?[]/.test(pattern) || pattern.replace(/\[[^\]]*\]|[*?]/g, '').length < 4) return false;
+  if (!GLOB_CHARACTER.test(pattern) || pattern.replace(/\[[^\]]*\]|[*?]/g, '').length < 4) return false;
   // Many stars backtrack badly; such a pattern is taken to match.
   if (pattern.split('*').length > 6) return true;
   try {
@@ -114,7 +117,7 @@ export function railwayDecision(shell: Shell, command: readonly string[]): Railw
   const written = script ?? command.join(' ');
   // Quoting cannot hide a name from the shell, so the text is also read without it: `rail\way`, `rail$'w'ay` and `"rail"way`.
   const texts = [written, written.replace(/\\\n/g, '').replace(/\$'|[\\'"]/g, '')];
-  if (texts.some(text => RAILWAY_TOKEN.test(text)) || texts[1].split(/[\s;|&()<>]+/).some(globNamesRailway)) {
+  if (texts.some(text => RAILWAY_TOKEN.test(text)) || (GLOB_CHARACTER.test(texts[1]) && texts[1].split(/[\s;|&()<>]+/).some(globNamesRailway))) {
     if (texts.some(text => DESTRUCTIVE_TOKEN.test(text) || DESTRUCTIVE_MUTATION.test(text))) return 'forbidden';
     // A Railway invocation that parsing could not resolve still gets a review, as does any call to its data hosts.
     if (!reachesData && script !== undefined && !shell.parseShellLcPlainCommands(command)) reachesData = true;

@@ -583,7 +583,11 @@ test('streamed text accumulates whatever the key order or spacing of its record'
   } finally { close(child); await registry.shutdown(); }
 });
 
-for (const role of ['toolResult', 'user', 'system']) for (const first of [65536, 14, 1 << 20]) test(`an oversized ${role} message whose first chunk is ${first} characters is not counted as dropped and does not hide a stall`, async () => {
+for (const [role, first] of [
+  ['toolResult', 65536], // split after the role
+  ['user', 14], // split inside the event type
+  ['system', 1 << 20], // whole record
+] as const) test(`an oversized ${role} message whose first chunk is ${first} characters is not counted as dropped and does not hide a stall`, async () => {
   const message = JSON.parse(recordedLine(event => event.type === 'message_end' && event.message.role === role));
   message.message.content = [{type: 'text', text: 'x'.repeat(300000)}];
   const line = JSON.stringify(message) + '\n';
@@ -607,9 +611,9 @@ for (const role of ['toolResult', 'user', 'system']) for (const first of [65536,
   } finally { await registry.shutdown(); }
 });
 
-for (const role of ['toolResult', 'user', 'system']) test(`an oversized assistant message whose tool arguments hold a ${role} message cannot reuse an earlier success`, async () => {
+test('an oversized assistant message with a nested tool result cannot reuse an earlier success', async () => {
   const success = recorded.filter(line => line.startsWith('{"type":"message_end","message":{"role":"assistant"')).at(-1)!;
-  const oversized = JSON.stringify({type: 'message_end', message: {role: 'assistant', content: [{type: 'toolCall', id: '1', name: 'write', arguments: {message: {role, content: 'x'.repeat(300000)}}}], stopReason: 'toolUse'}});
+  const oversized = JSON.stringify({type: 'message_end', message: {role: 'assistant', content: [{type: 'toolCall', id: '1', name: 'write', arguments: {message: {role: 'toolResult', content: 'x'.repeat(300000)}}}], stopReason: 'toolUse'}});
   const child = fakeChild();
   const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
   try {

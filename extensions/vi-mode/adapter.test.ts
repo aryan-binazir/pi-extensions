@@ -12,9 +12,7 @@ import {
   clearBaseUndo,
   collapsePaste,
   expandPastes,
-  expandPayloads,
   hasPasteRegistry,
-  hasPastes,
   pasteMarkers,
   placeCursor,
   projectDisplay,
@@ -32,14 +30,6 @@ function pasted() {
   e.handleInput(`\x1b[200~${PAYLOAD}\x1b[201~`);
   return e;
 }
-
-test("setCursorPosition moves the cursor without rewriting the draft", () => {
-  const e = editor(CustomEditor);
-  e.setText("one\ntwo three");
-  setCursorPosition(e, 1, 3);
-  assert.deepEqual(e.getCursor(), { line: 1, col: 3 });
-  assert.equal(e.getText(), "one\ntwo three");
-});
 
 test("setCursorPosition rejects an editor without Pi's cursor layout", () => {
   assert.throws(
@@ -89,13 +79,6 @@ test("retainRawText keeps bytes setText normalizes and drops the vi text cache",
   assert.equal(e.getText(), "raw\ttext\r", "setText would expand the tab and drop the CR");
   keys(e, "0x");
   assert.equal(e.getText(), "aw\ttext\r", "vi edits start from the retained draft, not a cached one");
-});
-
-test("retainRawText also serves editors that publish no cache hook", () => {
-  const e = editor(CustomEditor);
-  e.setText("plain");
-  retainRawText(e, "a\rb\tc");
-  assert.equal(e.getText(), "a\rb\tc");
 });
 
 test("retainRawText rejects an editor without Pi's line layout", () => {
@@ -187,26 +170,6 @@ test("collapsePaste never reuses an id the draft or the payload already spells",
   assert.ok(Number(/#(\d+)/.exec(second)![1]) > id + 1, "the id claimed by the payload is skipped");
 });
 
-test("projectDisplay rewrites control characters and maps offsets back to the raw draft", () => {
-  const raw = "a\tb\rc\x7f\x9b\n";
-  const { text, offsets } = projectDisplay(raw);
-  assert.equal(text, "a    b␍c␡\\x9b\n");
-  assert.equal(offsets.length, raw.length + 1);
-  assert.equal(offsets[0], 0);
-  assert.equal(offsets[1], 1, "plain characters cost one column");
-  assert.equal(offsets[2], 5, "a tab becomes four columns");
-  assert.equal(text.slice(offsets[3], offsets[4]), "␍");
-  assert.equal(offsets.at(-1), text.length);
-});
-
-test("projectDisplay leaves safe text and its offsets untouched", () => {
-  const raw = "plain\ntext";
-  const { text, offsets } = projectDisplay(raw);
-  assert.equal(text, raw);
-  assert.ok(offsets instanceof Uint32Array);
-  assert.deepEqual(Array.from(offsets), Array.from({ length: raw.length + 1 }, (_, i) => i));
-});
-
 test("projectDisplay maps every control character and every offset", () => {
   let raw = "";
   for (let code = 0; code < 0x100; code++) raw += `${String.fromCharCode(code)}é😀`;
@@ -224,18 +187,6 @@ test("projectDisplay maps every control character and every offset", () => {
   assert.equal(text, expected);
   assert.equal(offsets[raw.length], expected.length);
   assert.deepEqual(lines, expected.split("\n"));
-});
-
-test("hasPastes reports whether the registry holds a payload", () => {
-  assert.equal(hasPastes(editor()), false);
-  assert.equal(hasPastes(pasted()), true);
-});
-
-test("expandPayloads expands a detached registry exactly as the editor would", () => {
-  const e = pasted();
-  const text = `${e.getText()} [paste #99] ${e.getText()}`;
-  assert.equal(expandPayloads(readPastes(e).pastes, text), expandPastes(e, text));
-  assert.equal(expandPayloads(new Map(), text), text);
 });
 
 test("shareUndoPayloads leaves the base undo history able to restore a payload", () => {

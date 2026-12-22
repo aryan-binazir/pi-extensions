@@ -591,15 +591,6 @@ for (const extensions of [[], [viMode, stash], [stash, viMode]]) test(`Ctrl+Ente
   await running;
 });
 
-test('standalone Ctrl-S still stashes and restores the draft immediately', async t => {
-  const h = await fixture(t, [viMode, stash]);
-  h.app.editor.setText('draft');
-  h.app.editor.handleInput('\x13');
-  assert.equal(h.app.editor.getText(), '');
-  h.app.editor.handleInput('\x13');
-  assert.equal(h.app.editor.getText(), 'draft');
-});
-
 test('Enter still submits the draft and Shift+Enter inserts a newline', async t => {
   const h = await fixture(t, [viMode, stash]);
   const submitted: string[] = [];
@@ -623,17 +614,8 @@ for (const [encoding, ctrlX] of [['legacy', '\x18'], ['Kitty', '\x1b[120;5u'], [
   h.app.editor.handleInput(ctrlX);
   assert.equal(copied, 'draft');
   assert.equal(h.app.editor.getText(), 'draft');
-});
-
-test('Ctrl-X copies immediately and leaves the next key available to Vi insertion', async t => {
-  const h = await fixture(t, [viMode, stash]);
-  const copies: string[] = [];
-  h.app.editor.onAction('app.message.copy', () => { copies.push(h.app.editor.getText()); });
-  h.app.editor.handleInput('a');
-  h.app.editor.handleInput('\x18');
-  assert.deepEqual(copies, ['a']);
   h.app.editor.handleInput('b');
-  assert.equal(h.app.editor.getText(), 'ab');
+  assert.equal(h.app.editor.getText(), 'draftb');
 });
 
 test('the former Ctrl-X Ctrl-S chord copies and stashes without interrupting', async t => {

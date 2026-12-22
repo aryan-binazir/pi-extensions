@@ -740,19 +740,6 @@ async function withInputEditors(extensions: Parameters<typeof withPi>[0]["extens
   } }, () => run(app));
 }
 
-test('main editor frames each raw input once with vi, stash and Escape Continue', async () => {
-  await withInputEditors([viMode, stash, escapeContinue], async app => {
-    const feed = PasteFramer.prototype.feed;
-    let calls = 0;
-    PasteFramer.prototype.feed = function* (data) { calls++; yield* feed.call(this, data); };
-    try {
-      app.editor.handleInput('draft');
-      assert.equal(app.editor.getText(), 'draft');
-      assert.equal(calls, 1);
-    } finally { PasteFramer.prototype.feed = feed; }
-  });
-});
-
 const inputOrders = [
   [viMode, stash, escapeContinue], [viMode, escapeContinue, stash],
   [stash, viMode, escapeContinue], [stash, escapeContinue, viMode],

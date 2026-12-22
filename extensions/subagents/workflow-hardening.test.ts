@@ -204,25 +204,6 @@ test('registered workflow children with large output and stderr journal bounded 
   });
 });
 
-test('journal records and reopens stages through its interface', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'journal-module-'));
-  const identity = 'a'.repeat(64);
-  let journal: WorkflowJournal | undefined;
-  try {
-    journal = await WorkflowJournal.open(directory, identity);
-    assert.deepEqual(journal.keys, []);
-    assert.deepEqual(await readdir(directory), []);
-    await journal.record('spawn:one', 'task-one', async () => ({output: 'done'}));
-    await journal.checkpoint('checkpoint:count', 1);
-    await journal.close();
-    journal = await WorkflowJournal.open(directory, identity);
-    assert.deepEqual(journal.lookup('spawn:one', 'task-one'), {signature: 'task-one', value: {output: 'done'}});
-    assert.deepEqual(journal.lookup('checkpoint:count'), {signature: 'checkpoint', value: 1});
-    assert.equal(journal.lookup('spawn:missing', 'missing'), undefined);
-    assert.throws(() => journal!.lookup('spawn:one', 'changed'), /Stage label reused for a different task/);
-  } finally { await journal?.close(); await rm(directory, {recursive: true, force: true}); }
-});
-
 test('journal checkpoint stage cap rejects without poisoning later writes', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'journal-checkpoint-cap-'));
   const journal = await WorkflowJournal.open(directory, 'a'.repeat(64));

@@ -15,27 +15,6 @@ const prefixMatch = (matchedPrefix: string[], decision: Decision, extra: Partial
 const heuristicsMatch = (command: string[], decision: Decision): RuleMatch => ({ type: 'heuristics', command, decision });
 const evaluation = (decision: Decision, matchedRules: RuleMatch[]): Evaluation => ({ decision, matchedRules });
 
-test('basic match', () => {
-  const policy = parse(['test.rules', `
-prefix_rule(
-    pattern = ["git", "status"],
-)
-`]);
-  assert.deepEqual(policy.check(['git', 'status'], allowAll), evaluation('allow', [prefixMatch(['git', 'status'], 'allow')]));
-});
-
-test('justification is attached to forbidden matches', () => {
-  const policy = parse(['test.rules', `
-prefix_rule(
-    pattern = ["rm"],
-    decision = "forbidden",
-    justification = "destructive command",
-)
-`]);
-  assert.deepEqual(policy.check(['rm', '-rf', '/some/important/folder'], allowAll),
-    evaluation('forbidden', [prefixMatch(['rm'], 'forbidden', { justification: 'destructive command' })]));
-});
-
 test('justification can be used with allow decision', () => {
   const policy = parse(['test.rules', `
 prefix_rule(

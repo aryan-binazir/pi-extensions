@@ -28,7 +28,9 @@ test('Linux power distinguishes AC, battery and missing information',async()=>{
   await mkdir(join(dir,'AA-broken'));await writeFile(join(dir,'AA-broken/type'),'Mains');
   assert.equal(await readPower('linux',dir),'ac');
   await writeFile(join(dir,'AC/online'),'0');assert.equal(await readPower('linux',dir),'battery');
-  await writeFile(join(dir,'AC/online'),'garbage');assert.equal(await readPower('linux',dir),'unknown');
+  for(const online of ['','garbage','4','-1','02','+2','2.0']){
+   await writeFile(join(dir,'AC/online'),online);assert.equal(await readPower('linux',dir),'unknown',online);
+  }
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('programmable USB power keeps ongoing work inhibited until unplugged',async()=>{
@@ -51,27 +53,19 @@ test('programmable USB power keeps ongoing work inhibited until unplugged',async
   assert.equal(alive,false);assert.equal(stops,1);
  }finally{await keeper.shutdown();await rm(dir,{recursive:true,force:true});}
 });
-for(const type of ['Mains','USB','USB_C','USB_PD','USB_PD_DRP','Wireless']){
- test(`Linux ${type} recognizes fixed and programmable power alongside offline mains`,async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'pi-power-online-'));
-  try{
-   await mkdir(join(dir,'SUPPLY'));await writeFile(join(dir,'SUPPLY/type'),type);
-   assert.equal(await readPower('linux',dir),'unknown');
-   for(const online of ['','garbage','4','-1','02','+2','2.0']){
-    await writeFile(join(dir,'SUPPLY/online'),online);assert.equal(await readPower('linux',dir),'unknown',online);
-   }
-   await writeFile(join(dir,'SUPPLY/online'),'0\n');assert.equal(await readPower('linux',dir),'battery');
-   for(const online of ['1','2','3']){
-    await writeFile(join(dir,'SUPPLY/online'),`${online}\n`);assert.equal(await readPower('linux',dir),'ac',online);
-   }
-   await mkdir(join(dir,'AC'));await writeFile(join(dir,'AC/type'),'Mains');await writeFile(join(dir,'AC/online'),'0');
-   for(const online of ['1','2','3']){
-    await writeFile(join(dir,'SUPPLY/online'),`${online}\n`);assert.equal(await readPower('linux',dir),'ac',online);
-   }
-   await writeFile(join(dir,'SUPPLY/online'),'4');assert.equal(await readPower('linux',dir),'battery');
-  }finally{await rm(dir,{recursive:true,force:true});}
- });
-}
+test('active USB and wireless supplies override offline mains',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'pi-power-online-'));
+ try{
+  await mkdir(join(dir,'AC'));await writeFile(join(dir,'AC/type'),'Mains');await writeFile(join(dir,'AC/online'),'0');
+  for(const type of ['USB_C','USB_PD','USB_PD_DRP','Wireless']){
+   const supply=join(dir,type);
+   await mkdir(supply);await writeFile(join(supply,'type'),type);await writeFile(join(supply,'online'),'2');
+   assert.equal(await readPower('linux',dir),'ac',type);
+   await writeFile(join(supply,'online'),'0');
+   assert.equal(await readPower('linux',dir),'battery',type);
+  }
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('online values do not make unknown supply types external power',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'pi-power-unknown-'));
  try{
@@ -97,12 +91,6 @@ test('awake status tracks inhibition, linger, power loss, child exit and shutdow
  alive=false;await keeper.check();assert.equal(states.at(-1),false);
  now+=30000;await keeper.check();assert.equal(states.at(-1),true);
  await keeper.shutdown();assert.equal(states.at(-1),false);
-});
-
-test('missing inhibitor never publishes awake',async()=>{
- const states:boolean[]=[];
- const keeper=new PowerKeeper({power:async()=> 'ac',start:()=>undefined,onChange:awake=>states.push(awake)});
- await keeper.setAgent(true);await keeper.shutdown();assert.deepEqual(states,[]);
 });
 
 test('unsupported systems never spawn an inhibitor',async()=>assert.equal(await startInhibitor('win32'),undefined));
@@ -171,10 +159,11 @@ test('a helper that exits at once never reports Awake, while a working one does 
 });
 
 test('missing inhibitor backs off instead of retrying each watchdog tick',async()=>{
- let now=0,starts=0;
- const keeper=new PowerKeeper({now:()=>now,power:async()=> 'ac',start:()=>{starts++;return undefined;}});
+ let now=0,starts=0;const states:boolean[]=[];
+ const keeper=new PowerKeeper({now:()=>now,onChange:awake=>states.push(awake),power:async()=> 'ac',start:()=>{starts++;return undefined;}});
  try {await keeper.setAgent(true);for(now=2000;now<30000;now+=2000)await keeper.check();assert.equal(starts,1);await keeper.check();assert.equal(starts,2);}
  finally {await keeper.shutdown();}
+ assert.deepEqual(states,[]);
 });
 
 test('throwing status callbacks never reject checks or skip the next power read',async()=>{
@@ -280,20 +269,6 @@ test('starting work reuses a reading under five seconds old and settling never r
   now=20000;await keeper.setAgent(false);assert.equal(reads,1);
   now=26000;await keeper.setAgent(true);assert.equal(reads,2);
   now=27000;await keeper.background('task',true);assert.equal(reads,2);
- }finally{await keeper.shutdown();}
-});
-test('active work re-reads power every 30 seconds while the watchdog checks the helper every 2',async t=>{
- t.mock.timers.enable({apis:['setInterval','Date']});
- let reads=0,starts=0,alive=false;const states:boolean[]=[];
- const idle=async(ms:number)=>{for(let elapsed=0;elapsed<ms;elapsed+=1000){t.mock.timers.tick(1000);await new Promise<void>(resolve=>setImmediate(resolve));}};
- const keeper=new PowerKeeper({power:async()=>{reads++;return 'ac';},onChange:awake=>states.push(awake),
-  start:()=>{starts++;alive=true;return {alive:()=>alive,stop:async()=>{alive=false;}};}});
- try{
-  keeper.start();await keeper.setAgent(true);assert.equal(reads,1);assert.equal(starts,1);
-  await idle(28000);assert.equal(reads,1,'watchdog ticks reuse a fresh reading');
-  await idle(4000);assert.equal(reads,2,'and re-read it once it is 30 seconds old');
-  alive=false;await idle(2000);assert.deepEqual(states,[true,false],'the next tick notices a dead helper');assert.equal(reads,2);
-  await idle(30000);assert.equal(starts,2,'and the helper restarts after its backoff');assert.equal(reads,3);
  }finally{await keeper.shutdown();}
 });
 test('quiet watchdog ticks queue no check, and power reads, helper starts and releases keep their moments',async t=>{

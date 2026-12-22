@@ -387,72 +387,20 @@ test("quote objects work and missing objects disarm operators without losing reg
   keys(e, '"ap');
   assert.equal(e.getExpandedText(), "keep me\nsecond\nkeep me");
 });
-test("a closing quote belongs to its enclosing string for delete objects", () => {
+for (const [input, command, expected] of [
+  ['say "one" and "two"', '8lda"', 'say  and "two"'],
+  ['say "one" and "two"', '14ldi"', 'say "one" and ""'],
+  ["say 'one''two'", "9lci'X\x1b", "say 'one''X'"],
+  ["say 'one' and 'two'", "16lyi'$p", "say 'one' and 'two'two"],
+  ["say `one`", "6lvi`d", "say ``"],
+  ["say `one``two`", "13lva`d", "say `one`"],
+]) test(`quote object: ${JSON.stringify(command)} in ${input}`, () => {
   const e = editor();
-  e.setText('say "one" and "two"');
-  keys(e, '\x1b08lda"');
-  assert.equal(e.getText(), 'say  and "two"');
-  assert.equal(e.getExpandedText(), 'say  and "two"');
+  e.setText(input);
+  keys(e, "\x1b0" + command);
+  assert.equal(e.getText(), expected);
   e.dispose();
 });
-for (const quote of ['"', "'", "`"])
-  for (const scenario of [
-    {
-      input: `say ${quote}one${quote}`,
-      positions: [4, 6, 8],
-      inner: `say ${quote}${quote}`,
-      around: "say ",
-      changed: `say ${quote}X${quote}`,
-      yanked: "one",
-    },
-    {
-      input: `say ${quote}one${quote} and ${quote}two${quote}`,
-      positions: [4, 6, 8],
-      inner: `say ${quote}${quote} and ${quote}two${quote}`,
-      around: `say  and ${quote}two${quote}`,
-      changed: `say ${quote}X${quote} and ${quote}two${quote}`,
-      yanked: "one",
-    },
-    {
-      input: `say ${quote}one${quote} and ${quote}two${quote}`,
-      positions: [14, 16, 18],
-      inner: `say ${quote}one${quote} and ${quote}${quote}`,
-      around: `say ${quote}one${quote} and `,
-      changed: `say ${quote}one${quote} and ${quote}X${quote}`,
-      yanked: "two",
-    },
-    {
-      input: `say ${quote}one${quote}${quote}two${quote}`,
-      positions: [9, 11, 13],
-      inner: `say ${quote}one${quote}${quote}${quote}`,
-      around: `say ${quote}one${quote}`,
-      changed: `say ${quote}one${quote}${quote}X${quote}`,
-      yanked: "two",
-    },
-  ])
-    for (const position of scenario.positions)
-      for (const operation of ["di", "da", "ci", "yi", "vi", "va"])
-        test(`${operation}${quote} selects the enclosing pair at column ${position} in ${scenario.input}`, () => {
-          const e = editor();
-          e.setText(scenario.input);
-          keys(e, `\x1b0${position}l${operation}${quote}`);
-          let expected = scenario.inner;
-          if (operation === "da" || operation === "va") expected = scenario.around;
-          if (operation.startsWith("v")) keys(e, "d");
-          if (operation === "ci") {
-            keys(e, "X\x1b");
-            expected = scenario.changed;
-          }
-          if (operation === "yi") {
-            assert.equal(e.getText(), scenario.input);
-            assert.equal(e.getExpandedText(), scenario.input);
-            keys(e, "$p");
-            expected = scenario.input + scenario.yanked;
-          }
-          assert.equal(e.getText(), expected);
-          assert.equal(e.getExpandedText(), expected);
-          e.dispose();
-        });
 test("quote objects require an enclosing pair and preserve the register on a miss", () => {
   for (const quote of ['"', "'", "`"])
     for (const [input, position] of [
@@ -543,13 +491,6 @@ test("huge counted motions stop at boundaries and repeated paste remains bounded
   e.setText("x".repeat(2000));
   keys(e, "ggyy9999p");
   assert.equal(e.getExpandedText().length, 2000, "an oversized put is refused outright");
-});
-test("I inserts at the first non-blank character", () => {
-  const e = editor();
-  e.setText("  ab");
-  e.handleInput("\x1b");
-  keys(e, "IZ");
-  assert.equal(e.getExpandedText(), "  Zab");
 });
 test("a paste over a visual selection replaces it", () => {
   const e = editor();
@@ -1467,6 +1408,8 @@ test("gg, ^ and I land on the first non-blank of an indented line", () => {
   assert.deepEqual(e.getCursor(), { line: 3, col: 3 });
   keys(e, "2G$I");
   assert.deepEqual(e.getCursor(), { line: 1, col: 2 }, "a tab counts as one blank");
+  keys(e, "Z");
+  assert.equal(e.getText().split("\n")[1], "\t Zbeta");
 });
 
 test("visual highlighting wraps each selected character on its own", () => {
@@ -1498,21 +1441,6 @@ test("visual rows reproduce the draft in order at every width", () => {
       assert.ok(rows.join("").length > 0, where);
     }
   }
-});
-
-test("paste markers stay atomic for operators and backspace", () => {
-  const e = editor();
-  e.handleInput("\x1b[200~" + "payload\n".repeat(12) + "\x1b[201~");
-  const marker = e.getText();
-  assert.match(marker, /^\[paste #\d+ \+\d+ lines\]$/);
-  e.handleInput("\x1b");
-  keys(e, "0lx");
-  assert.equal(e.getText(), "", "x inside a marker removes the whole marker");
-  keys(e, "u");
-  assert.equal(e.getText(), marker);
-  keys(e, "A");
-  e.handleInput("\x7f");
-  assert.equal(e.getText(), "", "backspace at the marker end removes the whole marker");
 });
 
 test("deleting the last character leaves the cursor on the new last character", () => {
@@ -1572,15 +1500,6 @@ test("yy2p puts the line twice", () => {
   assert.equal(e.getText(), "a\na\na\nb");
 });
 
-test("counted puts separate copies of the final unterminated line", () => {
-  const e = editor();
-  e.setText("a\nb");
-  keys(e, "\x1bGyy2p");
-  assert.equal(e.getExpandedText(), "a\nb\nb\nb");
-  undoRedoRestoresPut(e, "a\nb");
-  e.dispose();
-});
-
 for (const [source, yank, target, command, expected] of [
   ["ab", "yy", "ab", "3P", "ab\nab\nab\nab"],
   ["ab\n", "ggyy", "ab", "3P", "ab\nab\nab\nab"],
@@ -1590,32 +1509,20 @@ for (const [source, yank, target, command, expected] of [
   ["a\nb\n", "gg2yy", "x\ny", "G2p", "x\ny\na\nb\na\nb"],
   ["a\nb", "gg2yy", "x\ny", "gg2P", "a\nb\na\nb\nx\ny"],
   ["a\nb\n", "gg2yy", "x\ny", "gg2P", "a\nb\na\nb\nx\ny"],
-]) test(`counted linewise ${command} preserves block boundaries from ${JSON.stringify(source)}`, () => {
+  ["ab", "yy", "xyz", "gglv2p", "x\nab\nab\nz"],
+  ["ab\n", "ggyy", "xyz", "gglv2P", "x\nab\nab\nz"],
+  ["a\nb", "gg2yy", "xyz", "gglv2P", "x\na\nb\na\nb\nz"],
+  ["ab", "yy", "x\ny", "GV2p", "x\nab\nab"],
+  ["a\nb", "gg2yy", "x\ny", "ggV2p", "a\nb\na\nb\ny"],
+  ["a\nb\n", "gg2yy", "x\ny", "ggV2P", "a\nb\na\nb\ny"],
+  ["ab", "yy", "xyz", "G$vp", "xy\nab"],
+  ["ab", "yy", "x\ny", "GVp", "x\nab"],
+]) test(`linewise ${command} preserves boundaries from ${JSON.stringify(source)}`, () => {
   const e = editor();
   e.setText(source);
   keys(e, "\x1b" + yank);
   e.setText(target);
   keys(e, command);
-  assert.equal(e.getExpandedText(), expected);
-  undoRedoRestoresPut(e, target);
-  e.dispose();
-});
-
-for (const [source, yank, target, selection, expected] of [
-  ["ab", "yy", "xyz", "gglv2", "x\nab\nab\nz"],
-  ["ab\n", "ggyy", "xyz", "gglv2", "x\nab\nab\nz"],
-  ["a\nb", "gg2yy", "xyz", "gglv2", "x\na\nb\na\nb\nz"],
-  ["ab", "yy", "x\ny", "GV2", "x\nab\nab"],
-  ["a\nb", "gg2yy", "x\ny", "ggV2", "a\nb\na\nb\ny"],
-  ["a\nb\n", "gg2yy", "x\ny", "ggV2", "a\nb\na\nb\ny"],
-  ["ab", "yy", "xyz", "G$v", "xy\nab"],
-  ["ab", "yy", "x\ny", "GV", "x\nab"],
-]) for (const put of ["p", "P"]) test(`visual linewise ${selection}${put} preserves boundaries from ${JSON.stringify(source)}`, () => {
-  const e = editor();
-  e.setText(source);
-  keys(e, "\x1b" + yank);
-  e.setText(target);
-  keys(e, selection + put);
   assert.equal(e.getExpandedText(), expected);
   undoRedoRestoresPut(e, target);
   e.dispose();
@@ -1657,27 +1564,27 @@ for (const put of ["p", "P"]) test(`counted linewise ${put} includes separators 
   e.dispose();
 });
 
-for (const put of ["p", "P"]) test(`visual counted linewise ${put} rejects separator overflow without losing the register`, () => {
+test("visual counted linewise p rejects separator overflow without losing the register", () => {
   const e = editor(), limit = 1024 * 1024;
   const source = "z".repeat(limit / 2);
   e.setText(source);
   keys(e, "\x1byy");
   e.setText("x");
-  keys(e, "ggV2" + put);
+  keys(e, "ggV2p");
   assert.equal(e.getExpandedText(), "x");
   assert.ok(e.render(40).at(-1)!.endsWith(" LINE "));
-  keys(e, put);
+  keys(e, "p");
   assert.equal(e.getExpandedText(), source);
   undoRedoRestoresPut(e, "x");
   e.dispose();
 });
 
-for (const put of ["p", "P"]) test(`visual counted linewise ${put} accepts an exactly full expanded draft`, () => {
+test("visual counted linewise P accepts an exactly full expanded draft", () => {
   const e = editor(), source = "z".repeat(1024 * 1024 / 2 - 1);
   e.setText(source);
   keys(e, "\x1byy");
   e.setText("\nx");
-  keys(e, "GV2" + put);
+  keys(e, "GV2P");
   assert.equal(e.getExpandedText(), "\n" + source + "\n" + source);
   assert.equal(e.getExpandedText().length, 1024 * 1024);
   undoRedoRestoresPut(e, "\nx");

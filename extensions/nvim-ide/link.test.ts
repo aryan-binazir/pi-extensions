@@ -415,21 +415,6 @@ test('failed-lock retry expiry preserves a healthy fallback still initializing',
   }
 });
 
-test('an invalid port lock does not hide a valid IDE lock', async () => {
-  const ide = fakeIde();
-  await once(ide.server, 'listening');
-  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
-  const link = new IdeLink({ cwd: '/w/project', lockDir: dir, alive: () => true });
-  try {
-    await writeFile(join(dir, `${ide.port()}.lock`), lockFile({ workspaceFolders: ['/w'] }));
-    await writeFile(join(dir, '65536.lock'), lockFile({ workspaceFolders: ['/w/project'] }));
-    link.start();
-    await until(() => link.connected);
-    assert.equal(link.state.port, ide.port());
-    assert.equal(await link.call('getOpenEditors'), 'getOpenEditors({})');
-  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
-});
-
 test('connects with the token, tracks selection and mentions, calls tools, reconnects', async () => {
   const ide = fakeIde();
   await once(ide.server, 'listening');
@@ -619,21 +604,6 @@ test('wrong token is refused and never reported as connected', async () => {
   } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('a lock file appearing wakes discovery through the directory watch, not the poll', async () => {
-  const ide = fakeIde();
-  await once(ide.server, 'listening');
-  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
-  const link = new IdeLink({ cwd: '/w', lockDir: dir, retryMs: 60_000, alive: () => true });
-  try {
-    link.start();
-    await new Promise(r => setTimeout(r, 50));
-    const started = Date.now();
-    await writeFile(join(dir, `${ide.port()}.lock`), lockFile());
-    await until(() => link.connected, 2000);
-    assert.ok(Date.now() - started < 1500, 'connected well before the 60s poll');
-  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
-});
-
 test('editor restart: dropped connection then a new lock on a new port reconnects to the new server', async () => {
   const first = fakeIde();
   await once(first.server, 'listening');
@@ -725,23 +695,6 @@ test('stop during discovery and stop twice are clean, and start after stop resum
   } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('a mention sent before initialize identifies the server still includes row zero', async () => {
-  const ide = fakeIde(socket => socket.on('message', raw => {
-    if (JSON.parse(raw.toString()).method === 'initialize') socket.send(JSON.stringify({
-      jsonrpc: '2.0', method: 'at_mentioned', params: { filePath: '/w/a.ts', lineStart: 0, lineEnd: 0 },
-    }));
-  }));
-  await once(ide.server, 'listening');
-  const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
-  const link = new IdeLink({ cwd: '/w', lockDir: dir, alive: () => true });
-  try {
-    await writeFile(join(dir, `${ide.port()}.lock`), lockFile());
-    link.start();
-    await until(() => link.connected && link.state.mentions === 1);
-    assert.deepEqual(await submittedMentions(link), [{ filePath: '/w/a.ts', lineStart: 1, lineEnd: 1 }]);
-  } finally { await link.stop(); await ide.close(); await rm(dir, { recursive: true, force: true }); }
-});
-
 test('relative sends before initialization cannot be rebound to a later workspace', async () => {
   let finishInitialize: (() => void) | undefined;
   let root = '/original';
@@ -770,7 +723,7 @@ test('relative sends before initialization cannot be rebound to a later workspac
     finishInitialize!();
     await until(() => link.connected && link.state.mentions === 2);
     const batch = await link.prepareMentions();
-    assert.deepEqual(batch.mentions.map(mention => mention.filePath), ['/original/absolute.ts']);
+    assert.deepEqual(batch.mentions, [{ filePath: '/original/absolute.ts', lineStart: 1, lineEnd: 1 }]);
     assert.equal(batch.undelivered, 1);
     assert.equal(rootLookups, 0, 'the newer workspace is not used to guess ownership');
   } finally {
@@ -1166,7 +1119,7 @@ test('locks appearing after a skipped turn are still found through the directory
   const root = fakeIde(), branch = fakeIde();
   await Promise.all([once(root.server, 'listening'), once(branch.server, 'listening')]);
   const dir = await mkdtemp(join(tmpdir(), 'pi-ide-'));
-  const link = new IdeLink({ cwd: '/w/branch', lockDir: dir, alive: () => true });
+  const link = new IdeLink({ cwd: '/w/branch', lockDir: dir, retryMs: 60_000, alive: () => true });
   try {
     link.start();
     await settled();

@@ -61,16 +61,6 @@ for (const payload of ["draft\x1b[201~suffix", "draft\x1b[200~\x01\x07suffix"]) 
   });
 }
 
-test("Ctrl+S inside a paste split between chunks is payload, not a stash command", () => {
-  const h = stashHost(ViEditor);
-  h.editor.handleInput("\x1b[200~prefix"); h.editor.handleInput("\x13");
-  h.editor.handleInput("suffix\x1b[201~");
-  assert.equal(h.editor.getExpandedText(), "prefixsuffix");
-  assert.equal(h.status, undefined);
-  h.editor.handleInput("\x13"); assert.equal(h.editor.getText(), "");
-  h.emit("session_shutdown");
-});
-
 test("the last delimiter in a chunk decides whether Ctrl+S is paste content", () => {
   const h = stashHost(ViEditor);
   h.editor.handleInput("\x1b[200~one\x1b[201~two\x1b[200~three");
@@ -104,16 +94,6 @@ test("non-TUI lifecycle never installs an editor", () => {
     h.emit("session_start"); h.emit("resources_discover"); h.emit("session_shutdown");
     assert.equal(h.installs, before);
   }
-});
-
-test("a paste delimiter split mid-sequence still keeps Ctrl+S out of the stash", () => {
-  const h = stashHost(ViEditor);
-  for (const chunk of ["\x1b[20", "0~prefix", "\x13", "suffix\x1b[20", "1~"])
-    h.editor.handleInput(chunk);
-  assert.equal(h.editor.getExpandedText(), "prefixsuffix");
-  assert.equal(h.status, undefined);
-  h.editor.handleInput("\x13"); assert.equal(h.editor.getText(), "");
-  h.emit("session_shutdown");
 });
 
 for (const EditorClass of [CustomEditor, ViEditor]) {
@@ -225,20 +205,6 @@ test("a replaced stash factory restores a collapsed paste expanded once, with ne
   } finally { h.emit("session_shutdown"); }
 });
 
-for (const EditorClass of [CustomEditor, ViEditor]) {
-  test(`${EditorClass.name}: a closer split into single bytes releases stash suppression`, () => {
-    const h = stashHost(EditorClass);
-    for (const chunk of ["\x1b[200~prefix", "\x13", "suffix", "\x1b", "[", "2", "0", "1", "~"])
-      h.editor.handleInput(chunk);
-    assert.equal(h.editor.getExpandedText(), "prefixsuffix");
-    assert.equal(h.status, undefined);
-    h.editor.handleInput("\x13");
-    assert.equal(h.editor.getExpandedText(), "");
-    assert.match(h.status!, /stash/i);
-    h.emit("session_shutdown");
-  });
-}
-
 test("shared framing recognizes a reconstructed modifyOtherKeys stash key", () => {
   const h = stashHost(ViEditor);
   h.editor.setText("draft");
@@ -266,7 +232,6 @@ for (const EditorClass of [CustomEditor, ViEditor]) {
       h.editor.handleInput("\x13");
       assert.equal(h.editor.getExpandedText(), "");
       assert.match(h.status!, /stash/i);
-      assert.equal(h.editor.getExpandedText(), "");
       h.emit("session_shutdown");
     }
   });

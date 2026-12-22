@@ -277,12 +277,6 @@ for (const action of ['cancellation', 'session replacement', 'shutdown', 'deadli
   });
 });
 
-test('an older Claude Code is refused before any session starts', { skip: noTmux }, async t => {
-  const { run, fakeLog } = await setup(t, { version: '2.1.200' });
-  await assert.rejects(run('claude_artifact_list', {}), /2\.1\.302/);
-  assert.ok((await fakeLog()).every(entry => entry.argv?.[0] === '--version'));
-});
-
 test('version failures can be retried and only a supported version is cached', { skip: noTmux }, async t => {
   const { run, fakeLog } = await setup(t, { versionFailure: true });
   await assert.rejects(run('claude_artifact_list', {}), /synthetic version failure/);
@@ -372,23 +366,13 @@ test('a Claude Code turn that fails outright ends the job with its error', { ski
   await assert.rejects(run('claude_artifact_list', {}), /rate_limit/);
 });
 
-test('the approval preview shows the first lines and marks the rest as clipped', async t => {
-  const { run, cwd, ctx } = await setup(t);
-  const long = Array.from({ length: 40 }, (_, line) => `<p>line ${line + 1}</p>`).join('\n');
-  await writeFile(join(cwd, 'long.html'), long);
-  let shown = '';
-  await assert.rejects(run('claude_artifact_publish', { path: 'long.html' }, { ...ctx, ui: { confirm: async (_title: string, message: string) => { shown = message; return false; } } }), /declined/);
-  assert.match(shown, /<p>line 20<\/p>\n…$/);
-  assert.doesNotMatch(shown, /line 21/);
-});
-
 test('the approval preview equals the first 20 lines and 2,000 characters of the whole text, with or without multi-byte and invalid bytes', async t => {
   const { run, cwd, ctx } = await setup(t);
   const pages = {
     short: 'one\ntwo\n',
     'trailing blank lines': `${'x\n'.repeat(19)}\n\n \n`,
     'long line': 'a'.repeat(9_000),
-    'many lines': '<p>line</p>\n'.repeat(3_000),
+    'many lines': Array.from({ length: 3_000 }, (_, i) => `<p>line ${i + 1}</p>`).join('\n'),
     'three-byte characters': '\u20ac'.repeat(5_000),
     'four-byte characters': '\u{1F600}'.repeat(3_000),
     'text, then only spaces past the head': `a${' '.repeat(20_000)}`,

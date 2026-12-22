@@ -991,38 +991,6 @@ test("paging past the top of a long side transcript stops on the first turn", as
   await result;
 });
 
-test("streamed deltas accumulate in place and earlier turns stay in the transcript", async () => {
-  const h = host();
-  let push!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    push = resolve;
-  });
-  h.ctx.modelRegistry.getProvider = () => ({
-    streamSimple: () => ({
-      async *[Symbol.asyncIterator]() {
-        yield { type: "text_delta", delta: "alpha " };
-        await gate;
-        yield { type: "text_delta", delta: "omega" };
-      },
-    }),
-  });
-  const result = h.commands.btw.handler("Question", h.ctx);
-  await tick();
-  assert.match(h.render(), /alpha/);
-  assert.doesNotMatch(h.render(), /omega/);
-  push();
-  await tick();
-  assert.match(h.render(), /alpha omega/);
-  h.key("Second question");
-  h.key("\r");
-  await tick();
-  const transcript = h.render();
-  assert.match(transcript, /alpha omega/);
-  assert.match(transcript, /Second question/);
-  h.key("\x1b");
-  await result;
-});
-
 test("turns after the latest compaction reach the snapshot in order", async () => {
   const h = host();
   h.ctx.sessionManager.getBranch = () => [

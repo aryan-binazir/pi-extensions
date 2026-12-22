@@ -289,6 +289,7 @@ test("long option lists keep the selected answer inside a bounded viewport", () 
 }));
 test("questionnaire replaces the input area with a rounded box across widths and input modes", () => withQuestionnaire({}, async (h) => {
   const running = h.run([question("a"), question("b")]);
+  assert.deepEqual(h.options(), { overlay: false });
   const checkFrame = () => {
     for (const width of [1, 5, 6, 20, 80, 120]) {
       const rows = h.render(width);
@@ -311,13 +312,6 @@ test("questionnaire replaces the input area with a rounded box across widths and
   checkFrame();
   h.key("\r");
   assert.equal((await running).details.cancelled, false);
-}));
-
-test("the questionnaire renders inline rather than as an overlay", () => withQuestionnaire({}, async (h) => {
-  const running = h.run([question("a")]);
-  assert.deepEqual(h.options(), { overlay: false });
-  h.key("\x1b");
-  await running;
 }));
 
 test("questionnaire renders model text through the terminal text policies", () => withQuestionnaire({}, async (h) => {

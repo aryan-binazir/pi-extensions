@@ -1,7 +1,7 @@
 // Ported from openai/codex codex-rs/ext/guardian-reviewer/src/assessment_tests.rs @ ce0323f (Apache-2.0); see docs/licenses/README.md.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { GUARDIAN_OUTPUT_CONTRACT_PROMPT, parseGuardianAssessment } from './assessment.ts';
+import { parseGuardianAssessment } from './assessment.ts';
 
 const FULL = '{"risk_level":"medium","user_authorization":"low","outcome":"allow","rationale":"ok"}';
 
@@ -49,9 +49,4 @@ test('parse guardian assessment rejects non-json and invalid enums', () => {
 test('a rationale that is not a string is rejected, as serde rejects it in Codex', () => {
   assert.throws(() => parseGuardianAssessment('{"outcome":"allow","rationale":42}'), /rationale/);
   assert.equal(parseGuardianAssessment('{"outcome":"allow","rationale":null}').outcome, 'allow');
-});
-
-test('the output contract prompt offers the allow shortcut and ends with the rationale field', () => {
-  assert.ok(GUARDIAN_OUTPUT_CONTRACT_PROMPT.includes('{"outcome":"allow"}'));
-  assert.ok(GUARDIAN_OUTPUT_CONTRACT_PROMPT.endsWith('"rationale": string\n}'));
 });

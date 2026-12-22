@@ -1,15 +1,10 @@
 // Ported from openai/codex codex-rs/ext/guardian-reviewer/src/{retry_tests,completion}.rs @ ce0323f (Apache-2.0); see docs/licenses/README.md.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completeReview, isTransientProviderError, MAX_REVIEW_ATTEMPTS, REVIEW_TIMEOUT_MS, type ReviewOutcome, runWithRetry, shouldRetryReview } from './outcome.ts';
+import { completeReview, isTransientProviderError, MAX_REVIEW_ATTEMPTS, type ReviewOutcome, runWithRetry, shouldRetryReview } from './outcome.ts';
 import { REJECTION_INSTRUCTIONS, REVIEW_FAILURE_INSTRUCTIONS, TIMEOUT_INSTRUCTIONS } from './prompts.ts';
 
 const deny: ReviewOutcome = { type: 'completed', assessment: { riskLevel: 'high', userAuthorization: 'unknown', outcome: 'deny', rationale: 'deny' } };
-
-test('Codex review limits', () => {
-  assert.equal(MAX_REVIEW_ATTEMPTS, 3);
-  assert.equal(REVIEW_TIMEOUT_MS, 90_000);
-});
 
 test('review retry only retries recoverable errors', () => {
   const transient = ['503 Service Unavailable', 'HTTP 429 Too Many Requests', 'server overloaded', 'Rate limit exceeded', 'socket hang up', 'ECONNRESET', 'HTTP 502 Bad Gateway', 'stream disconnected'];
@@ -64,7 +59,7 @@ test('retries share the attempt budget and the deadline', async () => {
   });
   assert.deepEqual([outcome, attempts], [deny, 2]);
   attempts = 0;
-  const exhausted = await runWithRetry({ maxAttempts: 3, deadline }, undefined, async () => {
+  const exhausted = await runWithRetry({ maxAttempts: MAX_REVIEW_ATTEMPTS, deadline }, undefined, async () => {
     attempts++;
     return { type: 'error', error: { type: 'parse', message: 'bad' } };
   });

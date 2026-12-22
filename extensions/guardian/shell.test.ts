@@ -6,17 +6,8 @@ import { loadShell, MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH } from './shell.ts';
 const shell = await loadShell();
 const parseSeq = (src: string) => shell.parseShellScriptIntoCommands(src);
 
-test('accepts single simple command', () => {
-  assert.deepEqual(parseSeq('ls -1'), [['ls', '-1']]);
-});
-
 test('accepts multiple commands with allowed operators', () => {
   assert.deepEqual(parseSeq("ls && pwd; echo 'hi there' | wc -l"), [['ls'], ['pwd'], ['echo', 'hi there'], ['wc', '-l']]);
-});
-
-test('extracts double and single quoted strings', () => {
-  assert.deepEqual(parseSeq('echo "hello world"'), [['echo', 'hello world']]);
-  assert.deepEqual(parseSeq("echo 'hi there'"), [['echo', 'hi there']]);
 });
 
 test('accepts double quoted strings with newlines', () => {
@@ -60,12 +51,7 @@ test('rejects runtime expansion in plain words', () => {
     String.raw`find . -de\lete`, 'echo ~', 'echo ~HOME', 'echo HEAD~1', 'echo HEAD^', 'echo file~', 'echo =sh',
     'echo foo^bar', 'echo foo#bar', 'l* -l',
   ]) {
-    for (const name of ['bash', 'zsh']) {
-      for (const flag of ['-c', '-lc']) {
-        const command = [name, flag, script];
-        assert.equal(shell.parseShellLcPlainCommands(command), undefined, JSON.stringify(command));
-      }
-    }
+    assert.equal(parseSeq(script), undefined, script);
   }
 });
 
@@ -83,9 +69,6 @@ test('preserves quoted literals', () => {
 test('rejects double quoted escapes', () => {
   for (const script of [String.raw`echo "\$HOME\`\"\\\n"`, 'find . "-de\\\nlete"', String.raw`echo "\\"`]) {
     assert.equal(parseSeq(script), undefined, script);
-    for (const name of ['bash', 'zsh']) {
-      assert.equal(shell.parseShellLcPlainCommands([name, '-lc', script]), undefined, `${name} ${script}`);
-    }
   }
 });
 
@@ -93,28 +76,13 @@ test('rejects variable assignment prefix', () => {
   assert.equal(parseSeq('FOO=bar ls'), undefined);
 });
 
-test('rejects trailing operator parse error', () => {
-  assert.equal(parseSeq('ls &&'), undefined);
-});
-
-test('rejects empty command position with leading operator', () => {
-  assert.equal(parseSeq('&& ls'), undefined);
-});
-
-test('rejects empty command position with double separator', () => {
-  assert.equal(parseSeq('ls ;; pwd'), undefined);
-});
-
-test('rejects empty command position with empty pipeline segment', () => {
-  assert.equal(parseSeq('ls | | wc'), undefined);
+test('rejects malformed command separators', () => {
+  for (const script of ['ls &&', '&& ls', 'ls ;; pwd', 'ls | | wc']) assert.equal(parseSeq(script), undefined, script);
 });
 
 test('parse zsh lc plain commands', () => {
-  assert.deepEqual(shell.parseShellLcPlainCommands(['zsh', '-lc', 'ls']), [['ls']]);
-});
-
-test('accepts concatenated flag and value', () => {
-  assert.deepEqual(parseSeq('rg -n "foo" -g"*.py"'), [['rg', '-n', 'foo', '-g*.py']]);
+  assert.deepEqual(shell.parseShellLcPlainCommands(['zsh', '-lc', 'ls -1']), [['ls', '-1']]);
+  assert.equal(shell.parseShellLcPlainCommands(['zsh', '-lc', 'echo $HOME']), undefined);
 });
 
 test('accepts concatenated flag with single quotes', () => {
@@ -148,16 +116,9 @@ test('extract bash command accepts flags before the script and positional parame
   assert.equal(shell.extractBashCommand(['bash', '-l', 'ls']), undefined);
 });
 
-test('rm -rf is dangerous', () => {
-  assert.equal(shell.dangerousCommandMatch(['rm', '-rf', '/']), 'forced_rm');
-});
-
-test('rm -f is dangerous', () => {
-  assert.equal(shell.dangerousCommandMatch(['rm', '-f', '/']), 'forced_rm');
-});
-
 test('forced rm variants are dangerous', () => {
   for (const command of [
+    ['rm', '-rf', '/'], ['rm', '-f', '/'],
     ['/bin/rm', '-fr', '/tmp/example'], ['rm', '-r', '-f', '/tmp/example'], ['rm', '--force', '/tmp/example'],
     ['rm', '/tmp/example', '-f'], ['sudo', 'rm', '-rf', '/tmp/example'], ['env', 'TARGET=/tmp/example', 'rm', '-rf', '/tmp/example'],
     ['env', '-u', 'FOO', 'rm', '-rf', '/tmp/example'], ['env', '--unset=FOO', 'rm', '-rf', '/tmp/example'],

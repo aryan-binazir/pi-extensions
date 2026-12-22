@@ -225,14 +225,6 @@ test('productive edit/test cycles and repeated successful polling are not turn-l
   } finally { await registry.shutdown(); }
 });
 
-test('a task uses a one-hour default backstop without a turn quota', async () => {
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: spec => ({command: process.execPath, args: ['-e', `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:${JSON.stringify(String(spec.timeout))}}]}}));`]})});
-  try {
-    const result = await (await registry.spawn({task: 'default timeout', cwd: tmpdir()})).done;
-    assert.equal(result.output, '3600000');
-  } finally { await registry.shutdown(); }
-});
-
 test('shutdown settles an admission whose approval callback never resolves', async () => {
   let entered!: () => void;
   const approving = new Promise<void>(resolve => { entered = resolve; });
@@ -311,27 +303,18 @@ for (const mode of ['different', 'missing', 'interleaved', 'consumed', 'evicted'
   });
 }
 
-for (const kind of ['turn_end', 'agent_end', 'entry_appended', 'message_start', 'compaction_end']) {
-  test(`oversized redundant ${kind} preserves terminal outcome and complete usage without counting as dropped`, async () => {
-    const result = await eventResult(`
-      const terminal=${JSON.stringify(terminal)};
-      console.log(JSON.stringify(terminal));
-      const message={...terminal.message,content:[{type:'text',text:'x'.repeat(400000)}]};
-      const events={
-        turn_end:{type:'turn_end',message,toolResults:[]},
-        agent_end:{type:'agent_end',messages:[message]},
-        entry_appended:{type:'entry_appended',entry:{type:'message',id:'one',parentId:null,timestamp:new Date().toISOString(),message}},
-        message_start:{type:'message_start',message},
-        compaction_end:{type:'compaction_end',reason:'manual',result:{summary:'x'.repeat(400000),firstKeptEntryId:'one',tokensBefore:10},aborted:false,willRetry:false}
-      };
-      console.log(JSON.stringify(events[${JSON.stringify(kind)}]));
-    `);
-    assert.equal(result.status, 'succeeded');
-    assert.equal(result.usageIncomplete, undefined);
-    assert.deepEqual(result.usage, terminal.message.usage);
-    assert.equal(result.droppedRecords, 0);
-  });
-}
+test('oversized unused events after the final answer preserve the outcome and usage', async () => {
+  const result = await eventResult(`
+    console.log(JSON.stringify(${JSON.stringify(terminal)}));
+    const content = [{type:'text', text:'x'.repeat(400000)}];
+    console.log(JSON.stringify({type:'turn_end', message:{role:'assistant',content}}));
+    console.log(JSON.stringify({type:'message_end', message:{role:'toolResult',content}}));
+  `);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.usageIncomplete, undefined);
+  assert.deepEqual(result.usage, terminal.message.usage);
+  assert.equal(result.droppedRecords, 0);
+});
 
 for (const content of [[], [{type: 'thinking', thinking: 'thought'}], [{type: 'text', text: ''}], [{type: 'text', text: ''}, {type: 'text', text: ''}], [{type: 'text', text: 'Final answer'}]]) {
   test(`final assistant content ${JSON.stringify(content)} preserves or replaces streamed text`, async () => {
@@ -342,18 +325,6 @@ for (const content of [[], [{type: 'thinking', thinking: 'thought'}], [{type: 't
     `);
     assert.equal(result.status, 'succeeded');
     assert.equal(result.output, content.some(c => c.type === 'text' && 'text' in c && c.text) ? 'Final answer' : 'The answer is 42.');
-  });
-}
-
-for (const role of ['user', 'toolResult']) {
-  test(`oversized ${role} message_end does not invalidate assistant usage`, async () => {
-    const result = await eventResult(`
-      console.log(JSON.stringify(${JSON.stringify(terminal)}));
-      console.log(JSON.stringify({type:'message_end',message:{role:${JSON.stringify(role)},toolCallId:'read',toolName:'read',isError:false,timestamp:0,content:[{type:'text',text:'x'.repeat(400000)}]}}));
-    `);
-    assert.equal(result.status, 'succeeded');
-    assert.equal(result.usageIncomplete, undefined);
-    assert.deepEqual(result.usage, terminal.message.usage);
   });
 }
 

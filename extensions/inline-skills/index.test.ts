@@ -291,14 +291,6 @@ test("Tab after a mid-message slash still completes paths", async () => {
   assert.equal(h.editor.getText(), "look in /tmp/");
 });
 
-test("backspace reopens the menu once the token matches again", async () => {
-  const h = host();
-  await h.type("use /rox");
-  assert.deepEqual(h.menu(), []);
-  await h.press("\x7f");
-  assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap"]);
-});
-
 test("vi normal-mode commands do not open the menu", async () => {
   const h = host({ vi: true });
   await h.type("use /rocxx");

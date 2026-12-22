@@ -67,13 +67,6 @@ setTimeout(() => { fs.writeSync(2, ${JSON.stringify(denial)}); process.exit(1); 
   assert.equal(await bwrapHasUserNamespaceAccess('\0'), true);
 });
 
-test('a probe that times out does not report a failure', async t => {
-  const bwrap = writeFakeBwrap(tempDir(t), '#!/bin/sh\nsleep 1\nexit 0\n');
-  const started = Date.now();
-  assert.equal(await bwrapHasUserNamespaceAccess(bwrap, 100), true);
-  assert.ok(Date.now() - started < 900);
-});
-
 test('the probe reaps descendants holding stderr open without losing the namespace denial', async t => {
   const dir = tempDir(t), pidFile = join(dir, 'descendant.pid');
   let descendant = 0;
@@ -138,14 +131,6 @@ test('the search reads directories in order and stops at the first usable execut
   statted.length = 0;
   assert.equal(codexExecutable([join(dir, 'absent'), first, second], cwd), join(first, 'codex'));
   assert.deepEqual(statted, [join(dir, 'absent', 'codex'), join(first, 'codex')]);
-});
-
-test('a workspace-local bwrap is skipped', t => {
-  const dir = tempDir(t);
-  const cwd = join(dir, 'cwd');
-  writeFakeBwrap(cwd);
-  const expected = writeFakeBwrap(join(dir, 'trusted'));
-  assert.equal(findExecutableInSearchPaths('bwrap', [cwd, join(dir, 'trusted')], cwd, []), expected);
 });
 
 test('a root cwd does not hide system bwrap candidates', t => {

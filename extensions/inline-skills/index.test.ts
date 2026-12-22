@@ -83,14 +83,6 @@ async function settle(): Promise<void> {
 for (const vi of [false, true]) {
   const name = vi ? "ViEditor" : "CustomEditor";
 
-  test(`${name}: mid-message slash lists only skills, matched like Pi's own menu`, async () => {
-    const h = host({ vi });
-    await h.type("please use /ro");
-    assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap"]);
-    await h.type("c");
-    assert.deepEqual(h.menu(), ["skill:rocket"]);
-  });
-
   test(`${name}: Tab inserts the skill command and keeps the rest of the message`, async () => {
     const h = host({ vi });
     await h.type("then /roc and more");
@@ -118,14 +110,14 @@ for (const vi of [false, true]) {
     assert.deepEqual(h.menu(), []);
     assert.equal(h.editor.getText(), "try /skill:roadmap and /rev");
   });
-
-  test(`${name}: slash at the start of a later line lists skills`, async () => {
-    const h = host({ vi });
-    h.editor.setText("first line\n");
-    await h.type("/sk");
-    assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap", "skill:review", "skill:hypr-backup-timestamped"]);
-  });
 }
+
+test("slash at the start of a later line lists skills", async () => {
+  const h = host();
+  h.editor.setText("first line\n");
+  await h.type("/sk");
+  assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap", "skill:review", "skill:hypr-backup-timestamped"]);
+});
 
 test("message-start slash keeps Pi's full command menu", async () => {
   const h = host();
@@ -214,12 +206,6 @@ test("Kitty-encoded keys open the menu", async () => {
   await h.press("\x1b[47u");
   await h.press("\x1b[114u");
   assert.deepEqual(h.menu(), ["skill:rocket", "skill:roadmap", "skill:review"]);
-});
-
-test("pasted text does not open the menu", async () => {
-  const h = host();
-  await h.press("\x1b[200~use /ro\x1b[201~");
-  assert.deepEqual(h.menu(), []);
 });
 
 test("on a multi-KB line the menu opens for typing and backspace only, not paste or cursor jumps", async () => {

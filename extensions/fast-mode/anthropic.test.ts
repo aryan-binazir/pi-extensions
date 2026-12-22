@@ -36,48 +36,45 @@ test('Anthropic aliases include future Claude models and preserve auth and endpo
 });
 
 for(const method of ['stream','streamSimple'] as const) {
- for(const id of [opus.id,'claude-future-99']) {
-  test(`Anthropic ${method} sends fast speed for ${id} and retains caller hooks and normalization`,async()=>{
-   const base={...opus,id};
-   const provider=withFastModels({...original,getModels:()=>[base]});
-   const alias=provider.getModels()[1];
-   for(const speed of ['fast','standard',undefined]) {
-    const payloads:Record<string,unknown>[]=[];
-    let payloadHooks=0;let responseHooks=0;let eventHooks=0;
-    const options:SimpleStreamOptions={
-     apiKey:'fixture-key',reasoning:'high',maxTokens:4096,maxRetries:0,
-     headers:{'x-fixture':'preserved'},
-     onPayload:async(payload,current)=>{
-      payloadHooks++;assert.equal(current.id,id);
-      return {...payload as Record<string,unknown>,metadata:{user_id:'fixture-user'}};
-     },
-     onResponse:async()=>{responseHooks++;},
-     onProviderStreamEvent:async()=>{eventHooks++;},
-     fetch:async(_url,init)=>{
-      const headers=new Headers(init?.headers);
-      assert.equal(headers.get('x-api-key'),'fixture-key');
-      assert.equal(headers.get('x-fixture'),'preserved');
-      payloads.push(JSON.parse(String(init?.body)));
-      return response(id,speed);
-     },
-    };
-    const normal=await provider[method](base,context,options).result();
-    const stream=provider[method](alias,context,options);
-    let terminal;
-    for await(const event of stream)if(event.type==='done')terminal=event.message;
-    const result=await stream.result();
-    assert.equal(result.stopReason,'stop',result.errorMessage);
-    assert.equal(result,terminal);
-    assert.equal(payloads[1].model,id);
-    assert.equal(payloads[1].service_tier,undefined);
-    assert.deepEqual(payloads[1],{...payloads[0],speed:'fast'});
-    assert.deepEqual({payloadHooks,responseHooks,eventHooks},{payloadHooks:2,responseHooks:2,eventHooks:6});
-    for(const key of ['input','output','cacheRead','cacheWrite','total'] as const) {
-     assert.equal(result.usage.cost[key],normal.usage.cost[key]*(speed==='standard'?1:2));
-    }
+ test(`Anthropic ${method} sends fast speed and retains caller hooks and normalization`,async()=>{
+  const provider=withFastModels(original);
+  const alias=provider.getModels().find(model=>model.id===opus.id+'~fast')!;
+  for(const speed of ['fast','standard',undefined]) {
+   const payloads:Record<string,unknown>[]=[];
+   let payloadHooks=0;let responseHooks=0;let eventHooks=0;
+   const options:SimpleStreamOptions={
+    apiKey:'fixture-key',reasoning:'high',maxTokens:4096,maxRetries:0,
+    headers:{'x-fixture':'preserved'},
+    onPayload:async(payload,current)=>{
+     payloadHooks++;assert.equal(current.id,opus.id);
+     return {...payload as Record<string,unknown>,metadata:{user_id:'fixture-user'}};
+    },
+    onResponse:async()=>{responseHooks++;},
+    onProviderStreamEvent:async()=>{eventHooks++;},
+    fetch:async(_url,init)=>{
+     const headers=new Headers(init?.headers);
+     assert.equal(headers.get('x-api-key'),'fixture-key');
+     assert.equal(headers.get('x-fixture'),'preserved');
+     payloads.push(JSON.parse(String(init?.body)));
+     return response(opus.id,speed);
+    },
+   };
+   const normal=await provider[method](opus,context,options).result();
+   const stream=provider[method](alias,context,options);
+   let terminal;
+   for await(const event of stream)if(event.type==='done')terminal=event.message;
+   const result=await stream.result();
+   assert.equal(result.stopReason,'stop',result.errorMessage);
+   assert.equal(result,terminal);
+   assert.equal(payloads[1].model,opus.id);
+   assert.equal(payloads[1].service_tier,undefined);
+   assert.deepEqual(payloads[1],{...payloads[0],speed:'fast'});
+   assert.deepEqual({payloadHooks,responseHooks,eventHooks},{payloadHooks:2,responseHooks:2,eventHooks:6});
+   for(const key of ['input','output','cacheRead','cacheWrite','total'] as const) {
+    assert.equal(result.usage.cost[key],normal.usage.cost[key]*(speed==='standard'?1:2));
    }
-  });
- }
+  }
+ });
 
  test(`Anthropic ${method} preserves payload replacements, errors and aborts`,async()=>{
   const provider=withFastModels(original);

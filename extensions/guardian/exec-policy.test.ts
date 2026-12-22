@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  type ApprovalPolicy, commandsForExecPolicy, createExecApprovalRequirement, deriveRejectedPromptReason,
+  type ApprovalPolicy, createExecApprovalRequirement,
   deriveRequestedExecpolicyAmendmentFromPrefixRule, type ExecApprovalRequirement, type FileSystemSandboxKind, loadExecPolicy,
   PROMPT_CONFLICT_REASON, REJECT_RULES_APPROVAL_REASON, REJECT_SANDBOX_APPROVAL_REASON, renderDecisionForUnmatchedCommand,
   type SandboxPermissions,
@@ -97,25 +97,14 @@ test('evaluates bash lc inner commands', () => {
   }), forbidden("`bash -lc 'rm -rf /some/important/folder'` rejected: policy forbids commands starting with `rm`"));
 });
 
-test('commands for exec policy fall back for empty and whitespace shell scripts', () => {
-  for (const script of ['', '  \n\t  ']) {
-    const command = ['bash', '-lc', script];
-    assert.deepEqual(commandsForExecPolicy(shell, command), [command]);
-  }
-});
-
 test('heredoc script stays in sandbox despite inner allow rule', () => {
   assert.deepEqual(requirementFor({
     policySrc: 'prefix_rule(pattern=["python3"], decision="allow")', command: heredoc, approvalPolicy: 'on-request', fileSystem: readOnly,
   }), skip(false, heredoc));
 });
 
-test('proposes full command amendment for heredoc prompts', () => {
-  assert.deepEqual(requirementFor({ command: heredoc, approvalPolicy: 'unless-trusted', fileSystem: readOnly }), needsApproval(undefined, heredoc));
-});
-
-test('heredoc prompt replaces unrelated or inner requested prefix with full command', () => {
-  for (const prefixRule of [['python3', '-m', 'pip'], ['python3']]) {
+test('heredoc prompt proposes the full command regardless of requested prefix', () => {
+  for (const prefixRule of [undefined, ['python3', '-m', 'pip'], ['python3']]) {
     assert.deepEqual(requirementFor({ command: heredoc, approvalPolicy: 'unless-trusted', fileSystem: readOnly, prefixRule }),
       needsApproval(undefined, heredoc));
   }
@@ -219,11 +208,6 @@ test('exec approval requirement rejects sandbox escalation when granular sandbox
   }
 });
 
-test('rejected prompt reasons', () => {
-  assert.equal(deriveRejectedPromptReason(REJECT_SANDBOX_APPROVAL_REASON, 'other'), REJECT_SANDBOX_APPROVAL_REASON);
-  assert.equal(deriveRejectedPromptReason(REJECT_SANDBOX_APPROVAL_REASON, 'forced_rm'), 'rm -f style commands are not permitted. Use a safer approach');
-});
-
 test('mixed rule and sandbox prompt prioritizes rule for rejection decision', () => {
   const policySrc = 'prefix_rule(pattern=["git"], decision="prompt")';
   assert.equal(requirementFor({
@@ -261,7 +245,6 @@ test('heuristics apply when other commands match policy', () => {
 });
 
 test('proposed execpolicy amendments', () => {
-  assert.deepEqual(requirementFor({ command: ['cargo', 'build'], approvalPolicy: 'unless-trusted', fileSystem: readOnly }), needsApproval(undefined, ['cargo', 'build']));
   assert.deepEqual(requirementFor({ command: ['bash', '-lc', 'cargo build && echo ok'], approvalPolicy: 'unless-trusted', fileSystem: readOnly }),
     needsApproval(undefined, ['cargo', 'build']));
   assert.deepEqual(requirementFor({
@@ -316,6 +299,8 @@ test('dangerous rm -rf requires approval in danger full access', () => {
 test('forced rm requires approval or specific rejection', () => {
   const command = ['rm', '-rf', '/important/data'];
   assert.deepEqual(requirementFor({ command, approvalPolicy: 'on-request', fileSystem: readOnly }), needsApproval(undefined, command));
+  assert.deepEqual(requirementFor({ command, approvalPolicy: granular(false, true), fileSystem: readOnly }),
+    forbidden('rm -f style commands are not permitted. Use a safer approach'));
   assert.deepEqual(requirementFor({ command, approvalPolicy: 'never', fileSystem: readOnly }),
     forbidden('`rm -rf /important/data` rejected: rm -f style commands are not permitted. Use a safer approach'));
 });

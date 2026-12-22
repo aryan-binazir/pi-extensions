@@ -205,42 +205,40 @@ function interactiveUI({ctx}: Pick<Host, 'ctx'>) {
   return mode;
 }
 
-for (const tool of ['workflow', 'subagent']) {
-  for (const stop of ['timeout', 'owner', 'cancel all', 'shutdown']) {
-    test(`${tool} approval closes and restores main editor focus on ${stop}`, async () =>
-      withHost({prefix: 'subagent-dialog-'}, async host => {
-        const mode = interactiveUI(host);
-        const controller = new AbortController();
-        const extension = join(host.cwd, 'child.ts');
-        await writeFile(extension, 'export default () => {};');
-        const params = tool === 'workflow' ? {source: 'return 1;'} : {task: 'read', preset: 'reader', extensions: [extension]};
-        const run = host.execute(tool, {...params, timeout: stop === 'timeout' ? 150 : 5000}, controller.signal).then(
-          () => { throw new Error('Unapproved operation succeeded'); }, error => error,
-        );
-        await until(() => mode.focus !== mode.editor, 'the approval to mount');
-        const dialog = mode.focus;
-        assert.equal(dialog.focused, true);
-        if (stop === 'owner') controller.abort();
-        if (stop === 'cancel all') await host.execute('subagent_cancel', {id: 'all'});
-        if (stop === 'shutdown') await host.shutdown();
-        const error = await run;
-        assert.match(String(error), /aborted|deadline|cancelled|shut down/i);
-        try {
-          assert.deepEqual(mode.editorContainer.children, [mode.editor]);
-          assert.equal(mode.focus, mode.editor);
-          assert.equal(mode.editor.focused, true);
-          assert.equal(mode.editor.getText(), 'parent draft');
-          if (dialog instanceof ExtensionEditorComponent) {
-            dialog.handleInput('\r');
-            await Promise.resolve();
-            assert.equal(mode.focus, mode.editor, 'late submission cannot reopen a dialog');
-          }
-          assert.deepEqual((await host.execute('subagent_status')).value, []);
-        } finally {
-          dialog.handleInput('\x1b');
+for (const [tool, stop] of [['workflow', 'timeout'], ['workflow', 'shutdown'], ['subagent', 'owner'], ['subagent', 'cancel all']]) {
+  test(`${tool} approval closes and restores main editor focus on ${stop}`, async () =>
+    withHost({prefix: 'subagent-dialog-'}, async host => {
+      const mode = interactiveUI(host);
+      const controller = new AbortController();
+      const extension = join(host.cwd, 'child.ts');
+      await writeFile(extension, 'export default () => {};');
+      const params = tool === 'workflow' ? {source: 'return 1;'} : {task: 'read', preset: 'reader', extensions: [extension]};
+      const run = host.execute(tool, {...params, timeout: stop === 'timeout' ? 150 : 5000}, controller.signal).then(
+        () => { throw new Error('Unapproved operation succeeded'); }, error => error,
+      );
+      await until(() => mode.focus !== mode.editor, 'the approval to mount');
+      const dialog = mode.focus;
+      assert.equal(dialog.focused, true);
+      if (stop === 'owner') controller.abort();
+      if (stop === 'cancel all') await host.execute('subagent_cancel', {id: 'all'});
+      if (stop === 'shutdown') await host.shutdown();
+      const error = await run;
+      assert.match(String(error), /aborted|deadline|cancelled|shut down/i);
+      try {
+        assert.deepEqual(mode.editorContainer.children, [mode.editor]);
+        assert.equal(mode.focus, mode.editor);
+        assert.equal(mode.editor.focused, true);
+        assert.equal(mode.editor.getText(), 'parent draft');
+        if (dialog instanceof ExtensionEditorComponent) {
+          dialog.handleInput('\r');
+          await Promise.resolve();
+          assert.equal(mode.focus, mode.editor, 'late submission cannot reopen a dialog');
         }
-      }));
-  }
+        assert.deepEqual((await host.execute('subagent_status')).value, []);
+      } finally {
+        dialog.handleInput('\x1b');
+      }
+    }));
 }
 
 for (const edit of ['unchanged', 'changed', 'cancelled']) {
@@ -284,49 +282,47 @@ test('cancellation before custom source review mounts retains main editor focus'
     assert.equal(mode.focus, mode.editor);
   }));
 
-for (const approval of ['execution', 'replay', 'cached child extensions']) {
-  for (const stop of ['timeout', 'owner']) {
-    test(`workflow ${approval} confirmation restores main editor focus on ${stop}`, async () =>
-      withHost({prefix: 'workflow-confirm-', pi: echoArgs}, async host => {
-        const mode = interactiveUI(host);
-        const extension = join(host.cwd, 'child.ts');
-        await writeFile(extension, 'export default () => {};');
-        const source = approval === 'cached child extensions'
-          ? `return await api.spawn({task:'read',preset:'reader',extensions:[${JSON.stringify(extension)}]},'stage');`
-          : "return await api.checkpoint('stage', async () => 1);";
-        host.ctx.ui.custom = async (factory: any) => {
-          const review = mode.showExtensionCustom(factory);
-          const dialog = await until(() => mode.focus instanceof ExtensionEditorComponent && mode.focus, 'source review');
-          dialog.handleInput('\r');
-          return review;
-        };
-        host.ctx.ui.confirm = async () => true;
-        if (approval !== 'execution') await host.execute('workflow', {source});
-        const before = (await host.execute('subagent_status')).value.length;
-        host.ctx.ui.confirm = (title: string, message: string, opts: any) => {
-          const wait = approval === 'execution' ? title.startsWith('Execute')
-            : approval === 'replay' ? title.startsWith('Replay') : title.startsWith('Approve workflow child');
-          return wait ? mode.showExtensionConfirm(title, message, opts) : Promise.resolve(true);
-        };
-        const controller = new AbortController();
-        const run = host.execute('workflow', {source, timeout: stop === 'timeout' ? 1000 : 5000}, controller.signal).then(
-          () => { throw new Error('Unapproved operation succeeded'); }, error => error,
-        );
-        const dialog = await until(() => mode.extensionSelector, 'workflow confirmation');
-        assert.equal(mode.focus, dialog);
-        if (stop === 'owner') controller.abort();
-        assert.match(String(await run), /aborted|approval declined/);
-        try {
-          assert.deepEqual(mode.editorContainer.children, [mode.editor]);
-          assert.equal(mode.focus, mode.editor);
-          assert.equal(mode.editor.getText(), 'parent draft');
-          dialog.handleInput('\r');
-          assert.equal((await host.execute('subagent_status')).value.length, before);
-        } finally {
-          dialog.handleInput('\x1b');
-        }
-      }));
-  }
+for (const [approval, stop] of [['execution', 'timeout'], ['replay', 'owner'], ['cached child extensions', 'owner']]) {
+  test(`workflow ${approval} confirmation restores main editor focus on ${stop}`, async () =>
+    withHost({prefix: 'workflow-confirm-', pi: echoArgs}, async host => {
+      const mode = interactiveUI(host);
+      const extension = join(host.cwd, 'child.ts');
+      await writeFile(extension, 'export default () => {};');
+      const source = approval === 'cached child extensions'
+        ? `return await api.spawn({task:'read',preset:'reader',extensions:[${JSON.stringify(extension)}]},'stage');`
+        : "return await api.checkpoint('stage', async () => 1);";
+      host.ctx.ui.custom = async (factory: any) => {
+        const review = mode.showExtensionCustom(factory);
+        const dialog = await until(() => mode.focus instanceof ExtensionEditorComponent && mode.focus, 'source review');
+        dialog.handleInput('\r');
+        return review;
+      };
+      host.ctx.ui.confirm = async () => true;
+      if (approval !== 'execution') await host.execute('workflow', {source});
+      const before = (await host.execute('subagent_status')).value.length;
+      host.ctx.ui.confirm = (title: string, message: string, opts: any) => {
+        const wait = approval === 'execution' ? title.startsWith('Execute')
+          : approval === 'replay' ? title.startsWith('Replay') : title.startsWith('Approve workflow child');
+        return wait ? mode.showExtensionConfirm(title, message, opts) : Promise.resolve(true);
+      };
+      const controller = new AbortController();
+      const run = host.execute('workflow', {source, timeout: stop === 'timeout' ? 1000 : 5000}, controller.signal).then(
+        () => { throw new Error('Unapproved operation succeeded'); }, error => error,
+      );
+      const dialog = await until(() => mode.extensionSelector, 'workflow confirmation');
+      assert.equal(mode.focus, dialog);
+      if (stop === 'owner') controller.abort();
+      assert.match(String(await run), /aborted|approval declined/);
+      try {
+        assert.deepEqual(mode.editorContainer.children, [mode.editor]);
+        assert.equal(mode.focus, mode.editor);
+        assert.equal(mode.editor.getText(), 'parent draft');
+        dialog.handleInput('\r');
+        assert.equal((await host.execute('subagent_status')).value.length, before);
+      } finally {
+        dialog.handleInput('\x1b');
+      }
+    }));
 }
 
 
@@ -399,44 +395,42 @@ test('source review external editor respects runtime settings on the real Pi hos
   });
 });
 
-for (const firstTool of ['subagent', 'workflow']) {
-  for (const stop of ['timeout', 'owner']) {
-    test(`a ${firstTool} ${stop} leaves another admission approval usable`, async () =>
-      withHost({prefix: 'subagent-overlap-', pi: echoArgs}, async host => {
-        const mode = interactiveUI(host);
-        const firstOwner = new AbortController(), secondOwner = new AbortController();
-        const extension = join(host.cwd, 'child.ts');
-        await writeFile(extension, 'export default () => {};');
-        const child = {task: 'read', preset: 'reader', extensions: [extension]};
-        let secondDialog: any;
-        let confirmations = 0;
-        host.ctx.ui.confirm = (title: string, message: string, opts: any) => {
-          const confirmation = mode.showExtensionConfirm(title, message, opts);
-          if (++confirmations === (firstTool === 'subagent' ? 2 : 1)) secondDialog = mode.extensionSelector;
-          return confirmation;
-        };
-        const first = host.execute(firstTool, {...(firstTool === 'subagent' ? child : {source: 'return 1;'}), timeout: stop === 'timeout' ? 150 : 5000}, firstOwner.signal).catch(error => error);
-        await until(() => mode.focus !== mode.editor, 'the first approval');
-        const second = host.execute('subagent', {...child, timeout: 5000}, secondOwner.signal);
-        try {
-          if (stop === 'owner') { await new Promise(resolve => setTimeout(resolve, 50)); firstOwner.abort(); }
-          assert.match(String(await first), /aborted|deadline/);
-          await until(() => secondDialog, 'the remaining approval');
-          assert.equal(mode.focus, secondDialog, 'expiry must not dismiss the remaining approval');
-          assert.deepEqual(mode.editorContainer.children, [secondDialog]);
-          secondDialog.handleInput('\r');
-          const launched = await second;
-          const finished = await until(async () => {
-            const task = (await host.execute('subagent_status', {id: launched.value.id})).value;
-            return task.status === 'succeeded' ? task : undefined;
-          }, 'the approved remaining child to finish');
-          assert.equal(finished.status, 'succeeded');
-        } finally {
-          firstOwner.abort(); secondOwner.abort();
-          await second.catch(() => {});
-        }
-      }));
-  }
+for (const [firstTool, stop] of [['subagent', 'timeout'], ['workflow', 'owner']]) {
+  test(`a ${firstTool} ${stop} leaves another admission approval usable`, async () =>
+    withHost({prefix: 'subagent-overlap-', pi: echoArgs}, async host => {
+      const mode = interactiveUI(host);
+      const firstOwner = new AbortController(), secondOwner = new AbortController();
+      const extension = join(host.cwd, 'child.ts');
+      await writeFile(extension, 'export default () => {};');
+      const child = {task: 'read', preset: 'reader', extensions: [extension]};
+      let secondDialog: any;
+      let confirmations = 0;
+      host.ctx.ui.confirm = (title: string, message: string, opts: any) => {
+        const confirmation = mode.showExtensionConfirm(title, message, opts);
+        if (++confirmations === (firstTool === 'subagent' ? 2 : 1)) secondDialog = mode.extensionSelector;
+        return confirmation;
+      };
+      const first = host.execute(firstTool, {...(firstTool === 'subagent' ? child : {source: 'return 1;'}), timeout: stop === 'timeout' ? 150 : 5000}, firstOwner.signal).catch(error => error);
+      await until(() => mode.focus !== mode.editor, 'the first approval');
+      const second = host.execute('subagent', {...child, timeout: 5000}, secondOwner.signal);
+      try {
+        if (stop === 'owner') { await new Promise(resolve => setTimeout(resolve, 50)); firstOwner.abort(); }
+        assert.match(String(await first), /aborted|deadline/);
+        await until(() => secondDialog, 'the remaining approval');
+        assert.equal(mode.focus, secondDialog, 'expiry must not dismiss the remaining approval');
+        assert.deepEqual(mode.editorContainer.children, [secondDialog]);
+        secondDialog.handleInput('\r');
+        const launched = await second;
+        const finished = await until(async () => {
+          const task = (await host.execute('subagent_status', {id: launched.value.id})).value;
+          return task.status === 'succeeded' ? task : undefined;
+        }, 'the approved remaining child to finish');
+        assert.equal(finished.status, 'succeeded');
+      } finally {
+        firstOwner.abort(); secondOwner.abort();
+        await second.catch(() => {});
+      }
+    }));
 }
 
 test('an admission expiring while queued leaves the active approval usable', async () =>

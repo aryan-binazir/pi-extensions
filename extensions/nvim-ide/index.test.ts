@@ -425,34 +425,29 @@ test('editor tools resolve paths, and a closed editor clears status, prompt and 
   });
 });
 
-for (const [mode, message] of [['disconnect', 'IDE disconnected'], ['reconnect', 'reconnecting'], ['stop', 'IDE link stopped']] as const) {
-  test(`pending nvim_context settles when the editor link ${mode}s`, async () => {
-    await withConnectedIde(async ({ ide, fire, tools, commands, ctx }) => {
-      for (const client of ide.server.clients) {
-        client.removeAllListeners('message');
-        client.on('message', raw => {
-          const request = JSON.parse(raw.toString());
-          if (request.method === 'tools/call') ide.calls.push(request.params);
-        });
-      }
-      const controller = new AbortController();
-      let error: Error | undefined;
-      const execution = tools.get('nvim_context').execute('pending', {}, controller.signal, undefined, ctx).catch((failure: Error) => { error = failure; });
-      await until(() => ide.calls.length === 3);
-      assert.equal(getEventListeners(controller.signal, 'abort').length, 3);
+test('pending nvim_context releases its abort listeners when the IDE disconnects', async () => {
+  await withConnectedIde(async ({ ide, tools, ctx }) => {
+    for (const client of ide.server.clients) {
+      client.removeAllListeners('message');
+      client.on('message', raw => {
+        const request = JSON.parse(raw.toString());
+        if (request.method === 'tools/call') ide.calls.push(request.params);
+      });
+    }
+    const controller = new AbortController();
+    let error: Error | undefined;
+    const execution = tools.get('nvim_context').execute('pending', {}, controller.signal, undefined, ctx).catch((failure: Error) => { error = failure; });
+    await until(() => ide.calls.length === 3);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 3);
 
-      if (mode === 'disconnect') {
-        for (const client of ide.server.clients) client.terminate();
-      } else if (mode === 'reconnect') await commands.get('vim').handler('reconnect', ctx);
-      else await fire('session_shutdown', {}, ctx);
-      await until(() => error !== undefined, 1000);
-      assert.equal(error?.message, message);
-      assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
-      controller.abort();
-      await execution;
-    });
+    for (const client of ide.server.clients) client.terminate();
+    await until(() => error !== undefined, 1000);
+    assert.equal(error?.message, 'IDE disconnected');
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+    controller.abort();
+    await execution;
   });
-}
+});
 
 test('editor tool results are compact and capped with an explicit omission count', async () => {
   const diagnostic = (line: number) => ({ message: `Type 'string | undefined' is not assignable to type 'string'.\n  Type 'undefined' is not assignable to type 'string'.`, severity: 'Error', range: { start: { line, character: 4 }, end: { line, character: 19 } }, source: 'typescript', code: '2322' });

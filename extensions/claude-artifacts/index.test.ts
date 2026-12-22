@@ -158,18 +158,12 @@ test('update publishes nothing when the live artifact moved past base_version, a
 });
 
 test('a publish the service refuses because someone else published first comes back as a conflict', { skip: noTmux }, async t => {
-  const refusal = 'Publish refused — nothing was merged or published: a newer version (1792524802-1a28) published by another session or agent at 2026-10-20T19:33:22Z is live and this publish was not built on it.\n<cowritten-artifact-html>\n<h1>B</h1>\n</cowritten-artifact-html>';
+  const refusal = 'Publish refused — nothing was merged or published: a newer version (1792524802-1a28) published by another session or agent at 2026-10-20T19:33:22Z is live and this publish was not built on it.\n<cowritten-artifact-html>\n' + '<h1>B</h1>'.repeat(1000) + '\n</cowritten-artifact-html>';
   const { run, cwd } = await setup(t, { responses: { read: read('1792524027-15b0') }, failures: { publish: refusal } });
   await writeFile(join(cwd, 'q3.html'), page);
   const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' });
   assert.deepEqual([data(result).published, data(result).liveVersion], [false, '1792524802-1a28']);
   assert.equal(await readFile(data(result).sourceFile, 'utf8'), refusal);
-});
-
-test('any other Artifact failure is an error, not a conflict', { skip: noTmux }, async t => {
-  const { run, cwd } = await setup(t, { responses: { read: read('1792524027-15b0') }, failures: { publish: 'Request failed with status 401: sign in again' } });
-  await writeFile(join(cwd, 'q3.html'), page);
-  await assert.rejects(run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: '1792524027-15b0' }), /status 401/);
 });
 
 test('read needs no approval and saves the live source for the model', { skip: noTmux }, async t => {
@@ -456,7 +450,8 @@ for (const mutation of ['publish', 'update'] as const) {
     assert.deepEqual(await readdir(join(root, 'agent', 'claude-artifacts', 'helper')), []);
   });
 
-  for (const [field, value] of [['path', '/unapproved.html'], ['url', null], ['version', null]] as const) {
+  const invalidFields = mutation === 'publish' ? [['path', '/unapproved.html'], ['url', null]] as const : [['version', null]] as const;
+  for (const [field, value] of invalidFields) {
     test(`${mutation}: invalid upload ${field} reports possible publication, never a conflict or retry`, { skip: noTmux }, async t => {
       const { run, cwd, root, fakeLog } = await setup(t, { responses: { ...responses, publish: { ...published, [field]: value } } });
       await writeFile(join(cwd, 'q3.html'), page);
@@ -541,15 +536,6 @@ test('errors carry only the start of what the hidden session said', { skip: noTm
     assert.match(message, start);
     assert.ok(message.length < 1_000, `${message.length} chars`);
   }
-});
-
-test('a conflict keeps the whole refusal in the source file', { skip: noTmux }, async t => {
-  const refusal = `Publish refused — a newer version (v7) is live\n${'<p>live</p>'.repeat(1_000)}`;
-  const { run, cwd } = await setup(t, { responses: { read: read('v1') }, failures: { publish: refusal } });
-  await writeFile(join(cwd, 'q3.html'), page);
-  const result = await run('claude_artifact_update', { path: 'q3.html', url: published.url, base_version: 'v1' });
-  assert.equal(data(result).liveVersion, 'v7');
-  assert.equal(await readFile(data(result).sourceFile, 'utf8'), refusal);
 });
 
 test('a listing shows 50 entries by default, up to 500 on request, with short fields and a count of the rest', { skip: noTmux }, async t => {

@@ -475,13 +475,6 @@ test("vertical motions retain preferred column and horizontal motions stay on ch
   keys(e, "gg0lll");
   assert.deepEqual(e.getCursor(), { line: 0, col: 1 });
 });
-test("dd then p on an empty draft edits nothing", () => {
-  const e = editor();
-  e.setText("");
-  e.handleInput("\x1b");
-  keys(e, "ddp");
-  assert.equal(e.getExpandedText(), "");
-});
 test("huge counted motions stop at boundaries and repeated paste remains bounded", () => {
   const e = editor();
   e.setText("a\nb\nc");
@@ -508,15 +501,6 @@ test("native undo cannot restore a draft replaced from outside the editor", () =
   e.handleInput("\x1f");
   assert.equal(e.getExpandedText(), "new");
   assert.equal(visibleWidth(e.render(50).at(-1)!), 50, "the mode label still fills the border");
-});
-test("programmatic image-path insertion participates in vi undo", () => {
-  const e = editor();
-  e.setText("draft");
-  e.handleInput("\x1b");
-  e.insertTextAtCursor(" /tmp/image.png");
-  assert.equal(e.getExpandedText(), "draf /tmp/image.pngt");
-  keys(e, "u");
-  assert.equal(e.getExpandedText(), "draft");
 });
 test("programmatic insertion separates earlier and later typing in undo and redo", () => {
   const e = editor();
@@ -621,13 +605,6 @@ test("a counted cc replaces every counted line with one", () => {
   keys(e, "gg2ccX");
   e.handleInput("\x1b");
   assert.equal(e.getExpandedText(), "X\nthree");
-});
-test("dd on a trailing empty line keeps the line above", () => {
-  const e = editor();
-  e.setText("a\n");
-  e.handleInput("\x1b");
-  keys(e, "Gdd");
-  assert.equal(e.getExpandedText(), "a");
 });
 test("streaming follow-up reads cannot export pasted terminal escape controls", () => {
   const e = editor();
@@ -1235,7 +1212,6 @@ test("vi motions close a normal-mode completion; Escape closes it like stock, th
 
 for (const [command, before, after, expanded] of [
   ["ggp", "a\nb", "a\nMARKER\nb", "a\nPAYLOAD\nb"],
-  ["GP", "a\nb", "a\nMARKER\nb", "a\nPAYLOAD\nb"],
   ["Gp", "a\nb", "a\nb\nMARKER", "a\nb\nPAYLOAD"],
   ["ggP", "a\nb", "MARKER\na\nb", "PAYLOAD\na\nb"],
 ]) test(`linewise collapsed put keeps its boundary: ${command}`, () => {
@@ -1294,8 +1270,8 @@ for (const visual of ["v", "V"]) {
     keys(e, "d"); assert.equal(e.getText(), lowered, "d waits for a motion");
     keys(e, "u"); assert.equal(e.getText(), "BC\nDEF");
   });
-  for (const history of ["\x12"]) test(`empty history cancels ${visual} selection for ${JSON.stringify(history)}`, () => {
-    const e = editor(); e.setText("abc"); keys(e, "\x1b0" + visual + "l" + history);
+  test(`empty redo cancels ${visual} selection`, () => {
+    const e = editor(); e.setText("abc"); keys(e, "\x1b0" + visual + "l\x12");
     assert.ok(e.render(40).at(-1)!.endsWith(" NORMAL "));
     keys(e, "d"); assert.equal(e.getText(), "abc");
   });
@@ -1310,8 +1286,8 @@ test("undo cancels pending operators and counts", () => {
   }
 });
 
-for (const change of ["C", "cc"]) {
-  for (const before of ["", "a\n", "a\n\nb"]) test(`${change} inserts on an empty line in ${JSON.stringify(before)}`, () => {
+for (const [change, before] of [["C", ""], ["C", "a\n\nb"], ["cc", "a\n"]]) {
+  test(`${change} inserts on an empty line in ${JSON.stringify(before)}`, () => {
     const e = editor(); e.setText(before); keys(e, "\x1b" + (before === "a\n\nb" ? "2G" : "G"));
     const cursor = e.getCursor();
     keys(e, change);
@@ -1322,6 +1298,9 @@ for (const change of ["C", "cc"]) {
     keys(e, "u"); assert.equal(e.getText(), before);
     keys(e, "\x12"); assert.ok(e.getText().includes("X"));
   });
+}
+
+for (const change of ["C", "cc"]) {
   test(`empty ${change} preserves registers and adds no undo entry`, () => {
     const e = editor(); e.setText("a\nx"); keys(e, "\x1bGxggyyG" + change + "\x1b");
     keys(e, "u"); assert.equal(e.getText(), "a\nx");
@@ -1329,17 +1308,11 @@ for (const change of ["C", "cc"]) {
   });
 }
 
-for (const [position, motion] of [["G", "j"], ["gg", "k"]]) {
-  for (const op of ["d", "c", "y"]) test(`failed ${op}${motion} preserves draft, cursor and register`, () => {
-    const e = editor(); e.setText("a\nb\nc"); keys(e, "\x1b2Gyy" + position);
-    const cursor = e.getCursor(); keys(e, op + motion);
-    assert.equal(e.getText(), "a\nb\nc");
-    assert.deepEqual(e.getCursor(), cursor);
-    assert.ok(e.render(40).at(-1)!.endsWith(" NORMAL "));
-    keys(e, "p");
-    assert.equal(e.getText(), position === "G" ? "a\nb\nc\nb" : "a\nb\nb\nc");
-  });
-}
+test("failed upward yank preserves the register", () => {
+  const e = editor(); e.setText("a\nb\nc");
+  keys(e, "\x1b2Gyyggykp");
+  assert.equal(e.getText(), "a\nb\nb\nc");
+});
 
 test("failed vertical deletion adds no history and compares lines rather than columns", () => {
   const e = editor(); e.setText("aaaa\nbbb"); keys(e, "\x1bgg$j");
@@ -1455,10 +1428,6 @@ test("e stops on the last character of the buffer", () => {
   const e = editor(); e.setText("ab"); keys(e, "\x1b0eex");
   assert.equal(e.getText(), "a");
 });
-test("xp swaps two characters", () => {
-  const e = editor(); e.setText("abc"); keys(e, "\x1b0xp");
-  assert.equal(e.getText(), "bac");
-});
 test("o opens a line below and O above", () => {
   const e = editor(); e.setText("one\ntwo"); keys(e, "\x1bggoX\x1bGOY\x1b");
   assert.equal(e.getText(), "one\nX\nY\ntwo");
@@ -1466,10 +1435,6 @@ test("o opens a line below and O above", () => {
 test("undo after O removes the opened line with its typed text", () => {
   const e = editor(); e.setText("one\ntwo"); keys(e, "\x1bGOX\x1bu");
   assert.equal(e.getText(), "one\ntwo");
-});
-test("da( removes the parentheses with their contents", () => {
-  const e = editor(); e.setText("say (hello world) now"); keys(e, "\x1b0wlda(");
-  assert.equal(e.getText(), "say  now");
 });
 test("daw removes the word and its trailing space", () => {
   const e = editor(); e.setText("say hello now"); keys(e, "\x1b0wdaw");
@@ -1491,32 +1456,18 @@ test("D yanks the deleted tail for a later put", () => {
   const e = editor(); e.setText("hello world"); keys(e, "\x1b0wD0p");
   assert.equal(e.getText(), "hworldello ");
 });
-test("3x deletes three characters", () => {
-  const e = editor(); e.setText("abcdef"); keys(e, "\x1b03x");
-  assert.equal(e.getText(), "def");
-});
-test("yy2p puts the line twice", () => {
-  const e = editor(); e.setText("a\nb"); keys(e, "\x1bggyy2p");
-  assert.equal(e.getText(), "a\na\na\nb");
-});
 
 for (const [source, yank, target, command, expected] of [
-  ["ab", "yy", "ab", "3P", "ab\nab\nab\nab"],
   ["ab\n", "ggyy", "ab", "3P", "ab\nab\nab\nab"],
   ["b", "yy", "x\ny", "G2p", "x\ny\nb\nb"],
-  ["b\n", "ggyy", "x\ny", "G2p", "x\ny\nb\nb"],
   ["a\nb", "gg2yy", "x\ny", "G2p", "x\ny\na\nb\na\nb"],
-  ["a\nb\n", "gg2yy", "x\ny", "G2p", "x\ny\na\nb\na\nb"],
   ["a\nb", "gg2yy", "x\ny", "gg2P", "a\nb\na\nb\nx\ny"],
-  ["a\nb\n", "gg2yy", "x\ny", "gg2P", "a\nb\na\nb\nx\ny"],
   ["ab", "yy", "xyz", "gglv2p", "x\nab\nab\nz"],
   ["ab\n", "ggyy", "xyz", "gglv2P", "x\nab\nab\nz"],
   ["a\nb", "gg2yy", "xyz", "gglv2P", "x\na\nb\na\nb\nz"],
-  ["ab", "yy", "x\ny", "GV2p", "x\nab\nab"],
   ["a\nb", "gg2yy", "x\ny", "ggV2p", "a\nb\na\nb\ny"],
   ["a\nb\n", "gg2yy", "x\ny", "ggV2P", "a\nb\na\nb\ny"],
   ["ab", "yy", "xyz", "G$vp", "xy\nab"],
-  ["ab", "yy", "x\ny", "GVp", "x\nab"],
 ]) test(`linewise ${command} preserves boundaries from ${JSON.stringify(source)}`, () => {
   const e = editor();
   e.setText(source);

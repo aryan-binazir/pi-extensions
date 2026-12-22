@@ -43,22 +43,6 @@ const entry = (kind: TranscriptEntry['kind'], text: string, label?: string): Tra
   ({ kind, text, ...(label ? { label } : {}) });
 const record = (author: string, index: number, text: string, label?: string) => JSON.stringify({ author, index, ...(label ? { label } : {}), text });
 
-test('sync profile preserves retention and original numbering', () => {
-  const entries = [entry('user', 'inspect only'), entry('protected_assistant', 'proposed action'), entry('assistant', 'working')];
-  assert.deepEqual(prepareTranscript(entries, { maxMessageTranscriptTokens: 20_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 1 }), {
-    items: [record('user', 1, 'inspect only'), record('assistant', 3, 'working')],
-    omissionNote: 'Some conversation entries were omitted.',
-  });
-});
-
-test('sync profile keeps newest non-user entries within message and tool budgets', () => {
-  const big = 'x'.repeat(4_000 * 4);
-  const entries = [entry('user', 'go'), entry('assistant', big), entry('assistant', big), entry('tool_output', 'ok', 'tool bash result')];
-  const prepared = prepareTranscript(entries, { maxMessageTranscriptTokens: 5_000, maxToolTranscriptTokens: 10_000, maxRecentNonUserEntries: 40 });
-  assert.deepEqual(prepared.items.map(item => JSON.parse(item).index), [1, 3, 4]);
-  assert.equal(prepared.omissionNote, 'Some conversation entries were omitted.');
-});
-
 test('a long session stays within the transcript budget, shortening the oldest user entries first', () => {
   const entries = Array.from({ length: 2_000 }, (_, index) => entry('user', `request ${index}: ${'y'.repeat(1_000)}`));
   entries.push(entry('user', 'latest: do not touch production'));

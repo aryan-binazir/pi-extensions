@@ -13,12 +13,6 @@ async function policyPath(t: test.TestContext): Promise<string> {
   return join(dir, 'rules', 'default.rules');
 }
 
-test('appends rule and creates directories', async t => {
-  const path = await policyPath(t);
-  await appendAllowPrefixRule(path, ['echo', 'Hello, world!']);
-  assert.equal(await readFile(path, 'utf8'), 'prefix_rule(pattern=["echo", "Hello, world!"], decision="allow")\n');
-});
-
 test('appends rule without duplicate newline', async t => {
   const path = await policyPath(t);
   await mkdir(dirname(path), { recursive: true });

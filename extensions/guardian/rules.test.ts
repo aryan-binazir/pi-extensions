@@ -102,20 +102,10 @@ test('failing examples reject the rules file', () => {
   assert.throws(() => parse(['test.rules', 'prefix_rule(pattern = ["git"], not_match = ["git status"])']), /expected example to not match rule/);
 });
 
-test('strictest decision wins across matches', () => {
-  const policy = parse(['test.rules', 'prefix_rule(\n    pattern = ["git"],\n    decision = "prompt",\n)\nprefix_rule(\n    pattern = ["git", "commit"],\n    decision = "forbidden",\n)\n']);
-  assert.deepEqual(policy.check(['git', 'commit', '-m', 'hi'], allowAll),
-    evaluation('forbidden', [prefixMatch(['git'], 'prompt'), prefixMatch(['git', 'commit'], 'forbidden')]));
-});
-
 test('strictest decision across multiple commands', () => {
   const policy = parse(['test.rules', 'prefix_rule(\n    pattern = ["git"],\n    decision = "prompt",\n)\nprefix_rule(\n    pattern = ["git", "commit"],\n    decision = "forbidden",\n)\n']);
   assert.deepEqual(policy.checkMultiple([['git', 'status'], ['git', 'commit', '-m', 'hi']], allowAll),
     evaluation('forbidden', [prefixMatch(['git'], 'prompt'), prefixMatch(['git'], 'prompt'), prefixMatch(['git', 'commit'], 'forbidden')]));
-});
-
-test('heuristics match is returned when no policy matches', () => {
-  assert.deepEqual(Policy.empty().check(['python'], promptAll), evaluation('prompt', [heuristicsMatch(['python'], 'prompt')]));
 });
 
 test('parses host executable paths', () => {

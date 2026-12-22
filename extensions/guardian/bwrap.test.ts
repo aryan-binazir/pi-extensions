@@ -58,9 +58,10 @@ test('namespaces, proc and network flags follow the options', t => {
 
 test('the read-only policy mounts the whole filesystem read-only with a minimal /dev', t => {
   const dir = tempDir(t);
-  const { args } = createBwrapCommandArgs(['/bin/true'], [], '/', options(dir));
+  const { args } = createBwrapCommandArgs(['/bin/true'], [], dir, options(dir));
   assert.deepEqual(args.slice(2, 7), ['--ro-bind', '/', '/', '--dev', '/dev']);
   assert.ok(!args.includes('--bind'));
+  assert.ok(!args.includes('--chdir'));
 });
 
 test('a symlinked command cwd is entered by its canonical path', t => {
@@ -75,11 +76,6 @@ test('a symlinked command cwd is entered by its canonical path', t => {
   assert.ok(hasWindow(args, ['--bind', realRoot, realRoot]), 'the writable root binds its real target');
   assert.ok(!hasWindow(args, ['--chdir', join(linkRoot, 'subdir')]));
   assert.ok(!hasWindow(args, ['--bind', linkRoot, linkRoot]));
-});
-
-test('an ordinary cwd is not re-entered', t => {
-  const dir = tempDir(t);
-  assert.ok(!createBwrapCommandArgs(['/bin/true'], [], dir, options(dir)).args.includes('--chdir'));
 });
 
 test('symlinked writable roots bind the real target and remap carveouts', t => {

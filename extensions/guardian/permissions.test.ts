@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   approvalText, formatAllowPrefixes, MAX_PERMISSION_PATH_BYTES, OMITTED_PERMISSION_PATHS, permissionsInstructions,
-  type PermissionsRenderContext, sandboxText,
+  type PermissionsRenderContext,
 } from './permissions.ts';
 
 const WORKSPACE_CONTEXT: PermissionsRenderContext = {
@@ -12,18 +12,12 @@ const WORKSPACE_CONTEXT: PermissionsRenderContext = {
   approvedCommandPrefixes: [], writableRoots: [],
 };
 
-test('renders sandbox mode text', () => {
-  assert.equal(sandboxText('workspace-write', 'restricted'),
-    'Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: The sandbox permits reading files, and editing files in `cwd` and `writable_roots`. Editing files in other directories requires approval. Network access is restricted.');
-  assert.equal(sandboxText('read-only', 'restricted'),
-    'Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The sandbox only permits reading files. Network access is restricted.');
-  assert.equal(sandboxText('danger-full-access', 'enabled'),
-    'Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.');
-});
-
-test('sections are newline-separated with a leading newline like Codex append_section', () => {
-  const text = permissionsInstructions({ ...WORKSPACE_CONTEXT, approvalPolicy: 'never', writableRoots: ['/work'] });
-  assert.equal(text, `\n${sandboxText('workspace-write', 'enabled')}\n${approvalText('never', 'user', [])} The writable root is \`/work\`.\n`);
+test('permission instructions reflect both sandbox and network restrictions', () => {
+  for (const [sandboxMode, networkAccess] of [['workspace-write', 'restricted'], ['read-only', 'restricted'], ['danger-full-access', 'enabled']] as const) {
+    const text = permissionsInstructions({ ...WORKSPACE_CONTEXT, sandboxMode, networkAccess });
+    assert.ok(text.includes('`sandbox_mode` is `' + sandboxMode + '`'));
+    assert.ok(text.includes('Network access is ' + networkAccess));
+  }
 });
 
 test('includes request rule instructions for on request', () => {

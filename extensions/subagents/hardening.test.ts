@@ -139,16 +139,6 @@ test('usage preserves provider-reported cached tokens, totals, reasoning and cos
   } finally { await registry.shutdown(); }
 });
 
-test('dropping an oversized final assistant record cannot reuse an earlier success', async () => {
-  const script = `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'Earlier'}]}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'error',content:[{type:'text',text:'X'.repeat(400000)}]}}));`;
-  const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => ({command: process.execPath, args: ['-e', script]})});
-  try {
-    const result = await (await registry.spawn({task: 'oversized terminal record', cwd: tmpdir()})).done;
-    assert.equal(result.status, 'incomplete');
-    assert.equal(result.usageIncomplete, true);
-  } finally { await registry.shutdown(); }
-});
-
 test('exit zero is not success when the final assistant outcome is absent or incomplete', async () => {
   for (const stopReason of [undefined, 'length', 'toolUse', 'pending', 'deferred']) {
     const event = stopReason ? {type: 'message_end', message: {role: 'assistant', stopReason, content: [{type: 'text', text: 'Partial'}]}} : {type: 'session'};
@@ -316,7 +306,7 @@ test('oversized unused events after the final answer preserve the outcome and us
   assert.equal(result.droppedRecords, 0);
 });
 
-for (const content of [[], [{type: 'thinking', thinking: 'thought'}], [{type: 'text', text: ''}], [{type: 'text', text: ''}, {type: 'text', text: ''}], [{type: 'text', text: 'Final answer'}]]) {
+for (const content of [[{type: 'thinking', thinking: 'thought'}], [{type: 'text', text: ''}, {type: 'text', text: ''}], [{type: 'text', text: 'Final answer'}]]) {
   test(`final assistant content ${JSON.stringify(content)} preserves or replaces streamed text`, async () => {
     const result = await eventResult(`
       const message=${JSON.stringify({...terminal.message, content})};

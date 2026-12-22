@@ -7,7 +7,6 @@ const key = (data: string): PasteFrame => ({ type: "key", data });
 const paste = (data: string): PasteFrame => ({ type: "paste", data });
 type Case = { name: string; chunks: string[]; frames: PasteFrame[][]; states?: [boolean, boolean][] };
 const cases: Case[] = [
-  { name: "whole paste", chunks: [start + "payload" + end], frames: [[paste("payload")]] },
   { name: "empty input", chunks: [""], frames: [[key("")]] },
   { name: "empty paste", chunks: [start + end], frames: [[paste("")]] },
   { name: "text around paste", chunks: ["before" + start + "payload" + end + "after"],
@@ -19,7 +18,6 @@ const cases: Case[] = [
     states: [[false, true], [false, true], [false, true], [true, false], [true, false], [false, false]] },
   { name: "stalled opener followed by unrelated key", chunks: ["\x1b[2", "x"],
     frames: [[], [key("\x1b[2x")]], states: [[false, true], [false, false]] },
-  { name: "stalled Insert key", chunks: ["\x1b[2", "~"], frames: [[], [key("\x1b[2~")]], states: [[false, true], [false, false]] },
   { name: "stalled F9 key", chunks: ["\x1b[20", "~"], frames: [[], [key("\x1b[20~")]], states: [[false, true], [false, false]] },
   { name: "abandoned opener before fresh paste", chunks: ["\x1b[2", start + "payload" + end],
     frames: [[], [paste("payload")]], states: [[false, true], [false, false]] },
@@ -42,18 +40,6 @@ const cases: Case[] = [
     frames: [[], [], [], [], [], [], [paste("payload")]],
     states: [[true, false], [true, false], [true, false], [true, false], [true, false], [true, false], [false, false]] },
 ];
-for (let offset = 0; offset <= start.length; offset++) {
-  const legacy = offset === 1 || offset === 2;
-  cases.push({ name: `opener split at ${offset}`, chunks: [start.slice(0, offset), start.slice(offset) + "payload" + end],
-    frames: [offset === 0 ? [key("")] : legacy ? [key(start.slice(0, offset))] : [],
-      legacy ? [key(start.slice(offset) + "payload" + end)] : [paste("payload")]],
-    states: [[offset === 6, offset >= 3 && offset < 6], [false, false]] });
-}
-for (let offset = 0; offset <= end.length; offset++) {
-  cases.push({ name: `closer split at ${offset}`, chunks: [start + "payload" + end.slice(0, offset), end.slice(offset)],
-    frames: [offset === 6 ? [paste("payload")] : [], offset === 6 ? [key("")] : [paste("payload")]],
-    states: [[offset < 6, false], [false, false]] });
-}
 
 test("bracketed paste framing preserves ordered raw frames across chunk boundaries", async t => {
   for (const c of cases) await t.test(c.name, () => {

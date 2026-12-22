@@ -12,22 +12,13 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 
-test('the working row is hidden for the prompt and restored with its answer', async () => {
-  const ui = workingRow();
-  const answer = deferred<string>();
-  const waiting = whileAwaitingUser(ui, () => answer.promise);
-  assert.deepEqual(ui.calls, [false]);
-  answer.resolve('yes');
-  assert.equal(await waiting, 'yes');
-  assert.deepEqual(ui.calls, [false, true]);
-});
-
 test('overlapping prompts restore the working row once, after the last one closes', async () => {
   const ui = workingRow();
-  const first = deferred<void>(), second = deferred<void>();
+  const first = deferred<string>(), second = deferred<void>();
   const waits = [whileAwaitingUser(ui, () => first.promise), whileAwaitingUser(ui, () => second.promise)];
-  first.resolve();
-  await waits[0];
+  assert.deepEqual(ui.calls, [false]);
+  first.resolve('yes');
+  assert.equal(await waits[0], 'yes');
   assert.deepEqual(ui.calls, [false]);
   second.resolve();
   await waits[1];

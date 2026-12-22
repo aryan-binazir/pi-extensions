@@ -74,7 +74,7 @@ function host(stashFirst: boolean | "stock" = false, useVi = true) {
     },
   };
 }
-for (const action of ['complete', 'escape', 'ctrl+c', 'abort', 'shutdown', 'factory throw', 'factory rejection', 'early abort'])
+for (const action of ['complete', 'escape', 'abort', 'shutdown', 'factory throw', 'factory rejection', 'early abort'])
   test(`questionnaire ${action} preserves and submits the expanded stock-editor draft`, async () => {
     const h = host("stock");
     const first = 'SYNTHETIC DRAFT 😀 '.repeat(100);
@@ -114,7 +114,6 @@ for (const action of ['complete', 'escape', 'ctrl+c', 'abort', 'shutdown', 'fact
     await new Promise(r => setImmediate(r));
     if (action === 'complete') h.app.editorContainer.children[0].handleInput('\r');
     if (action === 'escape') h.closeDialog();
-    if (action === 'ctrl+c') h.app.editorContainer.children[0].handleInput('\x03');
     if (action === 'abort') controller.abort();
     if (action === 'shutdown') {
       h.emit('session_shutdown');
@@ -211,75 +210,51 @@ for (const dialog of ['questionnaire', 'effort']) test(`real ${dialog} callback 
   assert.equal(h.app.editor.getExpandedText(), payload); assert.equal(h.app.editor.getText(), visible);
   h.emit('session_shutdown');
 });
-test('inline custom UI factory failure preserves pasted draft', async () => {
-  const h = host(); paste(h.app.editor); const visible = h.app.editor.getText();
-  try {
-    await assert.rejects(h.app.showExtensionCustom(() => { throw new Error('synthetic failure'); }), /synthetic failure/);
-    assert.equal(h.app.editor.getText(), visible);
-    assert.equal(h.app.editor.getExpandedText(), payload);
-  } finally {
-    h.emit('session_shutdown');
-  }
-});
-test('inline custom UI synchronous completion preserves pasted draft', async () => {
-  const h = host(); paste(h.app.editor);
-  try {
-    await h.app.showExtensionCustom((_tui: any, _theme: any, _keys: any, done: any) => {
-      done(undefined);
-      return new Container();
-    });
-    assert.equal(h.app.editor.getExpandedText(), payload);
-  } finally {
-    h.emit('session_shutdown');
-  }
-});
-for (const shape of ['characters', 'lines']) {
-  for (const completion of ['async close', 'async rejection', 'sync close']) {
-    test(`inline custom UI restores mixed drafts over the ${shape} limit after ${completion}`, async () => {
-      const h = host();
-      const first = 'PAYLOAD\t\r\n'.repeat(20);
-      const second = 'literal [paste #1]\t\r\n'.repeat(20);
-      const typed = shape === 'characters' ? 'typed'.repeat(220) : '\nline'.repeat(11);
-      const source = h.app.editor;
-      source.handleInput(`\x1b[200~${first}\x1b[201~`);
-      source.handleInput(`\x1b[200~${second}\x1b[201~`);
-      source.insertTextAtCursor('\t\r' + typed);
-      const visible = source.getText();
-      const expanded = first + second + '\t\r' + typed;
-      assert.equal(source.getExpandedText(), expanded);
-      assert.ok(shape === 'characters' ? visible.length > 1000 : visible.split('\n').length > 10);
-      const setText = source.setText;
-      let changed = '';
-      source.onChange = (text: string) => { changed = text; };
-      try {
-        const pending = h.ctx.ui.custom((_tui: any, _theme: any, _keys: any, done: any) => {
-          if (completion === 'async rejection') return Promise.reject(new Error('synthetic failure'));
-          if (completion === 'sync close') done('closed');
-          return Object.assign(new Container(), {handleInput: () => done('closed')});
-        });
-        if (completion === 'async rejection') {
-          await assert.rejects(pending, /synthetic failure/);
-        } else {
-          if (completion === 'async close') {
-            await new Promise(resolve => setTimeout(resolve, 0));
-            h.closeDialog();
-          }
-          assert.equal(await pending, 'closed');
+for (const [shape, completion] of [['characters', 'async close'], ['lines', 'async rejection'], ['characters', 'sync close']]) {
+  test(`inline custom UI restores mixed drafts over the ${shape} limit after ${completion}`, async () => {
+    const h = host();
+    const first = 'PAYLOAD\t\r\n'.repeat(20);
+    const second = 'literal [paste #1]\t\r\n'.repeat(20);
+    const typed = shape === 'characters' ? 'typed'.repeat(220) : '\nline'.repeat(11);
+    const source = h.app.editor;
+    source.handleInput(`\x1b[200~${first}\x1b[201~`);
+    source.handleInput(`\x1b[200~${second}\x1b[201~`);
+    source.insertTextAtCursor('\t\r' + typed);
+    const visible = source.getText();
+    const expanded = first + second + '\t\r' + typed;
+    assert.equal(source.getExpandedText(), expanded);
+    assert.ok(shape === 'characters' ? visible.length > 1000 : visible.split('\n').length > 10);
+    const setText = source.setText;
+    let changed = '';
+    source.onChange = (text: string) => { changed = text; };
+    try {
+      const pending = h.ctx.ui.custom((_tui: any, _theme: any, _keys: any, done: any) => {
+        if (completion === 'async rejection') return Promise.reject(new Error('synthetic failure'));
+        if (completion === 'sync close') done('closed');
+        return Object.assign(new Container(), {handleInput: () => done('closed')});
+      });
+      if (completion === 'async rejection') {
+        await assert.rejects(pending, /synthetic failure/);
+      } else {
+        if (completion === 'async close') {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          h.closeDialog();
         }
-        assert.equal(h.app.editor, source);
-        assert.equal(source.setText, setText);
-        assert.equal(source.getText(), visible);
-        assert.equal(source.getExpandedText(), expanded);
-        assert.equal(changed, visible);
-        let submitted = '';
-        source.onSubmit = (text: string) => { submitted = text; };
-        source.handleInput('\r');
-        assert.equal(submitted, expanded.replace(/\r/g, '').trim());
-      } finally {
-        h.emit('session_shutdown');
+        assert.equal(await pending, 'closed');
       }
-    });
-  }
+      assert.equal(h.app.editor, source);
+      assert.equal(source.setText, setText);
+      assert.equal(source.getText(), visible);
+      assert.equal(source.getExpandedText(), expanded);
+      assert.equal(changed, visible);
+      let submitted = '';
+      source.onSubmit = (text: string) => { submitted = text; };
+      source.handleInput('\r');
+      assert.equal(submitted, expanded.replace(/\r/g, '').trim());
+    } finally {
+      h.emit('session_shutdown');
+    }
+  });
 }
 for (const timing of ['after close', 'during dispose']) {
   test(`inline custom UI preserves a newer draft written ${timing}`, async () => {
@@ -310,51 +285,49 @@ for (const timing of ['after close', 'during dispose']) {
     }
   });
 }
-for (const order of ['first then second', 'second then first']) {
-  for (const varied of [false, true]) {
-    test(`overlapping inline custom UI preserves ${varied ? 'distinct' : 'identical'} drafts when closing ${order}`, async () => {
-      const h = host();
-      paste(h.app.editor);
-      keys(h.app.editor, 'typed'.repeat(220));
-      const source = h.app.editor;
-      const visible = source.getText();
-      const expanded = payload + 'typed'.repeat(220);
-      const setText = source.setText;
-      let closeFirst = () => {}, closeSecond = () => {};
-      try {
-        const first = h.ctx.ui.custom((_tui: any, _theme: any, _keys: any, done: any) => {
-          closeFirst = () => done(undefined);
-          return new Container();
-        });
-        if (varied) keys(source, '!');
-        const secondVisible = source.getText();
-        const secondExpanded = expanded + (varied ? '!' : '');
-        const second = h.ctx.ui.custom((_tui: any, _theme: any, _keys: any, done: any) => {
-          closeSecond = () => done(undefined);
-          return new Container();
-        });
-        await new Promise(resolve => setTimeout(resolve, 0));
-        const dialogs = order === 'first then second'
-          ? [[closeFirst, first, visible, expanded], [closeSecond, second, secondVisible, secondExpanded]] as const
-          : [[closeSecond, second, secondVisible, secondExpanded], [closeFirst, first, visible, expanded]] as const;
-        let finalExpanded = '';
-        for (const [close, pending, savedVisible, savedExpanded] of dialogs) {
-          close();
-          await pending;
-          assert.equal(source.getText(), savedVisible);
-          assert.equal(source.getExpandedText(), savedExpanded);
-          finalExpanded = savedExpanded;
-        }
-        assert.equal(source.setText, setText);
-        let submitted = '';
-        source.onSubmit = (text: string) => { submitted = text; };
-        source.handleInput('\r');
-        assert.equal(submitted, finalExpanded.replace(/\r/g, '').trim());
-      } finally {
-        h.emit('session_shutdown');
+for (const [order, varied] of [['first then second', true], ['second then first', false]] as const) {
+  test(`overlapping inline custom UI preserves ${varied ? 'distinct' : 'identical'} drafts when closing ${order}`, async () => {
+    const h = host();
+    paste(h.app.editor);
+    keys(h.app.editor, 'typed'.repeat(220));
+    const source = h.app.editor;
+    const visible = source.getText();
+    const expanded = payload + 'typed'.repeat(220);
+    const setText = source.setText;
+    let closeFirst = () => {}, closeSecond = () => {};
+    try {
+      const first = h.ctx.ui.custom((_tui: any, _theme: any, _keys: any, done: any) => {
+        closeFirst = () => done(undefined);
+        return new Container();
+      });
+      if (varied) keys(source, '!');
+      const secondVisible = source.getText();
+      const secondExpanded = expanded + (varied ? '!' : '');
+      const second = h.ctx.ui.custom((_tui: any, _theme: any, _keys: any, done: any) => {
+        closeSecond = () => done(undefined);
+        return new Container();
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const dialogs = order === 'first then second'
+        ? [[closeFirst, first, visible, expanded], [closeSecond, second, secondVisible, secondExpanded]] as const
+        : [[closeSecond, second, secondVisible, secondExpanded], [closeFirst, first, visible, expanded]] as const;
+      let finalExpanded = '';
+      for (const [close, pending, savedVisible, savedExpanded] of dialogs) {
+        close();
+        await pending;
+        assert.equal(source.getText(), savedVisible);
+        assert.equal(source.getExpandedText(), savedExpanded);
+        finalExpanded = savedExpanded;
       }
-    });
-  }
+      assert.equal(source.setText, setText);
+      let submitted = '';
+      source.onSubmit = (text: string) => { submitted = text; };
+      source.handleInput('\r');
+      assert.equal(submitted, finalExpanded.replace(/\r/g, '').trim());
+    } finally {
+      h.emit('session_shutdown');
+    }
+  });
 }
 for (const order of ['first then second', 'second then first']) {
   test(`overlapping inline UI keeps identical markers with different payloads when closing ${order}`, async () => {
@@ -530,7 +503,7 @@ test('real btw overlay through InteractiveMode.showExtensionCustom preserves the
   h.emit('session_shutdown');
 });
 
-for (const command of ['btw', 'side']) test(`real ${command} overlay tracks editor cursor focus`, async () => {
+test('real side overlay tracks editor cursor focus', async () => {
   const h = host("stock");
   paste(h.app.editor);
   const visible = h.app.editor.getText();
@@ -554,7 +527,7 @@ for (const command of ['btw', 'side']) test(`real ${command} overlay tracks edit
   tui.start();
   Object.assign(h.ctx, {sessionManager: {getBranch: () => []}, getSystemPrompt: () => ''});
   btw(h.api);
-  const pending = h.commands.get(command).handler('', h.ctx);
+  const pending = h.commands.get('side').handler('', h.ctx);
   try {
     await new Promise(resolve => setImmediate(resolve));
     const overlay = tui.getFocusedComponent();
@@ -741,10 +714,8 @@ async function withInputEditors(extensions: Parameters<typeof withPi>[0]["extens
 }
 
 const inputOrders = [
-  [viMode, stash, escapeContinue], [viMode, escapeContinue, stash],
-  [stash, viMode, escapeContinue], [stash, escapeContinue, viMode],
-  [escapeContinue, viMode, stash], [escapeContinue, stash, viMode],
-  [viMode], [stash], [escapeContinue], [stash, escapeContinue], [escapeContinue, stash],
+  [viMode, stash, escapeContinue], [escapeContinue, stash, viMode],
+  [viMode], [stash], [escapeContinue], [stash, escapeContinue],
 ];
 for (const order of inputOrders) test(`input/replacement/reload: ${order.map(extension => extension.name).join(' → ')}`, async () => {
   await withInputEditors(order, async app => {

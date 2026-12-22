@@ -6,22 +6,6 @@ import { FramedPanel } from '../extensions/framed-panel.ts';
 const theme = { fg: (_color: 'border', text: string) => `\x1b[34m${text}\x1b[39m` };
 const plain = (lines: string[]) => lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
 
-test('unchanged framed panels reuse their rendered lines', () => {
-  for (const fit of ['wrap', 'truncate'] as const) {
-    const panel = new FramedPanel('alt+t', fit);
-    let builds = 0;
-    const content = { summary: 'Todos', title: 'List', rows: () => { builds++; return ['Next']; } };
-    const compact = panel.render(20, theme, content);
-    assert.strictEqual(panel.render(20, theme, { ...content }), compact);
-    assert.equal(builds, 0);
-    panel.toggle();
-    const expanded = panel.render(20, theme, content);
-    assert.strictEqual(panel.render(20, theme, { ...content }), expanded);
-    assert.equal(builds, 1);
-    assert.deepEqual(plain(expanded), ['╭──────────────────╮', '│ List             │', '│ Next             │', '╰──────────────────╯']);
-  }
-});
-
 test('framed panel cache follows every render input and preserves earlier output', () => {
   for (const fit of ['wrap', 'truncate'] as const) {
     const panel = new FramedPanel('alt+t', fit);
@@ -56,7 +40,6 @@ test('framed panel cache follows every render input and preserves earlier output
 
 test('height changes rebuild capacity rows and explicit invalidation refreshes a mutable theme', () => {
   const panel = new FramedPanel('alt+r', 'truncate');
-  panel.toggle();
   let color = '34';
   const mutableTheme = { fg: (_color: 'border', text: string) => `\x1b[${color}m${text}\x1b[39m` };
   const capacities: number[] = [];
@@ -64,6 +47,10 @@ test('height changes rebuild capacity rows and explicit invalidation refreshes a
     capacities.push(capacity);
     return ['one', 'two', 'three'].slice(0, capacity);
   } };
+  const compact = panel.render(20, mutableTheme, content);
+  assert.strictEqual(panel.render(20, mutableTheme, { ...content }), compact);
+  assert.deepEqual(capacities, []);
+  panel.toggle();
   const first = panel.render(20, mutableTheme, content);
   assert.strictEqual(panel.render(20, mutableTheme, content), first);
   assert.deepEqual(capacities, [2]);

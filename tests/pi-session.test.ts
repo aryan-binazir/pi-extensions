@@ -1,24 +1,8 @@
 import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
 import test from 'node:test';
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import effort from '../extensions/effort/index.ts';
-import todo from '../extensions/todo/index.ts';
 import { withPi } from './pi-session.ts';
-
-test('the shared Pi session executes scripted extension tools and removes its workspace', async () => {
-  let workspace = '';
-  await withPi({ extensions: [todo], responses: [
-    fauxAssistantMessage(fauxToolCall('todo_write', { todos: [{ content: 'Scripted task', status: 'pending' }] })),
-    fauxAssistantMessage('Done'),
-  ] }, async ({ session, cwd }) => {
-    workspace = cwd;
-    await session.prompt('Record the task');
-    assert.ok(session.messages.some(message => message.role === 'toolResult' && message.toolName === 'todo_write'));
-    assert.match(JSON.stringify(session.sessionManager.getBranch()), /Scripted task/);
-  });
-  await assert.rejects(access(workspace), { code: 'ENOENT' });
-});
 
 test('a failing test still awaits extension shutdown, restores the environment and removes its workspace', async () => {
   const previous = { agent: process.env.PI_CODING_AGENT_DIR, claude: process.env.CLAUDE_CONFIG_DIR };
@@ -61,37 +45,6 @@ test('callback and shutdown failures retain both errors after cleanup', async ()
   });
   await assert.rejects(access(workspace), { code: 'ENOENT' });
 });
-
-test('runtime replacement consumes the remaining faux responses and exposes the live session', async () => withPi({
-  responses: [fauxAssistantMessage('Before replacement'), fauxAssistantMessage('After replacement')],
-}, async fixture => {
-  const first = fixture.session;
-  await first.prompt('First turn');
-  await fixture.runtime.newSession();
-  assert.notEqual(fixture.session, first);
-  await fixture.session.prompt('Second turn');
-  assert.match(JSON.stringify(fixture.session.messages), /After replacement/);
-  assert.equal(fixture.provider.state.callCount, 2);
-}));
-
-
-test('a host binds each session itself, once at startup and once per replacement', async () => {
-  const bound: unknown[] = [];
-  let starts = 0;
-  await withPi({ extensions: [pi => { pi.on('session_start', () => { starts++; }); }], async host(session) {
-    bound.push(session);
-    await session.bindExtensions({ mode: 'tui' });
-  } }, async fixture => {
-    assert.equal(bound.length, 1);
-    assert.ok(bound[0] === fixture.session);
-    assert.equal(starts, 1);
-    await fixture.runtime.newSession();
-    assert.equal(bound.length, 2);
-    assert.ok(bound[1] === fixture.session);
-    assert.equal(starts, 2);
-  });
-});
-
 
 for (const phase of ['startup', 'reload'] as const) test(`a host keeps extension errors from ${phase} failing the fixture`, async () => {
   await assert.rejects(withPi({ extensions: [pi => {

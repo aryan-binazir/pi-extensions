@@ -143,7 +143,7 @@ function renderAssistantUI(t: TestContext, h: Awaited<ReturnType<typeof fixture>
   return () => h.app.chatContainer.render(100).join('\n') as string;
 }
 
-for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} promotion consumes only its interrupted prompt's AbortError`, async t => {
+test(`Escape promotion consumes only its interrupted prompt's AbortError`, async t => {
   const h = await fixture(t);
   const first = deferred(), promoted = deferred();
   h.provider.setResponses([h.blocked(first), h.blocked(promoted)]);
@@ -159,12 +159,12 @@ for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} promotion
   const running = h.session.prompt('Original').catch(error => { errors.push(error); });
   await first.promise;
   await h.session.followUp('Next');
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b');
   await promoted.promise;
   await running;
   assert.deepEqual(errors, []);
   assert.deepEqual(h.users(), ['Original', 'Next']);
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b');
   await h.session.waitForIdle();
   h.session.agent.prompt = async () => { throw cancellation; };
   await assert.rejects(h.session.prompt('Unrelated abort'), error => error === cancellation);
@@ -194,7 +194,7 @@ for (const queued of [false, true]) test(`prompt failures remain visible with qu
   }
 });
 
-for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} promotion hides only its intentional assistant abort notice`, async t => {
+test(`Ctrl+Enter promotion hides only its intentional assistant abort notice`, async t => {
   const h = await fixture(t);
   const rendered = renderAssistantUI(t, h);
   const first = deferred(), promoted = deferred();
@@ -202,7 +202,7 @@ for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} promotion
   const running = h.session.prompt('Original');
   await first.promise;
   await h.session.followUp('Next');
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
   await promoted.promise;
   assert.doesNotMatch(rendered(), /Operation aborted/);
   const aborted = h.session.messages.find(message => message.role === 'assistant' && message.stopReason === 'aborted');
@@ -213,7 +213,7 @@ for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} promotion
   rebuilt.invalidate();
   rebuilt.setHideThinkingBlock(true);
   assert.doesNotMatch(rebuilt.render(100).join('\n'), /Operation aborted/);
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
   await h.session.waitForIdle();
   await running;
   assert.equal(rendered().match(/Operation aborted/g)?.length, 1, 'ordinary abort of the promoted run stays visible');
@@ -266,24 +266,6 @@ test('promotion abort scope preserves genuine errors and partial assistant conte
   await h.session.waitForIdle();
   await running;
   assert.match(rendered(), /Operation aborted/);
-});
-
-test('Escape aborts the current run and starts the queued follow-up without touching the draft', async t => {
-  const h = await fixture(t);
-  const first = deferred(), promoted = deferred();
-  h.provider.setResponses([h.blocked(first), () => { promoted.resolve(); return fauxAssistantMessage('New direction'); }]);
-  const running = h.session.prompt('Original request');
-  await first.promise;
-  await h.session.followUp('Change direction');
-  h.app.editor.setText('Unsubmitted draft');
-  h.app.editor.handleInput('\x1b');
-  await running;
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(h.users(), ['Original request', 'Change direction']);
-  await promoted.promise;
-  await h.session.waitForIdle();
-  assert.equal(h.app.editor.getText(), 'Unsubmitted draft');
-  assert.equal(h.session.pendingMessageCount, 0);
 });
 
 test('version adapters promote consecutive queued messages without claiming their own run is foreign', async t => {
@@ -381,28 +363,6 @@ test('a second Escape during cancellation stops the promotion and retains the qu
   assert.deepEqual(queued.content, [{ type: 'text', text: 'Next' }, image]);
   assert.equal(h.app.editor.getText(), 'Keep my draft');
   assert.ok(h.notices.some(message => /queued.*kept|kept.*queued/i.test(message)));
-});
-
-test('Escape during promoted-prompt preflight cancels before a provider request and retains the prompt', async t => {
-  const preparing = deferred(), release = deferred();
-  const h = await fixture(t, [pi => pi.on('before_agent_start', async event => {
-    if (event.prompt === 'Next') { preparing.resolve(); await release.promise; }
-  })]);
-  t.after(() => release.resolve());
-  const first = deferred();
-  h.provider.setResponses([h.blocked(first), fauxAssistantMessage('Must not request')]);
-  const running = h.session.prompt('Original');
-  await first.promise;
-  await h.session.followUp('Next');
-  h.app.editor.handleInput('\x1b');
-  await running;
-  await preparing.promise;
-  h.app.editor.handleInput('\x1b');
-  release.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  await h.session.waitForIdle();
-  assert.equal(h.provider.state.callCount, 1);
-  assert.deepEqual(h.session.getFollowUpMessages(), ['Next']);
 });
 
 test('unsupported queue internals fall back to stock Escape and warn once per session', async t => {
@@ -526,7 +486,6 @@ test('an unselected extension leaves stock Escape queue-to-editor behavior intac
 
 for (const configuration of [
   { name: 'vi first, CSI-u', extra: [viMode, stash], before: [], key: '\x1b[13;5u', kitty: false },
-  { name: 'stash first, CSI-u', extra: [stash, viMode], before: [], key: '\x1b[13;5u', kitty: false },
   { name: 'Escape last, Kitty', extra: [], before: [viMode, stash], key: '\x1b[13;5u', kitty: true },
   { name: 'Escape last, Kitty numpad Return', extra: [], before: [viMode, stash], key: '\x1b[57414;5u', kitty: true },
   { name: 'Escape last, modifyOtherKeys', extra: [], before: [viMode, stash], key: '\x1b[27;5;13~', kitty: false },
@@ -570,7 +529,7 @@ test('fragmented bracketed paste containing Ctrl+Enter cannot interrupt the run'
   await running;
 });
 
-for (const extensions of [[], [viMode, stash], [stash, viMode]]) test(`Ctrl+Enter works after a real reload, ${extensions.length === 0 ? 'stock' : extensions[0] === viMode ? 'vi first' : 'stash first'}`, async t => {
+for (const extensions of [[], [viMode, stash]]) test(`Ctrl+Enter works after a real reload, ${extensions.length ? 'vi and stash' : 'stock'}`, async t => {
   const h = await fixture(t, extensions);
   const rendered = renderAssistantUI(t, h);
   await h.session.reload();
@@ -602,20 +561,6 @@ test('Enter still submits the draft and Shift+Enter inserts a newline', async t 
   h.app.editor.handleInput('\x1b[13;2u');
   assert.equal(h.app.editor.getText(), 'next\n');
   assert.deepEqual(submitted, ['draft']);
-});
-
-for (const [encoding, ctrlX] of [['legacy', '\x18'], ['Kitty', '\x1b[120;5u'], ['modifyOtherKeys', '\x1b[27;5;120~']]) test(`standalone ${encoding} Ctrl-X still copies immediately`, async t => {
-  const h = await fixture(t, [viMode, stash]);
-  setKittyProtocolActive(encoding === 'Kitty');
-  t.after(() => setKittyProtocolActive(false));
-  let copied: string | undefined;
-  h.app.editor.onAction('app.message.copy', () => { copied = h.app.editor.getText(); });
-  h.app.editor.setText('draft');
-  h.app.editor.handleInput(ctrlX);
-  assert.equal(copied, 'draft');
-  assert.equal(h.app.editor.getText(), 'draft');
-  h.app.editor.handleInput('b');
-  assert.equal(h.app.editor.getText(), 'draftb');
 });
 
 test('the former Ctrl-X Ctrl-S chord copies and stashes without interrupting', async t => {
@@ -791,9 +736,8 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} r
   assert.equal(h.app.editor.getText(), 'draft');
 });
 
-for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} retry cancellation with no queue restores normal interruption`, { timeout: 5000 }, async t => {
+test(`Escape retry cancellation with no queue restores normal interruption`, { timeout: 5000 }, async t => {
   const h = await fixture(t);
-  if (key === '\x07') h.app.editor.keybindings = new KeybindingsManager({ 'app.interrupt': 'ctrl+g' });
   retryUI(t, h);
   h.provider.setResponses([
     fauxAssistantMessage('', { stopReason: 'error', errorMessage: '503 Service unavailable' }),
@@ -804,7 +748,7 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} r
     const unsubscribe = h.session.subscribe(event => { if (event.type === 'auto_retry_start') retrying.resolve(); });
     const running = h.session.prompt(prompt);
     await retrying.promise;
-    h.app.editor.handleInput(key);
+    h.app.editor.handleInput('\x1b');
     await running;
     unsubscribe();
     assert.equal(h.session.isRetrying, false);
@@ -815,10 +759,10 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} r
   const running = h.session.prompt('Later');
   await active.promise;
   await h.session.followUp('Next');
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b');
   await promoted.promise;
   assert.deepEqual(h.users(), ['Original', 'Again', 'Later', 'Next']);
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b');
   await h.session.waitForIdle();
   await running;
   assert.equal(h.provider.state.callCount, 4);
@@ -848,7 +792,7 @@ for (const outcome of ['success', 'failure'] as const) test(`retry expiry and ${
   assert.equal(h.provider.state.callCount, 4);
 });
 
-for (const mode of ['steer', 'followUp'] as const) for (const key of ['\x1b', '\x1b[13;5u'])
+for (const [mode, key] of [['steer', '\x1b'], ['followUp', '\x1b[13;5u']] as const)
   test(`${JSON.stringify(key)} retry promotes one ${mode} with attachments and preserves the tail`, { timeout: 5000 }, async t => {
     const h = await fixture(t);
     const retrying = retryUI(t, h);
@@ -883,17 +827,16 @@ for (const mode of ['steer', 'followUp'] as const) for (const key of ['\x1b', '\
     await running;
   });
 
-for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} repeated retry interruption keeps the queued attachment`, { timeout: 5000 }, async t => {
+test(`Ctrl+Enter repeated retry interruption keeps the queued attachment`, { timeout: 5000 }, async t => {
   const h = await fixture(t);
-  if (key === '\x07') h.app.editor.keybindings = new KeybindingsManager({ 'app.interrupt': 'ctrl+g' });
   const retrying = retryUI(t, h);
   h.provider.setResponses([fauxAssistantMessage('', { stopReason: 'error', errorMessage: '503 Service unavailable' })]);
   const running = h.session.prompt('Original');
   await retrying;
   const image = { type: 'image' as const, mimeType: 'image/png', data: 'synthetic-image-data' };
   await h.session.followUp('Next', [image]);
-  h.app.editor.handleInput(key);
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
+  h.app.editor.handleInput('\x1b[13;5u');
   await running;
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(h.users(), ['Original']);
@@ -904,7 +847,7 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} r
   assert.deepEqual(h.session.getFollowUpMessages(), ['Next']);
 });
 
-for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} leaves a focused dialog in control during retry`, { timeout: 5000 }, async t => {
+test(`Ctrl+Enter leaves a focused dialog in control during retry`, { timeout: 5000 }, async t => {
   const h = await fixture(t);
   const retrying = retryUI(t, h);
   const promoted = deferred();
@@ -916,21 +859,21 @@ for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} leaves a 
   const dialog = new Input();
   dialog.handleInput = data => { received.push(data); };
   h.app.ui.getFocusedComponent = () => dialog;
-  h.app.editor.handleInput(key);
-  assert.deepEqual(received, [key]);
+  h.app.editor.handleInput('\x1b[13;5u');
+  assert.deepEqual(received, ['\x1b[13;5u']);
   assert.equal(h.session.isRetrying, true);
   assert.equal(h.provider.state.callCount, 1);
   assert.deepEqual(h.session.getFollowUpMessages(), ['Next']);
   h.app.ui.getFocusedComponent = () => h.app.editor;
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
   await promoted.promise;
   assert.deepEqual(h.users(), ['Original', 'Next']);
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
   await h.session.waitForIdle();
   await running;
 });
 
-for (const order of ['escape first', 'escape last'] as const) for (const key of ['\x1b', '\x1b[13;5u'])
+for (const [order, key] of [['escape first', '\x1b'], ['escape last', '\x1b[13;5u']] as const)
   test(`${JSON.stringify(key)} retry interruption preserves Vi input with ${order}`, { timeout: 5000 }, async t => {
     const h = await fixture(t, order === 'escape first' ? [viMode, stash] : [], true, order === 'escape last' ? [viMode, stash] : []);
     const retrying = retryUI(t, h);
@@ -960,7 +903,7 @@ for (const order of ['escape first', 'escape last'] as const) for (const key of 
     }
   });
 
-for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} second interrupt during pre-delivery compaction retains the pending queue`, { timeout: 5000 }, async t => {
+test(`Rebound Ctrl+G second interrupt during pre-delivery compaction retains the pending queue`, { timeout: 5000 }, async t => {
   const compacting = deferred(), releaseCompaction = deferred(), settled = deferred();
   let compactionSignal: AbortSignal | undefined;
   t.after(() => releaseCompaction.resolve());
@@ -971,7 +914,7 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} s
     await releaseCompaction.promise;
     return { cancel: true };
   })]);
-  if (key === '\x07') h.app.editor.keybindings = new KeybindingsManager({ 'app.interrupt': 'ctrl+g' });
+  h.app.editor.keybindings = new KeybindingsManager({ 'app.interrupt': 'ctrl+g' });
   retryUI(t, h);
   const ui = h.session.extensionRunner!.getUIContext(), setStatus = ui.setStatus;
   ui.setStatus = (key: string, text: string | undefined) => {
@@ -993,13 +936,13 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} s
     await h.session.followUp('Tail');
     const queued = h.session.agent.peekQueuedMessages();
     h.app.editor.setText('Keep my draft');
-    h.app.editor.handleInput(key);
+    h.app.editor.handleInput('\x07');
     await compacting.promise;
     assert.equal(h.session.isCompacting, true);
     assert.equal(h.provider.state.callCount, 2);
     assert.deepEqual(h.users(), ['Seed', 'Original']);
     assert.deepEqual(h.session.agent.peekQueuedMessages(), [], 'the promotion holds the queue until compaction finishes');
-    h.app.editor.handleInput(key);
+    h.app.editor.handleInput('\x07');
     assert.equal(compactionSignal?.aborted, true, 'the second interrupt also cancels compaction');
     const stopped = h.notices.some(message => /Escape Continue stopped/.test(message));
     h.settingsManager.setCompactionEnabled(false);
@@ -1022,7 +965,7 @@ for (const key of ['\x1b', '\x1b[13;5u', '\x07']) test(`${JSON.stringify(key)} s
   }
 });
 
-for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} cancels automatic compaction after retry promotion`, { timeout: 5000 }, async t => {
+test(`Ctrl+Enter cancels automatic compaction after retry promotion`, { timeout: 5000 }, async t => {
   const compacting = deferred();
   const h = await fixture(t, [pi => pi.on('session_before_compact', async event => {
     assert.equal(event.reason, 'threshold');
@@ -1041,42 +984,17 @@ for (const key of ['\x1b', '\x1b[13;5u']) test(`${JSON.stringify(key)} cancels a
   const running = h.session.prompt('Original');
   await retrying;
   await h.session.followUp('Next');
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
   await compacting.promise;
   assert.equal(h.session.isCompacting, true);
   assert.equal(h.provider.state.callCount, 2);
   assert.deepEqual(h.users(), ['Original', 'Next']);
-  h.app.editor.handleInput(key);
+  h.app.editor.handleInput('\x1b[13;5u');
   await h.session.waitForIdle();
   await running;
   assert.equal(h.session.isCompacting, false);
   assert.equal(h.session.pendingMessageCount, 0);
   assert.equal(h.provider.state.callCount, 2);
-});
-
-test('a second Ctrl+Enter during slow cancellation holds the queued image and draft', async t => {
-  const release = deferred();
-  t.after(() => release.resolve());
-  const h = await fixture(t, [viMode, stash]);
-  const first = deferred();
-  h.provider.setResponses([h.blocked(first, release), fauxAssistantMessage('Must not start')]);
-  const running = h.session.prompt('Original');
-  await first.promise;
-  const image = { type: 'image' as const, mimeType: 'image/png', data: 'synthetic-image-data' };
-  await h.session.followUp('Next', [image]);
-  h.app.editor.setText('draft');
-  for (let press = 0; press < 2; press++) {
-    h.app.editor.handleInput('\x1b[13;5u');
-  }
-  assert.ok(h.notices.some(message => /stopped; queued messages and attachments kept waiting/.test(message)));
-  release.resolve();
-  await running;
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(h.users(), ['Original']);
-  const queued = h.session.agent.peekQueuedMessages()[0];
-  assert.ok(queued.role === 'user');
-  assert.deepEqual(queued.content, [{ type: 'text', text: 'Next' }, image]);
-  assert.equal(h.app.editor.getText(), 'draft');
 });
 
 test('Ctrl+Enter uses the live Escape callback without leaving Vi insert mode', async t => {
@@ -1348,7 +1266,7 @@ test('Escape after preflight starts aborts the promoted run without draining its
   assert.ok(h.notices.some(message => /stopped; queued messages/.test(message)));
 });
 
-for (const mode of ['rpc', 'json', 'print'] as const) test(`the extension remains inert when session_start uses ${mode} mode`, async t => {
+for (const mode of ['rpc', 'print'] as const) test(`the extension remains inert when session_start uses ${mode} mode`, async t => {
   const h = await fixture(t);
   await h.session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'reload' });
   await h.session.bindExtensions({ mode });

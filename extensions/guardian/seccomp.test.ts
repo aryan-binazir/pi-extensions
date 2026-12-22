@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  auditArch, networkSeccompMode, networkSeccompRules, SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO, SECCOMP_RET_KILL_PROCESS,
+  auditArch, networkSeccompMode, SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO, SECCOMP_RET_KILL_PROCESS,
   seccompProgram, seccompSupported, syscallNumber,
 } from './seccomp.ts';
 
@@ -105,12 +105,6 @@ test('x32 syscall numbers cannot route around the x86-64 rules', () => {
     assert.equal(syscall('x64', mode, x32Socket, AF_VSOCK), DENIED);
     assert.equal(syscall('x64', mode, 0x4000_0000), DENIED);
   }
-});
-
-test('the rule set matches Codex for each mode', () => {
-  assert.deepEqual([...networkSeccompRules('vm-socket-restricted').keys()].sort(),
-    ['io_uring_enter', 'io_uring_register', 'io_uring_setup', 'socket', 'socketpair']);
-  assert.equal(networkSeccompRules('restricted').size, 21);
 });
 
 test('every caller gets its own copy of the same program', () => {

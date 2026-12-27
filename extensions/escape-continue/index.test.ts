@@ -213,7 +213,7 @@ test(`Ctrl+Enter promotion hides only its intentional assistant abort notice`, a
   rebuilt.invalidate();
   rebuilt.setHideThinkingBlock(true);
   assert.doesNotMatch(rebuilt.render(100).join('\n'), /Operation aborted/);
-  h.app.editor.handleInput('\x1b[13;5u');
+  h.app.editor.handleInput('\x1b');
   await h.session.waitForIdle();
   await running;
   assert.equal(rendered().match(/Operation aborted/g)?.length, 1, 'ordinary abort of the promoted run stays visible');
@@ -296,7 +296,7 @@ test('version adapters promote consecutive queued messages without claiming thei
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(h.users(), ['Original', 'Second', 'Third']);
     await third.promise;
-    h.app.editor.handleInput('\x1b[13;5u');
+    await h.session.abort();
     await h.session.waitForIdle();
     await running;
     assert.equal(h.app.editor.getText(), 'draft');
@@ -509,7 +509,7 @@ for (const configuration of [
   assert.equal(h.app.editor.getText(), 'abc');
   assert.equal(copies, 0);
   assert.deepEqual(h.users(), ['Original', 'Next']);
-  h.app.editor.handleInput(configuration.key);
+  await h.session.abort();
   await h.session.waitForIdle();
   await running;
 });
@@ -545,7 +545,7 @@ for (const extensions of [[], [viMode, stash]]) test(`Ctrl+Enter works after a r
   await promoted.promise;
   assert.equal(h.app.editor.getText(), 'draft');
   assert.doesNotMatch(rendered(), /Operation aborted/);
-  h.app.editor.handleInput('\x1b[13;5u');
+  await h.session.abort();
   await h.session.waitForIdle();
   await running;
 });
@@ -636,7 +636,7 @@ test('Ctrl+Enter promotes queued input after editor replacement', async t => {
   await promoted.promise;
   assert.deepEqual(h.users(), ['Original', 'Next']);
   assert.equal(h.app.editor.getText(), 'draft');
-  h.app.editor.handleInput('\x1b[13;5u');
+  await h.session.abort();
   await h.session.waitForIdle();
   await running;
 });
@@ -654,7 +654,7 @@ test('disabling Escape Continue removes the Ctrl+Enter binding', async t => {
   await running;
 });
 
-test('Ctrl+Enter aborts a running Bash command without changing the insert draft', { timeout: 5000 }, async t => {
+test('Ctrl+Enter leaves a running Bash command and the insert draft alone', { timeout: 5000 }, async t => {
   const h = await fixture(t, [viMode, stash]);
   const started = deferred();
   const running = h.session.executeBash("printf 'ready\\n'; sleep 30", chunk => {
@@ -665,12 +665,14 @@ test('Ctrl+Enter aborts a running Bash command without changing the insert draft
   assert.equal(h.session.isBashRunning, true);
   h.app.editor.setText('draft');
   h.app.editor.handleInput('\x1b[13;5u');
+  assert.equal(h.session.isBashRunning, true);
+  h.session.abortBash();
   assert.equal((await running).cancelled, true);
   h.app.editor.handleInput('i');
   assert.equal(h.app.editor.getText(), 'drafti');
 });
 
-test('Ctrl+Enter reaches manual compaction cancellation while no agent run is streaming', { timeout: 5000 }, async t => {
+test('Ctrl+Enter cancels manual compaction only when a message is waiting', { timeout: 5000 }, async t => {
   const h = await fixture(t, [viMode, stash]);
   const started = deferred();
   h.provider.setResponses([fauxAssistantMessage('A completed seed response'), h.blocked(started)]);
@@ -682,6 +684,10 @@ test('Ctrl+Enter reaches manual compaction cancellation while no agent run is st
   assert.equal(h.session.isStreaming, false);
   assert.equal(h.session.isCompacting, true);
   h.app.editor.setText('draft');
+  h.app.editor.handleInput('\x1b[13;5u');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.session.isCompacting, true, 'nothing is waiting');
+  h.app.compactionQueuedMessages.push({ text: 'Next', mode: 'steer' });
   h.app.editor.handleInput('\x1b[13;5u');
   await cancelled;
   assert.equal(h.session.isCompacting, false);
@@ -822,7 +828,7 @@ for (const [mode, key] of [['steer', '\x1b'], ['followUp', '\x1b[13;5u']] as con
     assert.ok(queued.role === 'user');
     assert.deepEqual(queued.content, [{ type: 'text', text: 'Tail' }, image]);
     h.session.clearQueue();
-    h.app.editor.handleInput(key);
+    h.app.editor.handleInput('\x1b');
     await h.session.waitForIdle();
     await running;
   });
@@ -868,7 +874,7 @@ test(`Ctrl+Enter leaves a focused dialog in control during retry`, { timeout: 50
   h.app.editor.handleInput('\x1b[13;5u');
   await promoted.promise;
   assert.deepEqual(h.users(), ['Original', 'Next']);
-  h.app.editor.handleInput('\x1b[13;5u');
+  h.app.editor.handleInput('\x1b');
   await h.session.waitForIdle();
   await running;
 });
@@ -894,7 +900,7 @@ for (const [order, key] of [['escape first', '\x1b'], ['escape last', '\x1b[13;5
     assert.equal(h.provider.state.callCount, 2);
     assert.deepEqual(h.users(), ['Original', 'Next']);
     assert.equal(h.app.editor.getText(), 'draft');
-    h.app.editor.handleInput(key);
+    await h.session.abort();
     await h.session.waitForIdle();
     await running;
     if (key !== '\x1b') {
@@ -965,7 +971,7 @@ test(`Rebound Ctrl+G second interrupt during pre-delivery compaction retains the
   }
 });
 
-test(`Ctrl+Enter cancels automatic compaction after retry promotion`, { timeout: 5000 }, async t => {
+test(`Ctrl+Enter leaves automatic compaction running once the promoted message is delivered`, { timeout: 5000 }, async t => {
   const compacting = deferred();
   const h = await fixture(t, [pi => pi.on('session_before_compact', async event => {
     assert.equal(event.reason, 'threshold');
@@ -990,11 +996,37 @@ test(`Ctrl+Enter cancels automatic compaction after retry promotion`, { timeout:
   assert.equal(h.provider.state.callCount, 2);
   assert.deepEqual(h.users(), ['Original', 'Next']);
   h.app.editor.handleInput('\x1b[13;5u');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.session.isCompacting, true, 'nothing is waiting');
+  h.app.editor.handleInput('\x1b');
   await h.session.waitForIdle();
   await running;
   assert.equal(h.session.isCompacting, false);
   assert.equal(h.session.pendingMessageCount, 0);
   assert.equal(h.provider.state.callCount, 2);
+});
+
+for (const phase of ['streaming', 'retry'] as const) test(`Ctrl+Enter with nothing queued leaves the run alive during ${phase}`, { timeout: 5000 }, async t => {
+  const h = await fixture(t, [viMode, stash]);
+  const first = deferred(), promoted = deferred();
+  const ready = phase === 'retry' ? retryUI(t, h) : first.promise;
+  h.provider.setResponses([phase === 'retry' ? fauxAssistantMessage('', { stopReason: 'error', errorMessage: '503 Service unavailable' }) : h.blocked(first), h.blocked(promoted)]);
+  const running = h.session.prompt('Original');
+  await ready;
+  h.app.editor.setText('draft');
+  h.app.editor.handleInput('\x1b[13;5u');
+  await new Promise(resolve => setImmediate(resolve));
+  if (phase === 'retry') assert.equal(h.session.isRetrying, true);
+  else assert.equal(h.session.agent.signal?.aborted, false);
+  assert.equal(h.app.editor.getText(), 'draft');
+  await h.session.followUp('Next');
+  h.app.editor.handleInput('\x1b[13;5u');
+  await promoted.promise;
+  assert.deepEqual(h.users(), ['Original', 'Next']);
+  h.app.editor.handleInput('\x1b[13;5u');
+  assert.equal(h.session.agent.signal?.aborted, false, 'the promoted run survives an extra press');
+  await h.session.abort();
+  await running;
 });
 
 test('Ctrl+Enter uses the live Escape callback without leaving Vi insert mode', async t => {
@@ -1003,6 +1035,7 @@ test('Ctrl+Enter uses the live Escape callback without leaving Vi insert mode', 
   h.provider.setResponses([h.blocked(first)]);
   const running = h.session.prompt('Original');
   await first.promise;
+  await h.session.followUp('Next');
   let stopped = false;
   h.app.defaultEditor.onEscape = () => { stopped = true; };
   h.app.editor.handleInput('\x1b[13;5u');
@@ -1015,10 +1048,11 @@ test('Ctrl+Enter uses the live Escape callback without leaving Vi insert mode', 
 
 test('Ctrl+Enter interrupts immediately with autocomplete open and retains the insert draft', async t => {
   const h = await fixture(t, [viMode, stash]);
-  const first = deferred();
-  h.provider.setResponses([h.blocked(first)]);
+  const first = deferred(), promoted = deferred();
+  h.provider.setResponses([h.blocked(first), h.blocked(promoted)]);
   const running = h.session.prompt('Original');
   await first.promise;
+  await h.session.followUp('Next');
   h.app.editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: 'hello' }, { name: 'help' }], h.session.sessionManager.getCwd()));
   h.app.editor.setText('/he');
   h.app.editor.handleInput('\t');
@@ -1028,6 +1062,8 @@ test('Ctrl+Enter interrupts immediately with autocomplete open and retains the i
   assert.equal(h.session.agent.signal?.aborted, true);
   assert.equal(h.app.editor.isShowingAutocomplete(), true);
   assert.equal(h.app.editor.getText(), '/he');
+  await promoted.promise;
+  await h.session.abort();
   await running;
 });
 

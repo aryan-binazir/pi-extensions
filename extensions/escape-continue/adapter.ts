@@ -4,7 +4,7 @@ import { matchesKey, type Component } from '@earendil-works/pi-tui';
 import { isUser, startPromotion, SupersededPromotion, textParts, type Message, type Promotion, type SessionPort } from './promotion.ts';
 import { installEditorInput, registerMainEditorBinding } from '../editor-input.ts';
 
-type Host = { session: AgentSession; defaultEditor?: CustomEditor; editor?: CustomEditor; ui?: { getFocusedComponent(): Component | null } };
+type Host = { session: AgentSession; defaultEditor?: CustomEditor; editor?: CustomEditor; compactionQueuedMessages?: unknown[]; ui?: { getFocusedComponent(): Component | null } };
 type Registration = { ctx: ExtensionContext; pending?: Promotion; warned: boolean; input?: { editor: CustomEditor; reset(): void } };
 type Checkpoint = { session: AgentSession; check(): void };
 type Adapter = {
@@ -163,7 +163,8 @@ function decorate(host: Host, state: Adapter): void {
         key(data) {
           if (!current()) return false;
           if (!matchesKey(data, 'ctrl+enter')) return false;
-          if (registration.pending || session.isStreaming || session.isCompacting || session.isRetrying || session.isBashRunning)
+          const waiting = session.pendingMessageCount > 0 || session.isCompacting && !!host.compactionQueuedMessages?.length;
+          if (registration.pending || waiting && (session.isStreaming || session.isCompacting || session.isRetrying))
             (editor.onEscape ?? editor.actionHandlers?.get('app.interrupt'))?.();
           return true;
         },

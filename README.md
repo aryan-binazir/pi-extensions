@@ -63,7 +63,7 @@ prompt; the file is not needed for that. See [complete setup](docs/agent-setup.m
 | Vi mode | Modal editor with motions, operators, registers, and undo. |
 | Prompt stash | `Ctrl+S` stashes or swaps the main editor draft. |
 | [Inline skills](docs/extension-behavior.md#inline-skills) | Typing `/` mid-message opens Pi's skill list; accepting inserts `/skill:<name>`. |
-| [Escape Continue](docs/extension-behavior.md#escape-continue) | Escape or Ctrl+Enter stops the active run and starts the next queued user message; no queued message means stop. Ctrl+Enter preserves Vi insert mode. |
+| [Escape Continue](docs/extension-behavior.md#escape-continue) | Escape or Ctrl+Enter stops the active run and starts the next queued user message. With nothing queued, Escape stops the run and Ctrl+Enter does nothing. Ctrl+Enter preserves Vi insert mode. |
 | [Subagents](docs/subagents.md) | Background workers, model profiles, approved TypeScript workflows; `alt+r` toggles the compact/full panel. |
 | [Computer use](extensions/computer-use/README.md) | Native desktop tools; macOS requires the official Codex service. |
 | [Fast mode](docs/adr/006-search-fast-power.md) | `/fast` toggles supported base/fast model entries. |

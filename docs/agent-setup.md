@@ -96,7 +96,8 @@ Selection is a disk check, not evidence of loaded behavior. In the TUI, Escape
 with a queued message should stop the current run and start that message; Escape
 with no queued message should stop. See
 [behavior and compatibility limits](extension-behavior.md#escape-continue).
-Ctrl+Enter invokes the same interrupt action while retaining Vi insert mode.
+Ctrl+Enter also starts a queued message, retaining Vi insert mode, but does nothing
+when none is queued.
 The terminal must report Ctrl+Enter separately from Enter through Kitty keyboard
 protocol or xterm modifyOtherKeys.
 

@@ -96,15 +96,16 @@ render-only and tracked in memory for that message: transcript stop reasons stay
 `aborted`, and reopening persisted history in a new process uses Pi's normal
 abort display.
 
-Ctrl+Enter invokes the live interrupt handler
-directly in the main editor without leaving Vi insert mode. Agent-run
+With a queued message, Ctrl+Enter invokes the live interrupt handler
+directly in the main editor without leaving Vi insert mode. With nothing queued,
+it does nothing: use Escape to stop a run, retry or compaction. Agent-run
 interruptions preserve the cursor and draft.
 It interrupts immediately even when autocomplete is open, leaving the popup
 alone. During retry backoff, either shortcut cancels the retry and promotes queued
-user input. With no queued user message, it only cancels the retry. Bash commands
-and compaction use Pi's current Escape handling when no promotion is pending.
-With no active run, promotion, Bash command, retry or compaction, the
-shortcut does nothing; it does not open the session tree or clear a Bash draft.
+user input. With no queued user message, Escape only cancels the retry. Compaction
+uses Pi's current Escape handling when no promotion is pending. Ctrl+Enter never
+stops a standalone Bash command. With no active run, promotion, retry or
+compaction, it does not open the session tree or clear a Bash draft.
 A second Ctrl+Enter stops a pending promotion just as a second Escape does.
 
 Ctrl+S still stashes the draft. Ctrl+X reaches Pi immediately, so the former

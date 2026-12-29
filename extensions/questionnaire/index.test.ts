@@ -120,7 +120,7 @@ test("navigation wraps through Submit and resets a short review on return", () =
 
   for (let i = 0; i < questions.length; i++) h.key("\r");
   assert.match(screen(), /Enter to submit all answers/);
-  for (let i = 0; i < questions.length; i++) h.key("\x1b[A");
+  for (let i = 0; i <= questions.length; i++) h.key("\x1b[A");
   assert.match(screen(), /a: Yes/);
   h.key("\x1b[B");
   assert.doesNotMatch(screen(), /a: Yes|Enter to submit all answers/);

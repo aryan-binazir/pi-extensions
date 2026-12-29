@@ -106,6 +106,34 @@ test("multiple questions require final submit and keep free text", () => withQue
     },
   ]);
 }));
+test("revising both kinds of answer updates the review and keeps raw results in question order", () => withQuestionnaire({}, async (h) => {
+  const result = h.run([
+    { ...question("a"), options: [{ value: "yes", label: "Yes\u202eone" }] },
+    question("b"),
+  ]);
+  const down = "\x1b[B";
+  const enter = "\r";
+  const tab = "\t";
+  const review = () => h.render().join("\n");
+  h.key(tab);
+  h.key(enter);
+  h.key(enter);
+  assert.match(review(), /a: \(unanswered\).*b: Yes.*Answer every question/s);
+  for (const key of [tab, down, enter, "old", enter, tab]) h.key(key);
+  assert.match(review(), /a: old.*b: Yes.*Enter to submit/s);
+
+  for (const key of [tab, enter, down, enter, "New\u200btext", enter]) h.key(key);
+  assert.match(review(), /a: Yes one.*b: New text/s);
+  assert.doesNotMatch(review(), /old|b: Yes|\u202e|\u200b/);
+  h.key(enter);
+  const outcome = await result;
+  assert.deepEqual(outcome.details, { cancelled: false, answers: [
+    { id: "a", value: "yes", label: "Yes\u202eone", wasCustom: false },
+    { id: "b", value: "New\u200btext", label: "New\u200btext", wasCustom: true },
+  ] });
+  assert.equal(outcome.content[0].text, '{"cancelled":false,"answers":[{"id":"a","value":"yes","label":"Yes\u202eone","wasCustom":false},{"id":"b","value":"New\u200btext","wasCustom":true}]}');
+}));
+
 test("the working indicator is hidden while a question is open and restored on every way out", async () => {
   for (const action of ["answer", "escape", "abort", "shutdown", "failure"]) {
     const working: boolean[] = [];

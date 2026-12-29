@@ -362,6 +362,19 @@ test("counts on G and gg jump to the requested logical line", () => {
   keys(e, "gg");
   assert.deepEqual(e.getCursor(), { line: 0, col: 0 });
 });
+test("G and gg use the absolute motion count even with a counted delete", () => {
+  for (const [input, expected] of [
+    ["2d2gg", "one\nfour\nfive"],
+    ["2d2G", "one\nfour\nfive"],
+    ["2dG", "one\ntwo"],
+  ]) {
+    const e = editor();
+    e.setText("one\ntwo\nthree\nfour\nfive");
+    keys(e, "\x1b3G" + input);
+    assert.equal(e.getText(), expected, input);
+    e.dispose();
+  }
+});
 test("draft ingestion strips unsafe controls and submission also strips carriage returns", () => {
   const e = editor();
   const raw = "log \x1b]52;c;abc\x07 \x1b[2J\r\nend";
@@ -474,6 +487,22 @@ test("vertical motions retain preferred column and horizontal motions stay on ch
   e.setText("ab\ncd");
   keys(e, "gg0lll");
   assert.deepEqual(e.getCursor(), { line: 0, col: 1 });
+});
+test("cancelling g or entering a non-motion resets the preferred column", () => {
+  for (const [input, col] of [["f\x1b", 6], ["g\x1b", 0], ["z", 0], ["v", 0]] as const) {
+    const e = editor();
+    e.setText("0123456\nx\nabcdefg");
+    keys(e, "\x1bgg$j" + input + "j");
+    assert.deepEqual(e.getCursor(), { line: 2, col }, input);
+    e.dispose();
+  }
+});
+test("operator and motion counts saturate at 10,000 after multiplication", () => {
+  const e = editor();
+  e.insertTextAtCursor("x\n".repeat(10_001) + "tail");
+  keys(e, "\x1bgg101d101j");
+  assert.equal(e.getText(), "tail");
+  e.dispose();
 });
 test("huge counted motions stop at boundaries and repeated paste remains bounded", () => {
   const e = editor();
@@ -1793,6 +1822,8 @@ test("; repeats and , reverses the last find, with counts, operators and repeate
     ["a.b.c.d", "f.d;", "ac.d"],
     ["a.b.c.d", "$F.d;", "a.b.d"],
     ["a.b.c.d", "$F.d,", "a.b.c.d"],
+    ["a.b.c.d", "2f.d,", "a.c.d"],
+    ["a.b.c.d", "$2F.d,", "a.bd"],
     ["a.b.c.d", "f.v;d", "ac.d"],
     ["a-b-c", "f-fz;x", "ab-c"],
     ["abc", ";x", "bc"],
@@ -2197,6 +2228,16 @@ test("case operators and visual mode retain undo after pending text-object prefi
     e.dispose();
   }
 });
+test("at draft start b keeps the selected register, but ge and missed deletes reset it", () => {
+  for (const [input, expected] of [["b", "aabc"], ["ge", "cabc"], ["db", "cabc"], ["dge", "cabc"], ["dfz", "cabc"]]) {
+    const e = editor();
+    e.setText("abc");
+    keys(e, '\x1b0"ayl$yl0');
+    keys(e, '"a' + input + "P");
+    assert.equal(e.getText(), expected, input);
+    e.dispose();
+  }
+});
 test("failed ge and gE operators preserve text, registers, mode and redo", () => {
   for (const motion of ["ge", "gE"]) {
     for (const op of ["d", "c", "y", "gu", "gU", "g~"]) {
@@ -2211,6 +2252,19 @@ test("failed ge and gE operators preserve text, registers, mode and redo", () =>
     e.setText("abc def"); keys(e, "0xud" + motion); e.handleInput("\x12");
     assert.equal(e.getText(), "bc def", "failed motion retains redo");
     e.dispose();
+  }
+});
+test("cw and cW cross an empty line only with a count", () => {
+  for (const motion of ["w", "W"]) {
+    for (const [op, expected] of [["c", "X\none two"], ["c2", "Xtwo"], ["2c", "Xtwo"]]) {
+      const e = editor();
+      e.setText("\none two");
+      keys(e, "\x1bgg" + op + motion + "X");
+      assert.equal(e.getText(), expected, op + motion);
+      keys(e, "\x1bu");
+      assert.equal(e.getText(), "\none two", op + motion);
+      e.dispose();
+    }
   }
 });
 test("counted dollar operators exclude an empty destination line's newline", () => {

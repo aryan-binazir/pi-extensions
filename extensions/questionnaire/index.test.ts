@@ -87,6 +87,67 @@ const question = (id: string) => ({
   prompt: `Choose ${id}`,
   options: [{ value: "yes", label: "Yes" }],
 });
+test("tab keys and arrows preserve a single question's selection", () => withQuestionnaire({}, async (h) => {
+  const q = question("a");
+  q.options.push({ value: "no", label: "No" });
+  const result = h.run([q]);
+  h.key("\x1b[B");
+  for (const key of ["\t", "\x1b[Z", "\x1b[D", "\x1b[C"]) {
+    h.key(key);
+    assert.match(h.render().join("\n"), /❯ 2\. No/);
+  }
+  h.key("\r");
+  assert.equal((await result).details.answers[0].value, "no");
+}));
+
+test("navigation wraps through Submit and resets a short review on return", () => withQuestionnaire({}, async (h) => {
+  h.terminal.rows = 6;
+  const questions = ["a", "b", "c", "d"].map(question);
+  const result = h.run(questions);
+  const screen = () => h.render().join("\n");
+  const left = "\x1b[D", right = "\x1b[C", shiftTab = "\x1b[Z";
+  h.key(left);
+  assert.match(screen(), /Review your answers/);
+  h.key(shiftTab);
+  assert.match(screen(), /Choose d/);
+  h.key(right);
+  assert.match(screen(), /Review your answers/);
+  h.key("\t");
+  assert.match(screen(), /Choose a/);
+
+  for (let i = 0; i < questions.length; i++) h.key("\r");
+  assert.match(screen(), /Enter to submit all answers/);
+  for (let i = 0; i < questions.length; i++) h.key("\x1b[A");
+  assert.match(screen(), /a: Yes/);
+  h.key("\x1b[B");
+  assert.doesNotMatch(screen(), /a: Yes|Enter to submit all answers/);
+  assert.match(screen(), /b: Yes/);
+  h.key(left);
+  assert.match(screen(), /Choose d/);
+  h.key(right);
+  assert.match(screen(), /Enter to submit all answers/);
+  h.key("\r");
+  assert.equal((await result).details.answers.length, questions.length);
+}));
+
+test("submit rejects reentry until the original call finishes", () => withQuestionnaire({}, async (h) => {
+  const original = h.run([question("a"), question("b")]);
+  h.key("\r");
+  h.key("\r");
+  h.key("\r");
+  const reentry = h.run([question("c")]);
+  assert.equal(h.mounts(), 1);
+  assert.deepEqual((await reentry).details, { cancelled: true, answers: [], reason: "A questionnaire is already active" });
+  assert.deepEqual((await original).details, { cancelled: false, answers: [
+    { id: "a", value: "yes", label: "Yes", wasCustom: false },
+    { id: "b", value: "yes", label: "Yes", wasCustom: false },
+  ] });
+  const next = h.run([question("c")]);
+  assert.equal(h.mounts(), 2);
+  h.key("\r");
+  assert.equal((await next).details.answers[0].id, "c");
+}));
+
 test("multiple questions require final submit and keep free text", () => withQuestionnaire({}, async (h) => {
   const result = h.run([question("a"), question("b")]);
   h.key("\r");

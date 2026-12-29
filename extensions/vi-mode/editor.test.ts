@@ -488,7 +488,7 @@ test("vertical motions retain preferred column and horizontal motions stay on ch
   keys(e, "gg0lll");
   assert.deepEqual(e.getCursor(), { line: 0, col: 1 });
 });
-test("cancelling g or entering a non-motion resets the preferred column", () => {
+test("cancelling f preserves the preferred column while cancelling g or entering a non-motion resets it", () => {
   for (const [input, col] of [["f\x1b", 6], ["g\x1b", 0], ["z", 0], ["v", 0]] as const) {
     const e = editor();
     e.setText("0123456\nx\nabcdefg");
@@ -1824,6 +1824,8 @@ test("; repeats and , reverses the last find, with counts, operators and repeate
     ["a.b.c.d", "$F.d,", "a.b.c.d"],
     ["a.b.c.d", "2f.d,", "a.c.d"],
     ["a.b.c.d", "$2F.d,", "a.bd"],
+    ["a.b.c.d", "3t.d,", "a.c.d"],
+    ["a.b.c.d", "$3T.d,", "a..d"],
     ["a.b.c.d", "f.v;d", "ac.d"],
     ["a-b-c", "f-fz;x", "ab-c"],
     ["abc", ";x", "bc"],

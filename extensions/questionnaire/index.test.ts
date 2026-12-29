@@ -110,6 +110,9 @@ test("navigation wraps through Submit and resets a short review on return", () =
   assert.match(screen(), /Review your answers/);
   h.key(shiftTab);
   assert.match(screen(), /Choose d/);
+  h.key(left);
+  assert.match(screen(), /Choose c/);
+  h.key(right);
   h.key(right);
   assert.match(screen(), /Review your answers/);
   h.key("\t");

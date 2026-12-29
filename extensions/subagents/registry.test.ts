@@ -467,6 +467,72 @@ const recordedLine = (match: (event: any) => boolean) => recorded.find(line => m
 const fakeChild = () => Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), stdio: []}) as unknown as ChildProcess;
 const close = (child: ChildProcess) => { child.emit('exit', 0, null); child.emit('close', 0, null); };
 
+test('a final record at the UTF-8 byte limit updates the live result before completion and one more byte drops it', async () => {
+  const text = '界'.repeat(70000);
+  const line = JSON.stringify({type: 'message_end', message: {role: 'assistant', stopReason: 'stop', usage: {input: 2}, content: [{type: 'text', text}, {type: 'text', text: 'end'}]}});
+  const exact = line + ' '.repeat(256 * 1024 - Buffer.byteLength(line));
+  const tail = (text + '\nend').slice(-65536);
+  for (const extra of ['', ' ']) {
+    const child = fakeChild();
+    const events: string[] = [];
+    const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child, activity: ({tasks}) => {
+      if (tasks === 'output' || tasks === 'completed') {
+        const [task] = registry.list();
+        events.push(`${tasks} ${task.status} ${task.usage.input} ${task.output.length}`);
+      }
+    }});
+    try {
+      const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+      child.stdout!.emit('data', exact.slice(0, 1000));
+      child.stdout!.emit('data', exact.slice(1000) + extra);
+      assert.deepEqual(events, []);
+      close(child);
+      const result = await handle.done;
+      assert.deepEqual(events, extra ? ['completed incomplete 0 0'] : ['output running 2 65536', 'completed succeeded 2 65536']);
+      assert.equal(result.output, extra ? '' : tail);
+      assert.equal(result.droppedRecords, extra.length);
+      assert.equal(result.usageIncomplete, extra ? true : undefined);
+    } finally { await registry.shutdown(); }
+  }
+});
+
+test('an unterminated assistant error survives cancellation and nonzero exit but yields to a process error', async () => {
+  for (const cause of ['cancel', 'exit', 'process']) {
+    const child = fakeChild();
+    const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+    try {
+      const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+      child.stdout!.emit('data', JSON.stringify({type: 'message_end', message: {role: 'assistant', stopReason: 'error', errorMessage: 'overloaded'}}));
+      if (cause === 'cancel') registry.cancel(handle.id);
+      if (cause === 'process') child.emit('error', new Error('process error'));
+      child.emit('exit', 7, null);
+      child.emit('close', 7, null);
+      const result = await handle.done;
+      assert.equal(result.status, cause === 'cancel' ? 'cancelled' : 'failed');
+      assert.equal(result.error, cause === 'process' ? 'process error' : 'overloaded');
+    } finally { await registry.shutdown(); }
+  }
+});
+
+test('a fourth failed call flushed on close stalls only a still-running task', async () => {
+  const failure = ['tool_execution_start', 'tool_execution_end'].map(type => recordedLine(event => event.type === type && event.toolCallId === 'call_1')).join('\n');
+  for (const cancel of [false, true]) {
+    const child = fakeChild();
+    const registry = new SubagentRegistry({admission: supervisorAdmission, invocation: () => child});
+    try {
+      const handle = await registry.spawn({task: 'stream', cwd: tmpdir()});
+      child.stdout!.emit('data', Array(4).fill(failure).join('\n'));
+      assert.equal(registry.get(handle.id)?.status, 'running');
+      if (cancel) registry.cancel(handle.id);
+      close(child);
+      const result = await handle.done;
+      assert.equal(result.status, cancel ? 'cancelled' : 'stalled');
+      assert.equal(result.cancellationCause, cancel ? 'user' : 'stall');
+      assert.equal(result.error, cancel ? undefined : 'Stopped after 4 identical consecutive failed tool calls: read');
+    } finally { await registry.shutdown(); }
+  }
+});
+
 for (const chunk of [1 << 20, 7]) test(`a recorded Pi child stream in ${chunk}-character chunks reports its text, usage and outcome while decoding only records the registry reads`, async t => {
   const role = (line: string) => { const event = JSON.parse(line); return `${event.type}:${event.message?.role ?? event.assistantMessageEvent?.type ?? event.isError ?? ''}`; };
   const kinds = new Map(recorded.map(line => [line, role(line)]));

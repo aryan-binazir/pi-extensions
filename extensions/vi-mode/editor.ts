@@ -52,6 +52,7 @@ const CLOSING: Record<string, string> = {
 const OPENING: Record<string, string> = { ")": "(", "]": "[", "}": "{", ">": "<" };
 const BRACKETS = "()[]{}";
 const MAX_DRAFT = 1024 * 1024;
+const MAX_COUNT = 10000;
 const CONTROLS_EXCEPT_TAB_LF_CR = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
 const CONTROLS_EXCEPT_TAB_LF = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 function safeDraft(text: string): string {
@@ -87,6 +88,8 @@ type Snapshot = {
   pos: number;
   payloads: PasteState;
 };
+type Motion = "miss" | { pos: number; range: "exclusive" | "inclusive" | "line" };
+type CharacterFind = { command: string; char: string };
 class ViMode {
   private mode: "insert" | "normal" | "visual" | "line" = "insert";
   private previousHardwareCursor: boolean;
@@ -113,7 +116,7 @@ class ViMode {
   private argument = "";
   private argumentSurrogate = "";
   private argumentCount = 1;
-  private lastFind: { command: string; char: string } | undefined;
+  private lastFind?: CharacterFind;
   private preferredColumn: number | undefined;
   private visualScroll = 0;
   private boundaryText = "";
@@ -494,8 +497,19 @@ class ViMode {
     const starts = this.starts();
     return this.lineEnd(starts[Math.min(starts.length - 1, this.editor.getCursor().line + n - 1)]);
   }
+  private motionCount(count = 1): number {
+    return Math.min(MAX_COUNT, count * (this.op ? this.opCount : 1));
+  }
+  private operator(op: string, count: number): void {
+    if (this.op === op) this.lines(op, this.motionCount(count));
+    else if (this.op) this.cancel();
+    else {
+      this.op = op;
+      this.opCount = count;
+    }
+  }
   private lines(op: string, count: number): void {
-    const b = this.countedLineEnd(Math.min(10000, count)) + 1;
+    const b = this.countedLineEnd(count) + 1;
     this.apply(op, this.lineStart(), b, true, op === "c", op === "y" ? this.pos() : this.lineTarget(this.editor.getCursor().line + 1));
   }
   private join(count: number): void {
@@ -539,9 +553,13 @@ class ViMode {
     }
     return p;
   }
-  private motion(key: string, n: number): number | undefined {
-    let p = this.pos();
-    n = Math.min(10000, n);
+  private motion(key: string, count: number | undefined): Motion | undefined {
+    if (this.prefix === "g") {
+      this.prefix = "";
+      key = "g" + key;
+      count = this.prefixCount;
+    }
+    const n = this.motionCount(count);
     if (key === "j" || key === "k") {
       const cursor = this.editor.getCursor();
       this.preferredColumn ??= cursor.col;
@@ -551,12 +569,46 @@ class ViMode {
         Math.min(starts.length - 1, cursor.line + (key === "j" ? n : -n)),
       );
       const start = starts[line];
-      return Math.min(
+      const pos = Math.min(
         start + this.preferredColumn,
         Math.max(start, this.previous(this.lineEnd(start))),
       );
+      if (this.op && this.lineStart(pos) === this.lineStart()) return "miss";
+      return { pos, range: "line" };
     }
     this.preferredColumn = undefined;
+    if (key === "gg" || key === "G")
+      return { pos: this.lineTarget(count ?? this.starts().length), range: "line" };
+    if (key === "%") {
+      const pos = this.matchBracket();
+      return pos === undefined ? "miss" : { pos, range: "inclusive" };
+    }
+    if (key === ";" || key === ",") return this.find(n, key);
+    if (key === "0") return { pos: this.lineStart(), range: "exclusive" };
+    if (key === "^") return { pos: this.lineTarget(this.editor.getCursor().line + 1), range: "exclusive" };
+    if (key === "$") {
+      const end = this.countedLineEnd(n);
+      const pos = Math.max(this.lineStart(end), this.previous(end));
+      return { pos, range: pos < end ? "inclusive" : "exclusive" };
+    }
+    const origin = this.pos();
+    let p = origin;
+    if (this.op === "c" && (key === "w" || key === "W")) {
+      const wide = key === "W", text = this.text();
+      if (this.wordClass(p, text) !== 0) {
+        p = this.wordEnd(p, wide);
+        for (let i = 1; i < n && p < text.length; i++) {
+          const before = p;
+          p = this.wordEnd(this.wordNext(p, wide), wide);
+          if (p === before) break;
+        }
+        return { pos: p, range: "inclusive" };
+      }
+      if (n === 1 && (text[p] === undefined || text[p] === "\n")) return { pos: p, range: "exclusive" };
+    }
+    const endBack = key === "ge" || key === "gE";
+    const endForward = key === "e" || key === "E";
+    const wordBack = key === "b" || key === "B";
     for (let i = 0; i < n; i++) {
       const before: number = p;
       if (key === "h") p = Math.max(this.lineStart(p), this.previous(p));
@@ -565,15 +617,10 @@ class ViMode {
           this.op ? this.lineEnd(p) : Math.max(this.lineStart(p), this.previous(this.lineEnd(p))),
           this.next(p),
         );
-      else if (key === "0") return this.lineStart(p);
-      else if (key === "$") {
-        const end = this.countedLineEnd(n);
-        return Math.max(this.lineStart(end), this.previous(end));
-      }
-      else if (key === "^") return this.lineTarget(this.editor.getCursor().line + 1);
       else if (key === "w" || key === "W") p = this.wordNext(p, key === "W", !!this.op && i === n - 1);
-      else if (key === "e" || key === "E") p = this.wordEnd(this.next(p), key === "E");
-      else if (key === "b" || key === "B") {
+      else if (endForward) p = this.wordEnd(this.next(p), key === "E");
+      else if (endBack) p = this.wordEndBack(p, key === "gE");
+      else if (wordBack) {
         const text = this.text(), wide = key === "B";
         p = this.previous(p);
         while (p > 0 && this.wordClass(p, text, wide) === 0 && !(text[p] === "\n" && text[p - 1] === "\n"))
@@ -584,55 +631,46 @@ class ViMode {
       } else return undefined;
       if (p === before) break;
     }
-    return p;
+    if (p === origin && (endBack || (this.op && wordBack))) return "miss";
+    return { pos: p, range: endBack || endForward ? "inclusive" : "exclusive" };
   }
-  private find(command: string, char: string, n: number, repeat: boolean): number | undefined {
-    const text = this.text(),
-      forward = command === "f" || command === "t",
+  private find(n: number, request: CharacterFind | ";" | ","): Motion {
+    const repeat = typeof request === "string";
+    if (!repeat) this.lastFind = request;
+    if (!this.lastFind) return "miss";
+    const { command, char } = this.lastFind,
+      text = this.text(),
+      forward = (command === "f" || command === "t") !== (request === ","),
       till = command === "t" || command === "T",
       start = this.lineStart(),
       end = this.lineEnd(),
       markers = new Set(this.markers().map((m) => m.index));
     let p = this.pos(),
       skip = repeat && till && n === 1;
-    for (let found = 0; found < Math.min(10000, n); ) {
+    for (let found = 0; found < n; ) {
       if (forward) {
         p = this.next(p);
-        if (p >= end) return;
+        if (p >= end) return "miss";
       } else {
-        if (p <= start) return;
+        if (p <= start) return "miss";
         p = this.previous(p);
       }
       if (skip) skip = false;
       else if (!markers.has(p) && text.startsWith(char, p)) found++;
     }
-    return till ? (forward ? this.previous(p) : this.next(p)) : p;
+    if (till) p = forward ? this.previous(p) : this.next(p);
+    return { pos: p, range: forward ? "inclusive" : "exclusive" };
   }
-  private target(p: number, inclusive: boolean, linewise = false): void {
+  private target(motion: Motion): void {
+    if (motion === "miss") return this.cancel();
+    const { pos, range } = motion;
     if (!this.op) {
-      this.move(this.mode === "normal" ? this.onGrapheme(p) : p);
+      this.move(this.mode === "normal" ? this.onGrapheme(pos) : pos);
       return;
     }
-    const pos = this.pos(),
-      length = this.text().length;
-    if (linewise) {
-      this.apply(
-        this.op,
-        this.lineStart(Math.min(pos, p)),
-        this.lineEnd(Math.max(pos, p)) + 1,
-        true,
-        true,
-        Math.min(pos, p),
-      );
-      return;
-    }
-    this.apply(
-      this.op,
-      Math.min(pos, p),
-      Math.min(length, inclusive ? this.next(Math.max(pos, p)) : Math.max(pos, p)),
-      false,
-      true,
-    );
+    const origin = this.pos(), a = Math.min(origin, pos), b = Math.max(origin, pos);
+    if (range === "line") this.apply(this.op, this.lineStart(a), this.lineEnd(b) + 1, true, true, a);
+    else this.apply(this.op, a, range === "inclusive" ? this.next(b) : b, false, true);
   }
   private matchBracket(): number | undefined {
     const text = this.text(),
@@ -688,10 +726,7 @@ class ViMode {
       this.replace(data, n);
       return;
     }
-    this.lastFind = { command, char: data };
-    const p = this.find(command, data, n, false);
-    if (p === undefined) this.cancel();
-    else this.target(p, command === "f" || command === "t");
+    this.target(this.find(n, { command, char: data }));
   }
   private replace(char: string, n: number): void {
     const a = this.pos(),
@@ -993,23 +1028,11 @@ class ViMode {
     const visual = this.mode === "visual" || this.mode === "line";
     if ((data === "u" || data === "U" || data === "~") && this.prefix !== "i" && this.prefix !== "a") {
       const op = "g" + data;
-      if (this.prefix === "g") {
+      if (this.prefix === "g" || this.op === op || visual) {
+        const count = this.prefix === "g" ? this.prefixCount : Number(this.count || 1);
         this.prefix = "";
         if (visual) this.apply(op, ...this.range(), this.mode === "line");
-        else if (this.op === op) this.lines(op, this.prefixCount * this.opCount);
-        else if (this.op) this.cancel();
-        else {
-          this.op = op;
-          this.opCount = this.prefixCount;
-        }
-        return;
-      }
-      if (this.op === op) {
-        this.lines(op, Number(this.count || 1) * this.opCount);
-        return;
-      }
-      if (visual) {
-        this.apply(op, ...this.range(), this.mode === "line");
+        else this.operator(op, count);
         return;
       }
     }
@@ -1053,7 +1076,7 @@ class ViMode {
     }
     if ("fFtT".includes(data) || (data === "r" && !this.op && this.mode === "normal")) {
       this.argument = data;
-      this.argumentCount = Math.min(10000, Number(this.count || 1) * (this.op ? this.opCount : 1));
+      this.argumentCount = this.motionCount(Number(this.count || 1));
       this.count = "";
       return;
     }
@@ -1067,11 +1090,11 @@ class ViMode {
       return;
     }
     if (/^[1-9]$/.test(data) || (data === "0" && this.count)) {
-      this.count = String(Math.min(10000, Number(this.count + data)));
+      this.count = String(Math.min(MAX_COUNT, Number(this.count + data)));
       return;
     }
-    const hasCount = this.count !== "";
-    const n = Number(this.count || 1);
+    const count = this.count ? Number(this.count) : undefined;
+    const n = count ?? 1;
     this.count = "";
     if ((this.op || visual) && (data === "i" || data === "a")) {
       this.prefix = data;
@@ -1115,83 +1138,15 @@ class ViMode {
       this.cursorShape();
       return;
     }
-    if ("dcy".includes(data)) {
-      if (this.op === data) this.lines(data, n * this.opCount);
-      else if (this.op) this.cancel();
-      else {
-        this.op = data;
-        this.opCount = n;
-      }
-      return;
-    }
-    if (data === "%") {
+    if ("dcy".includes(data)) return this.operator(data, n);
+    if (data === "g" && !this.prefix) {
       this.preferredColumn = undefined;
-      const p = this.matchBracket();
-      if (p === undefined) this.cancel();
-      else this.target(p, true);
-      return;
-    }
-    if (data === ";" || data === ",") {
-      const last = this.lastFind;
-      const reverse = (c: string) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase());
-      const command = last ? (data === ";" ? last.command : reverse(last.command)) : "";
-      this.preferredColumn = undefined;
-      const p = last && this.find(command, last.char, n * (this.op ? this.opCount : 1), true);
-      if (p === undefined) this.cancel();
-      else this.target(p, command === "f" || command === "t");
-      return;
-    }
-    let p: number | undefined;
-    if (data === "g" || data === "G") this.preferredColumn = undefined;
-    if (this.prefix === "g") {
-      this.prefix = "";
-      if (data === "e" || data === "E") {
-        this.preferredColumn = undefined;
-        p = this.pos();
-        for (let i = 0; i < Math.min(10000, this.prefixCount * (this.op ? this.opCount : 1)); i++) {
-          const before: number = p;
-          p = this.wordEndBack(p, data === "E");
-          if (p === before) break;
-        }
-        if (p === this.pos()) {
-          this.cancel();
-          return;
-        }
-      } else p = this.lineTarget(this.prefixCount);
-    } else if (data === "g") {
       this.prefix = "g";
       this.prefixCount = n;
       return;
-    } else if (data === "G")
-      p = this.lineTarget(hasCount ? n : this.starts().length);
-    else
-      p = this.motion(data, Math.min(10000, n * (this.op ? this.opCount : 1)));
-    const wide = data === "W";
-    const changeWord =
-      this.op === "c" && (data === "w" || wide) && this.wordClass(this.pos()) !== 0;
-    const here = this.text()[this.pos()];
-    if (this.op === "c" && (data === "w" || wide) && n * this.opCount === 1 && (here === undefined || here === "\n"))
-      p = this.pos();
-    if (this.op && (data === "b" || data === "B") && p === this.pos()) {
-      this.cancel();
-      return;
     }
-    if (changeWord) {
-      p = this.pos();
-      for (let i = 0; i < Math.min(10000, n * this.opCount); i++) {
-        const before: number = p;
-        p = this.wordEnd(i === 0 ? p : this.wordNext(p, wide), wide);
-        if (p >= this.text().length || (i > 0 && p === before)) break;
-      }
-    }
-    if (p !== undefined) {
-      if (this.op && (data === "j" || data === "k") && this.lineStart(p) === this.lineStart()) {
-        this.cancel();
-        return;
-      }
-      this.target(p, (data === "$" && p < this.lineEnd(p)) || data === "e" || data === "E" || changeWord, "Ggjk".includes(data));
-      return;
-    }
+    const motion = this.motion(data, count);
+    if (motion !== undefined) return this.target(motion);
     if (data === "v" || data === "V") {
       const mode = data === "v" ? "visual" : "line";
       if (this.mode === mode) {

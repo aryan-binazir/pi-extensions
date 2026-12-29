@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:os';
@@ -11,6 +11,7 @@ import { READ_TOOLS, TIMEOUT_BOUNDS, validateTimeout, type SelectionProvenance, 
 import type { DelegationAdmission } from './scope.ts';
 import type {Duplex} from 'node:stream';
 import {attachConnectorBridge, type ConnectorBridge} from './connector-bridge.ts';
+import { ChildStream } from './child-stream.ts';
 import { taskSummary } from './presentation.ts';
 
 export type CancellationCause = 'user' | 'cancel-all' | 'timeout' | 'shutdown' | 'stall' | 'workflow';
@@ -73,14 +74,7 @@ interface RegistryOptions {
   activity?: (event: Activity) => void;
   notify?: (content: string, options: {triggerTurn: boolean; deliverAs: 'followUp' | 'nextTurn'}) => void;
 }
-const CAP = 64 * 1024;
-const STDERR_CAP = 8192;
 const RETAINED = 50;
-const UNREAD_RECORD = /^\{"type":"(?:message_start|tool_execution_update|turn_end|agent_end|entry_appended|compaction_end)"[,}]/;
-const UNREAD_MESSAGE = /^\{"type":"message_end","message":\{"role":"(?:toolResult|user|system)"[,}]/;
-const UPDATE_EVENT = '"assistantMessageEvent":{"type":"';
-const PASSED_TOOL = /^\{"type":"tool_execution_end","toolCallId":"([^"\\]*)",/;
-const PASSED_TOOL_TAIL = /,"isError":false(?:,"durationMs":[\d.eE+-]+)?\}$/;
 const ACTIVE_STATUS = new Set<TaskResult['status']>(['queued', 'running']);
 const HOOKS_EXTENSION = fileURLToPath(new URL('../hooks/index.ts', import.meta.url));
 const GUARDIAN_EXTENSION = fileURLToPath(new URL('../guardian/index.ts', import.meta.url));
@@ -363,135 +357,23 @@ export class SubagentRegistry {
     this.running++;
     if (entry.writer) this.writers.add(entry.spec.cwd);
     entry.result.status = 'running';
-    const tail = (field: 'output' | 'stderr', cap: number) => {
-      let buffer = entry.result[field];
-      const trim = () => buffer.length > cap ? (buffer = buffer.slice(-cap)) : buffer;
-      Object.defineProperty(entry.result, field, {configurable: true, enumerable: true, get: trim, set: value => { buffer = value; }});
-      return (text: string) => { buffer += text; if (buffer.length > cap * 2) trim(); };
-    };
-    const appendOutput = tail('output', CAP);
-    const appendStderr = tail('stderr', STDERR_CAP);
-    let pending = '';
-    let pendingBytes = 0;
-    let skipping = false;
-    let bodiless = false;
-    let sawError = false;
-    let assistantError: string | undefined;
-    let lastStopReason: string | undefined;
-    let failedCall = '';
-    let consecutiveFailures = 0;
-    const toolCalls = new Map<string, string>();
-    let lastUpdateAt = 0;
-    const outputActivity = () => {
-      if (!this.options.activity || Date.now() - lastUpdateAt < 100) return;
-      lastUpdateAt = Date.now();
-      this.emitActivity({tasks: 'output'});
-    };
-    const consume = (line: string) => {
-      if (UNREAD_RECORD.test(line)) return;
-      if (UNREAD_MESSAGE.test(line)) { outputActivity(); return; }
-      if (line.startsWith('{"type":"message_update",')) {
-        const event = line.indexOf(UPDATE_EVENT);
-        if (event >= 0 && !line.startsWith('text_delta"', event + UPDATE_EVENT.length)) { outputActivity(); return; }
-      }
-      const passed = PASSED_TOOL_TAIL.test(line.slice(-64)) ? PASSED_TOOL.exec(line)?.[1] : undefined;
-      if (passed !== undefined) {
-        toolCalls.delete(passed);
-        consecutiveFailures = 0;
-        failedCall = '';
-        return;
-      }
-      try {
-        const event = JSON.parse(line);
-        if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string' && event.toolCallId.length <= 256) {
-          toolCalls.delete(event.toolCallId);
-          if (event.args !== undefined) {
-            toolCalls.set(event.toolCallId, createHash('sha256').update(JSON.stringify([event.toolName, event.args])).digest('hex'));
-            if (toolCalls.size > 1024) toolCalls.delete(toolCalls.keys().next().value!);
-          }
-        }
-        if (event.type === 'tool_execution_end') {
-          const fingerprint = event.isError === true ? toolCalls.get(event.toolCallId) ?? '' : '';
-          toolCalls.delete(event.toolCallId);
-          consecutiveFailures = fingerprint ? (fingerprint === failedCall ? consecutiveFailures + 1 : 1) : 0;
-          failedCall = fingerprint;
-          if (consecutiveFailures >= 4 && this.cancelEntry(entry.result.id, 'stall')) {
-            entry.result.status = 'stalled';
-            entry.result.error = `Stopped after 4 identical consecutive failed tool calls: ${String(event.toolName).slice(0, 100)}`;
-          }
-        }
-        if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') {
-          appendOutput(String(event.assistantMessageEvent.delta));
-        }
-        if (event.type === 'message_end' && event.message?.role === 'assistant') {
-          const message = event.message;
-          lastStopReason = message.stopReason;
-          for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'totalTokens'] as const) {
-            const value = message.usage?.[key];
-            if (typeof value === 'number' && Number.isFinite(value) && value >= 0)
-              entry.result.usage[key] = (entry.result.usage[key] ?? 0) + value;
-          }
-          if (message.usage?.cost && typeof message.usage.cost === 'object') {
-            const cost = entry.result.usage.cost ??= {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0};
-            for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const) {
-              const value = message.usage.cost[key];
-              if (typeof value === 'number' && Number.isFinite(value) && value >= 0) cost[key] += value;
-            }
-          }
-          const finalText = (message.content ?? []).filter((c: {type: string; text?: string}) => c.type === 'text' && c.text).map((c: {text: string}) => c.text).join('\n').slice(-CAP);
-          if (finalText) entry.result.output = finalText;
-          assistantError = message.stopReason === 'error' || message.stopReason === 'aborted'
-            ? String(message.errorMessage ?? message.stopReason).slice(0, CAP) : undefined;
-        }
-        if (event.type === 'message_update' || event.type === 'message_end') outputActivity();
-      } catch {}
-    };
     try {
       this.options.admission.launch(entry.spec);
       const invocation = this.options.invocation?.(entry.spec) ?? piInvocation(entry.spec, Boolean(entry.connectorBridge?.tools.length));
       entry.supervised = 'command' in invocation && invocation.supervised;
       entry.process = 'command' in invocation ? spawn(invocation.command, invocation.args, {cwd: entry.spec.cwd, env: childEnv(invocation.env ?? process.env, {PI_SUBAGENT_TIMEOUT_MS: String(Math.min(TIMEOUT_BOUNDS.maximum, Math.max(TIMEOUT_BOUNDS.minimum, entry.deadlineAt - Date.now())))}), detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', entry.connectorBridge ? 'pipe' : 'ignore']}) : invocation;
-      entry.process.stdout?.setEncoding('utf8');
-      entry.process.stderr?.setEncoding('utf8');
-      entry.process.stdout?.on('data', chunk => {
-        const text = String(chunk);
-        let offset = 0;
-        while (offset < text.length) {
-          const end = text.indexOf('\n', offset);
-          const segment = text.slice(offset, end < 0 ? text.length : end);
-          if (!skipping && !pending) {
-            skipping = UNREAD_RECORD.test(segment);
-            bodiless = UNREAD_MESSAGE.test(segment);
-            if (bodiless) pending = segment;
+      const stream = new ChildStream(entry.process, entry.result, {
+        output: this.options.activity && (() => this.emitActivity({tasks: 'output'})),
+        stall: (count, toolName) => {
+          if (this.cancelEntry(entry.result.id, 'stall')) {
+            entry.result.status = 'stalled';
+            entry.result.error = `Stopped after ${count} identical consecutive failed tool calls: ${String(toolName).slice(0, 100)}`;
           }
-          if (!skipping && !bodiless) {
-            const bytes = Buffer.byteLength(segment, 'utf8');
-            if (pendingBytes + bytes > CAP * 4) {
-              const prefix = (pending + segment.slice(0, 4096)).slice(0, 4096);
-              const kind = /^\s*\{\s*"type"\s*:\s*"([^"]+)"/.exec(prefix)?.[1];
-              const nonAssistantMessage = /^\s*\{\s*"type"\s*:\s*"message_end"\s*,\s*"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|user|system)"/.test(prefix);
-              if (!nonAssistantMessage && (!kind || !['tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'message_update', 'agent_end', 'turn_end', 'entry_appended', 'message_start', 'compaction_end'].includes(kind))) {
-                lastStopReason = undefined;
-                assistantError = undefined;
-                entry.result.usageIncomplete = true;
-              }
-              skipping = true;
-              pending = '';
-              if (!UNREAD_RECORD.test(prefix) && !UNREAD_MESSAGE.test(prefix)) { entry.result.droppedRecords++; failedCall = ''; consecutiveFailures = 0; toolCalls.clear(); }
-            } else {
-              pendingBytes += bytes;
-              pending += segment;
-            }
-          }
-          if (end < 0) break;
-          if (!skipping) consume(pending);
-          pending = ''; pendingBytes = 0; skipping = false; bodiless = false;
-          offset = end + 1;
-        }
+        },
       });
+      let sawError = false;
       let control = '';
       entry.process.stdio[4]?.on('data', chunk => { control = (control + String(chunk)).slice(0, 16); });
-      entry.process.stderr?.on('data', chunk => appendStderr(String(chunk)));
       entry.process.on('error', (error: NodeJS.ErrnoException) => {
         entry.result.error = error.code === 'ENOENT' && !existsSync(entry.spec.cwd) ? `Task cwd no longer exists: ${entry.spec.cwd}` : error.message;
         sawError = true;
@@ -499,7 +381,7 @@ export class SubagentRegistry {
       entry.process.on('close', (exitCode, signal) => {
         const reported = /^\d{1,3}\n$/.test(control) && Number(control) <= 255 ? Number(control) : undefined;
         const code = entry.supervised && signal === 'SIGKILL' && reported !== undefined ? reported : exitCode;
-        if (pending) consume(pending);
+        const {assistantError, lastStopReason} = stream.finish();
         if (assistantError && !entry.result.error) entry.result.error = assistantError;
         if (entry.result.status === 'running') {
           entry.result.status = code !== 0 || sawError || assistantError ? 'failed' : lastStopReason === 'stop' ? 'succeeded' : 'incomplete';
@@ -510,7 +392,7 @@ export class SubagentRegistry {
           }
         }
         this.finish(entry);
-        toolCalls.clear(); pending = ''; pendingBytes = 0; control = '';
+        control = '';
       });
       entry.process.on('exit', () => {
         this.signal(entry, 'SIGKILL');
@@ -539,8 +421,6 @@ export class SubagentRegistry {
     clearTimeout(entry.timer); clearTimeout(entry.killTimer);
     const heldRunSlot = Boolean(entry.process) || entry.result.status === 'failed';
     if (heldRunSlot) { this.running--; if (entry.writer) this.writers.delete(entry.spec.cwd); }
-    entry.result.output = structuredClone(entry.result.output);
-    entry.result.stderr = structuredClone(entry.result.stderr.slice(-STDERR_CAP));
     entry.process = undefined;
     const snapshot = cloneResult(entry.result);
     try { this.emitActivity({tasks: 'completed'}); this.queueNotice(snapshot); } catch (error) { entry.result.notificationError = `Completion notification failed: ${String(error).slice(0,1000)}`; }
